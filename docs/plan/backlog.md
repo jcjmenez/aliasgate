@@ -323,3 +323,16 @@ organisation or person is forwarded. Still open after it, each a rejection and n
   still rejected, so a word list does not generalise. Allow-listing the name clears it
   (measured with `customer` and `status`).
 - **Tool names** mentioned in the text (`create_user`, in the first measurement).
+
+**Cut into [slice 24](slice-24-identifiers.md)** (2026-11-28). A third reproduction, 630
+requests with the ML layer on both routes, rejected 79: 52 by parameter names, 20 by tool names
+in the text, 7 by the model's name. Slice 24 makes the words a request uses as identifiers
+(tool and function names, schema property names and `required` entries) never lower-case forms
+in that request, drops a contextual span equal to a tool name holding an underscore, and has
+the audit compare `model` as a whole value: 79 become 14. Still open after it, each a rejection
+and never a leak, with the allow list as the workaround:
+
+- **A property name that the model takes on its own** (`The manager to look up.` with a
+  property `manager`): a span, not a form, so identifiers do not change it (8 of the 14).
+- **A tool name without an underscore** (`CreateUser`, `searchOrders`; 6 of the 14).
+- **A dictionary term that is a role word**, replaced like any other term (slice 23).
