@@ -109,7 +109,7 @@ regulation. Read the [threat model](https://github.com/jcjmenez/aliasgate/blob/m
 | 21 | Object keys and label slots (tool-call arguments, tool inputs, metadata) | done |
 | 22 | Schema values (`enum`, `const`, `default`, `examples`, `title`) | done |
 | 23 | Role words (`user`, `assistant`) never replaced on their own | done |
-| 24 | Parameter, tool and model names not taken for names | planned |
+| 24 | Parameter, tool and model names not taken for names | done |
 
 ## Development
 

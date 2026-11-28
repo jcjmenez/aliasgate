@@ -22,6 +22,12 @@ are the `enum`, `const`, `default` and `examples` strings of schemas; schema key
 
 With the policy's `strip_user_location`, every tool loses its `user_location`.
 
+The request also reports the names it forwards unchanged, whatever the policy (architecture
+§6): its tool names (`tools[].name`, the `name` of each `tool_use` block of the messages and
+`tool_choice.name`), and as further identifiers the property names and `required` entries of
+each tool's `input_schema` and of `output_config.format.schema`. Values that are not strings
+are ignored.
+
 `thinking` and `redacted_thinking` blocks carry a provider signature over their exact content
 and are never slots, in either direction. Every other block type is uninspectable content.
 
@@ -42,6 +48,7 @@ from aliasgate.dialects.base import (
     UnsupportedContentError,
     key_slot,
     restore_all_strings,
+    schema_names,
     slots_for_key_strings,
     slots_for_keys_and_strings,
     slots_for_schema_values,
@@ -194,6 +201,35 @@ class _Collector:
         self.slots.extend(slots_for_string_list(value, "stop_sequences"))
 
 
+def _items(value: object) -> list[Any]:
+    return value if isinstance(value, list) else []
+
+
+def _string(holder: object, key: str) -> list[str]:
+    """`holder[key]` when it is a string, as a list of zero or one names."""
+    value = holder.get(key) if isinstance(holder, dict) else None
+    return [value] if isinstance(value, str) else []
+
+
+def _tool_names(body: dict[str, Any]) -> list[str]:
+    names = [name for tool in _items(body.get("tools")) for name in _string(tool, "name")]
+    for message in _items(body.get("messages")):
+        for block in _items(message.get("content") if isinstance(message, dict) else None):
+            if isinstance(block, dict) and block.get("type") == "tool_use":
+                names += _string(block, "name")
+    return names + _string(body.get("tool_choice"), "name")
+
+
+def _schema_identifiers(body: dict[str, Any]) -> list[str]:
+    names: list[str] = []
+    for tool in _items(body.get("tools")):
+        names += schema_names(tool.get("input_schema") if isinstance(tool, dict) else None)
+    config = body.get("output_config")
+    output_format = config.get("format") if isinstance(config, dict) else None
+    names += schema_names(output_format.get("schema") if isinstance(output_format, dict) else None)
+    return names
+
+
 def _strip_user_location(body: dict[str, Any]) -> None:
     tools = body.get("tools")
     if isinstance(tools, list):
@@ -241,7 +277,12 @@ class AnthropicMessagesDialect:
             _strip_user_id(body)
         if policy.strip_user_location:
             _strip_user_location(body)
-        return PreparedRequest(collector.slots, collector.finalizers)
+        return PreparedRequest(
+            collector.slots,
+            collector.finalizers,
+            identifiers=_schema_identifiers(body),
+            tool_names=_tool_names(body),
+        )
 
     def restore_response(self, body: dict[str, Any], mapping: Mapping) -> None:
         """Restore, in place, the `text` of text blocks, every key and string of `tool_use`

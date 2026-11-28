@@ -87,3 +87,15 @@ def test_the_real_model_never_replaces_a_role_word_on_its_own() -> None:
         "Reply to the user politely.",
     )
     assert engine.pseudonymize(texts).texts == texts
+
+
+def test_the_real_model_leaves_identifiers_and_tool_names_with_an_underscore_alone() -> None:
+    pytest.importorskip("gliner")
+    engine = build_pseudonymizer(Settings(detection=DetectionSettings(ml=MLSettings(enabled=True))))
+    # Under v0.9.0 the label became [PERSON_1_B], a variant of the model's `Customer name`.
+    batch = engine.pseudonymize(
+        ["Customer name.", "customer"], labels={1}, identifiers={"customer"}
+    )
+    assert batch.texts == ("[PERSON_1].", "customer")
+    text = "Call create_user first."
+    assert engine.pseudonymize([text], tool_names={"create_user"}).texts == (text,)

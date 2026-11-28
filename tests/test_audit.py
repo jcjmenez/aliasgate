@@ -346,3 +346,74 @@ def test_property_the_combined_search_equals_searching_each_entity_alone(
     assert audit_outbound(payload, mapping, min_length=min_length) == _reference(
         payload, mapping, min_length
     )
+
+
+# The model compared as a whole value (slice 24) ----------------------------------------------
+
+_CLAUDE = (("PERSON", "Claude"),)
+
+
+@pytest.mark.parametrize("model", ["claude-sonnet-5-5", "gpt-4.1-mini", "ft:gpt-4.1:claude:x"])
+def test_a_detected_word_inside_a_whole_field_is_not_reported(model: str) -> None:
+    body = {"model": model, "messages": [{"role": "user", "content": "You are [PERSON_1]."}]}
+    result = audit_outbound(body, _mapping(*_CLAUDE), min_length=3, whole_fields=("model",))
+    assert result == AuditResult(0, ())
+
+
+_FULL_WIDTH_CLAUDE = "".join(chr(ord(char) + 0xFEE0) for char in "Claude")
+
+
+@pytest.mark.parametrize("model", ["Claude", "CLAUDE", " claude ", _FULL_WIDTH_CLAUDE])
+def test_a_whole_field_equal_to_a_detected_value_is_reported(model: str) -> None:
+    result = audit_outbound(
+        {"model": model}, _mapping(*_CLAUDE), min_length=3, whole_fields=("model",)
+    )
+    assert result == AuditResult(1, ("PERSON",))
+
+
+def test_a_whole_field_equal_to_a_multi_word_value_is_reported() -> None:
+    mapping = _mapping(*MAPPING_ENTITIES)
+    result = audit_outbound(
+        {"model": "Juan  Pérez"}, mapping, min_length=3, whole_fields=("model",)
+    )
+    assert result == AuditResult(1, ("PERSON",))
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"x": {"model": "claude-x"}},
+        {"model": ["claude-x"]},
+        {"model": {"name": "claude-x"}},
+        {"model": "claude-x", "system": "Ask Claude."},
+        {"model": "gpt-x", "claude": 1},
+    ],
+)
+def test_everything_but_a_top_level_whole_string_is_searched_as_before(
+    body: dict[str, Any],
+) -> None:
+    result = audit_outbound(body, _mapping(*_CLAUDE), min_length=3, whole_fields=("model",))
+    assert result == AuditResult(1, ("PERSON",))
+
+
+def test_a_payload_that_is_not_an_object_is_searched_as_before() -> None:
+    result = audit_outbound(["claude-x"], _mapping(*_CLAUDE), min_length=3, whole_fields=("model",))
+    assert result == AuditResult(1, ("PERSON",))
+
+
+def test_without_whole_fields_the_model_is_searched_as_before() -> None:
+    result = audit_outbound({"model": "claude-sonnet-5-5"}, _mapping(*_CLAUDE), min_length=3)
+    assert result == AuditResult(1, ("PERSON",))
+
+
+def test_a_whole_field_skips_entities_shorter_than_the_minimum_and_literals() -> None:
+    mapping = _mapping(("PERSON", "Al"), ("LITERAL", "[PERSON_9]"))
+    for model in ("Al", "[PERSON_9]"):
+        result = audit_outbound({"model": model}, mapping, min_length=3, whole_fields=("model",))
+        assert result == AuditResult(0, ())
+
+
+def test_the_key_of_a_whole_field_is_still_searched() -> None:
+    mapping = _mapping(("PERSON", "Model"))
+    result = audit_outbound({"model": "gpt-x"}, mapping, min_length=3, whole_fields=("model",))
+    assert result == AuditResult(1, ("PERSON",))

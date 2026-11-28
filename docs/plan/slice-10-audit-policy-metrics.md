@@ -40,6 +40,10 @@ def audit_outbound(payload: Any, mapping: Mapping, *, min_length: int) -> AuditR
     """Search every string value of the outbound JSON payload for the entities of the mapping."""
 ```
 
+(**Changed in slice 24:** `audit_outbound` also takes `whole_fields`. The proxy passes
+`("model",)`, so the top-level `model` string is compared as a whole value, by key, instead of
+searched.)
+
 - Walk **every** string value in the whole outbound body, not only the slots. This is the point
   of the audit: it catches a field the dialect forgot. Keys are not checked. (**Changed in
   [slice 21](slice-21-object-keys.md):** every key is searched as well, the same two ways.)

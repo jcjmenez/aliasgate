@@ -374,15 +374,22 @@ gateway refuses to start and names the install command.
   phrase such as "the meeting with the client" for a person.
 - **Extra detections that reject a request.** An extra detection that equals a string the
   gateway forwards unchanged makes the leak audit (section 9) reject the request with
-  `leak_audit_failed`, because the audit finds the replaced word there. The message roles
-  (`system`, `developer`, `user`, `assistant`, `tool`, `function`) are never reported on their
-  own, so `Creates a user.` is forwarded as written. What can still cause it: the model's name
-  in the text (`You are Claude` with a `claude-*` model), a tool name mentioned in the text, a
-  schema property name that the model or name linking takes for a name (a parameter
-  `customer` described as `Customer name.`), and a dictionary term that is a role word, which is
-  replaced like any other term. Put the word on the allow list (`customer`, `GPT`); it is then
-  never replaced anywhere. Allow-listing a first name (`Claude`) still detects full names
-  (`Claude Martin`) but forwards the first name on its own.
+  `leak_audit_failed`, because the audit finds the replaced word there. Several cases never do:
+  - the message roles (`system`, `developer`, `user`, `assistant`, `tool`, `function`) are never
+    reported on their own, so `Creates a user.` is forwarded as written;
+  - a tool name written with an underscore (`create_user`) is never reported on its own, so
+    `Call create_user first.` is forwarded as written;
+  - a parameter is not replaced in lower case through name linking: when the model takes
+    `Customer name.` for a person, the description becomes `[PERSON_1].` but the parameter
+    `customer` keeps its name (section 6.3);
+  - the model's name in the text (`You are Claude` with a `claude-*` model) is replaced, and the
+    audit no longer finds it inside `model`, which it compares as a whole value.
+
+  What can still cause it: a property name that the model takes on its own (a parameter
+  `manager` described as `The manager to look up.`), a tool name without an underscore
+  (`CreateUser`, `searchOrders`), and a dictionary term that is a role word, which is replaced
+  like any other term. Put the word on the allow list (`manager`, `CreateUser`); it is then
+  never replaced anywhere, which costs nothing for a tool or property name.
 - **`labels`** maps model labels to entity types (`person: PERSON`, `organization: ORG`,
   `address: ADDRESS`). `ALIASGATE_DETECTION__ML__LABELS` replaces the file's labels; it does not
   merge with them.
@@ -433,6 +440,12 @@ of getting a number of its own.
   replaced only where it starts with an upper-case letter, so `la mesa` stays as written next
   to `Pedro Mesa`, and so do `it will` next to `Will Stone` and `the tool` next to `Ana Tool`.
   A name that a detector returns in lower case gives no lower-case replacement.
+- The names a request uses as identifiers (its tool and function names, and the property names
+  and `required` entries of its tool and output schemas) are treated like the words on that
+  list, in that request only: with a property `canal`, `el canal` stays as written next to
+  `Ana Canal`, while `Canal ya lo sabe.` is still replaced. The same holds for organisations:
+  with a property `status`, `report the status` stays as written next to
+  `Status Logistics Ltd`.
 - A word that two persons of the request share (`Smith` for `Bob Smith` and `Alice Smith`) gets
   a number of its own instead of either person's.
 - Words nobody detected are replaced by the propagation step, so with `propagate: false` only
@@ -569,7 +582,9 @@ holds no detected value is forwarded as written.
 
 These fields are forwarded as they are:
 
-- tool and function names, parameter names (schema property names) and `$defs` names;
+- tool and function names, parameter names (schema property names) and `$defs` names; a
+  word of a detected name that is also one of these names is replaced in the text only where it
+  is capitalised (section 6.3);
 - every schema keyword other than those above, such as `type`, `pattern`, `format`, `required`
   and `$ref`;
 - the keys of every other object: message fields, schema keywords, provider options;
@@ -583,7 +598,10 @@ default (`policy.strip_user_identifiers`). So is the end user's approximate loca
 hosted web search (`user_location` in OpenAI `web_search_options` and in Anthropic's web search
 tools), with `policy.strip_user_location`; search results are then not localised.
 `web_search_options` itself is kept, since it turns web search on. A detected value inside any
-forwarded field, or in any key, makes the leak audit reject the request.
+forwarded field, or in any key, makes the leak audit reject the request, with one exception:
+`model` is compared as a whole value, so `claude` inside `claude-sonnet-5-5` does not count
+(the model id is the same whatever the text says), while a `model` equal to a detected value
+does.
 
 A placeholder can be longer than what it replaces (`Ana` becomes `[PERSON_1]`), so a metadata
 value close to OpenAI's 512-character limit may go over it, and the provider then rejects the
@@ -606,7 +624,7 @@ of the request also holds.
 | `unknown_endpoint` | 404 | `rejected` | The method and path are neither a route nor a passthrough entry. `GET /metrics` answers this when metrics are off. | Use a supported route (section 4), or add a passthrough entry for an endpoint without customer data. |
 | `request_too_large` | 413 | `rejected` | The body is larger than `listen.max_request_bytes` (10 MiB). | Raise the limit, or send less. |
 | `unsupported_content` | 422 | `rejected` | Content the gateway cannot inspect (image, audio, document, file, an unknown block type) under `policy.unsupported_content: block`; the message names the kind. | Remove it, or set `pass` knowing it is forwarded unprotected. |
-| `leak_audit_failed` | 500 | `rejected` | A detected value was still somewhere in the outbound body. Typical causes: a field or key forwarded unchanged (tool names, `model`, a schema property name holding a detected value, such as a property called `Juan Pérez` when the text names him); with the ML layer, an extra detection equal to such a string (the model's name, a property name, section 6.2); `propagate: false`; a variant with the same key that propagation does not replace (`STRASSE` for `Straße`, decomposed accents, full-width letters). | Move the value out of that field, turn propagation on, or write the value consistently. Put an extra detection on the allow list. `policy.leak_audit: false` turns the audit off, which removes the last check before data leaves. |
+| `leak_audit_failed` | 500 | `rejected` | A detected value was still somewhere in the outbound body. Typical causes: a field or key forwarded unchanged (tool names, a schema property name holding a detected value, such as a property called `Juan Pérez` when the text names him, or a `model` equal to a detected value); with the ML layer, an extra detection equal to such a string (a property name the model takes on its own, a tool name without an underscore, section 6.2); `propagate: false`; a variant with the same key that propagation does not replace (`STRASSE` for `Straße`, decomposed accents, full-width letters). | Move the value out of that field, turn propagation on, or write the value consistently. Put an extra detection on the allow list. `policy.leak_audit: false` turns the audit off, which removes the last check before data leaves. |
 | `pseudonymization_failed` | 500 | `gateway_error` | A detector raised; the log line names it. | Check the `request failed` log line (`detector`); for the ML detector, its installation and memory. |
 | `internal_error` | 500 | `gateway_error` | An unexpected failure in the gateway, the leak audit itself included. Nothing was forwarded. | Look up the log lines by request id, and report the exception class. |
 | `restoration_failed` | 502 | `gateway_error` | The provider's answer could not be restored; it is never returned un-restored. | Look up the log lines by request id, and report the exception class. |

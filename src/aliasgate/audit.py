@@ -2,10 +2,10 @@
 
 import re
 import unicodedata
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass
 
-from aliasgate.mapping import Entity, Mapping
+from aliasgate.mapping import Entity, Mapping, normalize_key
 from aliasgate.terms import TERM_END, TERM_START, build_term_pattern, starts_upper, term_body
 from aliasgate.types import LITERAL
 
@@ -21,7 +21,13 @@ class AuditResult:
     leaked_types: tuple[str, ...]
 
 
-def audit_outbound(payload: object, mapping: Mapping, *, min_length: int) -> AuditResult:
+def audit_outbound(
+    payload: object,
+    mapping: Mapping,
+    *,
+    min_length: int,
+    whole_fields: Collection[str] = (),
+) -> AuditResult:
     """Search every string value and every key of the outbound JSON payload for the entities
     of the mapping.
 
@@ -33,6 +39,10 @@ def audit_outbound(payload: object, mapping: Mapping, *, min_length: int) -> Aud
     same key that the pattern misses, such as "STRASSE" for "Straße". A capitalised entity is
     found only by a match of its pattern that starts with an upper-case or title-case letter,
     as propagation replaces it.
+
+    When the payload is an object, the string value of each top-level field named in
+    `whole_fields` is not searched: the field holds an entity only when the `normalize_key` of
+    its value equals the entity's key. Its key, and every other value, are searched as above.
     """
     entities = [
         entity
@@ -41,6 +51,8 @@ def audit_outbound(payload: object, mapping: Mapping, *, min_length: int) -> Aud
     ]
     if not entities:
         return AuditResult(0, ())
+    payload, whole_keys = _split_whole(payload, whole_fields)
+    whole = {entity.key for entity in entities} & whole_keys
     strings = list(_strings(payload))
     folded = [_fold(text) for text in strings]
     # One alternation per side finds whether any entity may occur, in one pass per string.
@@ -50,10 +62,33 @@ def audit_outbound(payload: object, mapping: Mapping, *, min_length: int) -> Aud
     any_term = _whole_terms((term_body(entity.surface) for entity in longest_first), re.IGNORECASE)
     keyed = [entity for entity in longest_first if not entity.capitalised]
     any_key = _whole_terms(term_body(entity.key) for entity in keyed) if keyed else None
-    if not _search(any_term, strings) and (any_key is None or not _search(any_key, folded)):
+    if (
+        not whole
+        and not _search(any_term, strings)
+        and (any_key is None or not _search(any_key, folded))
+    ):
         return AuditResult(0, ())
-    leaked = [entity for entity in entities if _found(entity, strings, folded)]
+    leaked = [
+        entity for entity in entities if entity.key in whole or _found(entity, strings, folded)
+    ]
     return AuditResult(len(leaked), tuple(sorted({entity.entity_type for entity in leaked})))
+
+
+def _split_whole(payload: object, whole_fields: Collection[str]) -> tuple[object, set[str]]:
+    """The payload with the string values of its top-level `whole_fields` taken out (their keys
+    stay), and the keys of those values."""
+    if not isinstance(payload, dict) or not whole_fields:
+        return payload, set()
+    names = frozenset(whole_fields)
+    kept: dict[object, object] = {}
+    keys: set[str] = set()
+    for name, value in payload.items():
+        if name in names and isinstance(value, str):
+            keys.add(normalize_key(value))
+            kept[name] = None
+        else:
+            kept[name] = value
+    return kept, keys
 
 
 def _found(entity: Entity, strings: list[str], folded: list[str]) -> bool:

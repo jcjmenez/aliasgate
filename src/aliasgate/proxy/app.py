@@ -66,6 +66,9 @@ _COUNT_TOKENS: Final = "/v1/messages/count_tokens"
 # a route is chosen (an unknown endpoint) use the Anthropic error shape.
 _ANTHROPIC_HEADERS: Final = ("anthropic-version", "x-api-key")
 _UNKNOWN_ROUTE: Final = "unknown"
+# Compared whole by the leak audit: the model id is the same whatever the text says
+# (architecture §8).
+_WHOLE_FIELDS: Final = ("model",)
 # httpx logs every request URL at INFO, query string included; httpcore logs headers at DEBUG.
 _QUIET_LOGGERS: Final = ("httpx", "httpcore")
 _NOT_JSON: Final = object()
@@ -424,7 +427,13 @@ class _Gateway:
             raise errors.malformed_request(str(exc)) from None
         texts = prepared.texts()
         log.slots = len(texts)
-        pseudonymize = partial(self._pseudonymizer.pseudonymize, texts, labels=prepared.labels())
+        pseudonymize = partial(
+            self._pseudonymizer.pseudonymize,
+            texts,
+            labels=prepared.labels(),
+            identifiers=prepared.identifiers(),
+            tool_names=prepared.tool_names(),
+        )
         try:
             batch = await anyio.to_thread.run_sync(pseudonymize)
             prepared.apply(batch.texts)
@@ -471,6 +480,7 @@ class _Gateway:
             body,
             mapping,
             min_length=self._settings.detection.min_propagation_length,
+            whole_fields=_WHOLE_FIELDS,
         )
         try:
             result = await anyio.to_thread.run_sync(audit)

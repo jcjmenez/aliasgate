@@ -5,7 +5,7 @@ HTTP and perform no I/O.
 """
 
 import re
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import partial
 from typing import Any, Final, Literal, Protocol
@@ -44,13 +44,32 @@ class Slot:
 
 
 class PreparedRequest:
-    """The ordered slots of one request body, and the finalizers that complete writing it."""
+    """The ordered slots of one request body, the finalizers that complete writing it, and the
+    names the body forwards unchanged."""
 
-    __slots__ = ("_finalizers", "_slots")
+    __slots__ = ("_finalizers", "_identifiers", "_slots", "_tool_names")
 
-    def __init__(self, slots: list[Slot], finalizers: list[Callable[[], None]]) -> None:
+    def __init__(
+        self,
+        slots: list[Slot],
+        finalizers: list[Callable[[], None]],
+        *,
+        identifiers: Iterable[str] = (),
+        tool_names: Iterable[str] = (),
+    ) -> None:
         self._slots = list(slots)
         self._finalizers = list(finalizers)
+        self._tool_names = frozenset(tool_names)
+        self._identifiers = frozenset(identifiers) | self._tool_names
+
+    def identifiers(self) -> frozenset[str]:
+        """The names the request forwards unchanged: its tool and function names, and the
+        property names and `required` entries of its tool and output schemas."""
+        return self._identifiers
+
+    def tool_names(self) -> frozenset[str]:
+        """The request's tool and function names, as written."""
+        return self._tool_names
 
     def texts(self) -> list[str]:
         """The current value of every slot, in slot order."""
@@ -327,6 +346,32 @@ def _label(slot: Slot) -> Slot:
     return Slot(slot.get, slot.set, label=True)
 
 
+def _subschemas(key: str, value: object) -> Iterator[dict[str, Any]]:
+    """The subschemas a schema keyword holds: none unless the keyword holds subschemas."""
+    if key in _SCHEMA_MAPS and isinstance(value, dict):
+        yield from (item for item in value.values() if isinstance(item, dict))
+    elif key in _SCHEMA_OBJECTS and isinstance(value, dict):
+        yield value
+    elif key in _SCHEMA_ARRAYS and isinstance(value, list):
+        yield from (item for item in value if isinstance(item, dict))
+
+
+def _walk_schema[T](
+    schema: dict[str, Any], steps: Callable[[dict[str, Any]], Iterator[T | dict[str, Any]]]
+) -> Iterator[T]:
+    """What `steps` yields for each schema object, depth-first; the objects it yields are
+    walked as subschemas. Iterative, so deeply nested input cannot exhaust the stack."""
+    stack = [steps(schema)]
+    while stack:
+        step = next(stack[-1], None)
+        if step is None:
+            stack.pop()
+        elif isinstance(step, dict):
+            stack.append(steps(step))
+        else:
+            yield step
+
+
 def _schema_steps(schema: dict[str, Any]) -> Iterator[Slot | dict[str, Any]]:
     """The slots of one schema object's own keywords, and its subschemas, in key order."""
     for key in list(schema):
@@ -342,12 +387,32 @@ def _schema_steps(schema: dict[str, Any]) -> Iterator[Slot | dict[str, Any]]:
                 yield from (
                     _label(slot) for slot, at in _string_slots(value) if at != "description"
                 )
-        elif key in _SCHEMA_MAPS and isinstance(value, dict):
-            yield from (item for item in value.values() if isinstance(item, dict))
-        elif key in _SCHEMA_OBJECTS and isinstance(value, dict):
-            yield value
-        elif key in _SCHEMA_ARRAYS and isinstance(value, list):
-            yield from (item for item in value if isinstance(item, dict))
+        else:
+            yield from _subschemas(key, value)
+
+
+def _name_steps(schema: dict[str, Any]) -> Iterator[str | dict[str, Any]]:
+    """The property names and `required` entries of one schema object, and its subschemas, in
+    key order."""
+    for key in list(schema):
+        value = schema[key]
+        if key == "properties" and isinstance(value, dict):
+            yield from (name for name in value if isinstance(name, str))
+        elif key == "required" and isinstance(value, list):
+            yield from (item for item in value if isinstance(item, str))
+        yield from _subschemas(key, value)
+
+
+def schema_names(schema: object) -> Iterator[str]:
+    """Every key of a `properties` object and every string of a `required` list in the schema,
+    in every subschema that `slots_for_schema_values` follows, depth-first, each schema object
+    in key order.
+
+    Never reads inside `enum`, `const`, `default` or `examples`. A schema that is not an object
+    gives no name and raises nothing.
+    """
+    if isinstance(schema, dict):
+        yield from _walk_schema(schema, _name_steps)
 
 
 def slots_for_schema_values(schema: object) -> list[Slot]:
@@ -363,17 +428,7 @@ def slots_for_schema_values(schema: object) -> list[Slot]:
     """
     if not isinstance(schema, dict):
         return []
-    slots: list[Slot] = []
-    stack = [_schema_steps(schema)]
-    while stack:
-        step = next(stack[-1], None)
-        if step is None:
-            stack.pop()
-        elif isinstance(step, Slot):
-            slots.append(step)
-        else:
-            stack.append(_schema_steps(step))
-    return slots
+    return list(_walk_schema(schema, _schema_steps))
 
 
 def restore_all_strings(value: Any, mapping: Mapping) -> Any:

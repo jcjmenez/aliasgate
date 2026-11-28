@@ -148,7 +148,40 @@ needs the new keywords on `_TamperingPseudonymizer.pseudonymize` in
 
 ## Decisions made while implementing
 
-(To be filled in by the implementer.)
+- **No deviation from this file.** The dialects collect the names after the walk, from the
+  body, with small readers that accept any shape (`_tool_names`, `_schema_identifiers`), so a
+  name never raises and never changes a slot. `schema_names` and `slots_for_schema_values` share
+  one iterative walk (`_walk_schema`) and one table lookup (`_subschemas`), so they follow the
+  same keywords by construction. `PreparedRequest.identifiers()` adds the tool names itself.
+- **The audit keeps the key.** `whole_fields` replaces the value of such a field by `null` in the
+  searched copy, so the key `model` is still searched like every key, as this file says.
+- **Tests beyond the list.** Tool names compared by key (`Create_User` for a span `create_user`),
+  a tool name that is only an identifier (still replaced), the key of a whole field still
+  searched, a `model` holding a multi-word value, literals and short entities skipped in a whole
+  field, and the OpenAI custom tool choice. A tool name written with a full-width underscore
+  has no U+005F, so it is not filtered, as this file says.
+- **Mutation checks.** 34 mutants, each killed by a test: identifiers ignored for persons, for
+  organisations, compared without `normalize_key`, and dropping spans; tool names filtered for
+  every detector, without the underscore test, and compared without `normalize_key`; the audit
+  skipping `model`, dropping its key, searching it as before, and ignoring `whole_fields`; each
+  keyword left out in the proxy; identifiers without the tool names; `schema_names` without
+  `properties`, without `required`, and not recursive; and each listed field of both dialects
+  left out. Two survived at first (an OpenAI message's `function_call.name` and Anthropic's
+  `tool_choice.name`), because the tests named the same tool elsewhere; the tests now use names
+  found only there.
+- **Property runs.** The two new properties, the role-word property of slice 23 and the schema
+  property of slice 22 passed with 20,000 examples each. A probe of 2,000 draws of the
+  identifier property gave identifiers in 1,148, an identifier word in lower case in 865, one
+  capitalised in 847, another name word in lower case in 1,091, and an identifier word in lower
+  case before a capitalised one in 481.
+- **`main`'s tests against the new code.** All 2,588 pass: no expectation changed.
+- **ML check (real GLiNER, default model, offline).** Through the gateway, every row of the
+  reproduction table behaves as the prototype column says: 14 of 630 requests rejected (the 8
+  parameter-name rows of `manager` and `department`, and `CreateUser` and `searchOrders` 6), and
+  the 8 dictionary requests forwarded with `the status`, `el canal`, `[ORG_1_B]` and
+  `[PERSON_1_B]` as the table says. The 8 `ml` tests pass, the new one included. The six
+  evaluation reports are byte-identical to `main`'s.
+- **No real-provider request was sent.** This slice changes no request shape.
 
 ## Dependencies to add
 

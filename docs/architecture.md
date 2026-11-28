@@ -45,6 +45,7 @@ keeps it usable as a library and as a plugin for other gateways.
 | **Person** | A `PERSON` entity whose surface has at least two name tokens, or one name token together with a title or an initial, or one name token with at least two name parts. |
 | **Common word** | A key in `common_words.COMMON_WORDS`: a word whose lower-case use is common in English or Spanish text. |
 | **Role word** | A key in `common_words.ROLE_WORDS`: a message role of the supported APIs (`system`, `developer`, `user`, `assistant`, `tool`, `function`). Every role word is also a common word. |
+| **Identifier** | A name a request forwards unchanged, as its dialect reports it (§6): a tool or function name, or a property name or `required` entry of a tool or output schema (slice 24). |
 | **Organisation** | An `ORG` entity, whichever detector or dictionary found it. |
 | **Legal form** | A word of an `ORG` surface whose key, with every `.` removed, is in `orgs.LEGAL_FORMS` (`ltd`, `sl`, `inc`). |
 | **Generic word** | A key in `orgs.GENERIC_WORDS`: a word that says what an organisation does or is (`logistics`, `grupo`). |
@@ -107,6 +108,13 @@ are never slots, and rejects the request. Only a span that is exactly a role wor
 `the user` and `User Group Ltd` are kept. The dictionary and the rules are not filtered (slice
 23).
 
+So is a span of a contextual detector whose key is the key of one of the request's tool names
+(§6) written with an underscore (`create_user`). The model takes such names for persons too
+(`Call create_user first.`), and the audit then finds them in the tool definitions and calls,
+which are never slots. A person's name never holds an underscore. Only a span that is exactly
+such a name is dropped; `the create_user tool` is kept, a tool name without an underscore
+(`CreateUser`) is not filtered, and neither are the dictionary and the rules (slice 24).
+
 The **ML layer** (`detectors/gliner.py`) cuts long texts into overlapping windows
 (`detectors/chunking.py`). A window holds at most `window_words` words as the model counts them
 (a run of word characters, or one punctuation mark), because GLiNER silently drops every word
@@ -148,10 +156,12 @@ class Pseudonymizer:
                  propagate: bool = True, min_propagation_length: int = 3,
                  person_tokens: bool = False, org_tokens: bool = False,
                  contextual: Sequence[Detector] = ()) -> None: ...
-    def pseudonymize(self, texts: Sequence[str], *,
-                     labels: Collection[int] = ()) -> PseudonymizedBatch: ...
-    def analyze(self, texts: Sequence[str], *,
-                labels: Collection[int] = ()) -> list[list[Span]]: ...  # spans, not replaced
+    def pseudonymize(self, texts: Sequence[str], *, labels: Collection[int] = (),
+                     identifiers: Collection[str] = (),
+                     tool_names: Collection[str] = ()) -> PseudonymizedBatch: ...
+    def analyze(self, texts: Sequence[str], *, labels: Collection[int] = (),
+                identifiers: Collection[str] = (),
+                tool_names: Collection[str] = ()) -> list[list[Span]]: ...  # spans, not replaced
     @property
     def detectors(self) -> tuple[Detector, ...]: ...   # run order: literal, detectors, contextual
 
@@ -189,8 +199,12 @@ resolution, placeholder assignment, name linking and propagation. So a value det
 slot is replaced in a label slot too, and an email or a dictionary term that appears only in a
 label is still found. With no labels, or no contextual detector, the output is the one the
 engine gave before labels existed, except that a contextual detector never reports a role word
-on its own (§3.2). `analyze` takes the same `labels`. The evaluation harness,
-`aliasgate demo` and `aliasgate check` pass no labels.
+on its own, nor a tool name written with an underscore (§3.2). `identifiers` and `tool_names`
+are the names the request forwards unchanged, as its dialect reports them (§6): tool names
+filter the contextual spans of §3.2, and identifiers are never lower-case forms of a name
+(§4.3, step 2b). With none, the output is the one the engine gives without them. `analyze`
+takes the same keywords. The evaluation harness, `aliasgate demo` and `aliasgate check` pass no
+labels, identifiers or tool names.
 
 `person_tokens` turns on the linking of person names, and `org_tokens` that of organisation
 names (§4.3, steps 2a and 2b). Both keywords default to off, so library callers keep the output
@@ -267,8 +281,8 @@ table and appear in no repr.
 Given `texts[0..n)`:
 
 1. **Detect.** For each text, run every detector, concatenate the spans, drop allow-listed
-   spans and the role-word spans of contextual detectors (section 3.2), resolve overlaps
-   (section 3.3).
+   spans and the role-word and tool-name spans of contextual detectors (section 3.2), resolve
+   overlaps (section 3.3).
 2. **Collect entities and assign placeholders.** Walk the texts in order and the resolved spans
    by `start`. For each span compute the key; the first time a key is seen, record the entity
    `(key, entity_type, surface)` and assign it `[TYPE_N]`, where `N` is the next unused number
@@ -315,8 +329,9 @@ Given `texts[0..n)`:
      part as written, without its end punctuation, in the first person that has it. A
      candidate is **lower-case eligible** when its key is not a common word
      (`common_words.COMMON_WORDS`, a fixed list of 639 English and Spanish keys such as `and`,
-     `para`, `brown` and `rubio`, the six role words of §3.2 included) and `word` starts with
-     an upper-case or title-case letter. A candidate occurs on its own at a match of
+     `para`, `brown` and `rubio`, the six role words of §3.2 included), its key is not the key
+     of an identifier of the batch (slice 24: `canal` of `Ana Canal` with a property `canal`),
+     and `word` starts with an upper-case or title-case letter. A candidate occurs on its own at a match of
      `build_term_pattern(word)` in one of the texts
      `0..i` whose `normalize_key` equals the candidate, that overlaps no span resolved for that
      text in step 1, and that starts with an upper-case or title-case letter (`str.isupper` or
@@ -366,8 +381,9 @@ Given `texts[0..n)`:
      of any type and keys that are a one-word form of a person that exists. Their written form
      is the distinctive word as written, without its end punctuation, in the first organisation
      that has it, or the bare name. A distinctive word is lower-case eligible when its written
-     form starts with an upper-case or title-case letter (a common word is never distinctive); a
-     bare name never is. They occur on their own as person candidates do, and are kept apart
+     form starts with an upper-case or title-case letter and its key is not the key of an
+     identifier of the batch (a common word is never distinctive; an identifier stays a
+     distinctive word, so its capitalised form is still a form); a bare name never is. They occur on their own as person candidates do, and are kept apart
      from them. All candidates of both kinds that occur on their own are assigned in one order
      (text index, start, key). An organisation candidate is dropped when a person that exists
      has its key as a one-word form (**persons first**: `Vidal` next to `Lucía Vidal` and
@@ -564,10 +580,24 @@ class Slot:
     label: bool = False        # a short value written as structure rather than prose
 
 class PreparedRequest:
+    def __init__(self, slots: list[Slot], finalizers: list[Callable[[], None]], *,
+                 identifiers: Iterable[str] = (), tool_names: Iterable[str] = ()) -> None: ...
     def texts(self) -> list[str]: ...
     def labels(self) -> frozenset[int]: ...   # indexes of the label slots
+    def identifiers(self) -> frozenset[str]: ...  # names forwarded unchanged, tool names included
+    def tool_names(self) -> frozenset[str]: ...   # tool and function names, as written
     def apply(self, new_texts: Sequence[str]) -> None: ...
 ```
+
+A prepared request also reports its **identifiers**: the names the body forwards unchanged.
+They are its tool and function names (definitions, calls in the history, the tool choice) and
+the property names and `required` entries of its tool and output schemas
+(`base.schema_names`, which follows the subschema keywords of the schema walk of §6.1). Each
+dialect reads them from fixed fields, listed in its module docstring, whatever
+`policy.tool_definitions` says, and ignores values that are not strings. They are not slots and
+change no slot; the engine uses them so that a request naming its own tools and parameters is
+not rejected by the audit (§3.2, §4.3 step 2b). A name a dialect does not report keeps the
+behaviour it had before (slice 24), which fails closed.
 
 A **label slot** holds a short value written as structure rather than prose: the key of a data
 object, or a schema value. Contextual detectors (the ML layer) do not run on it (§4.1). The keys
@@ -646,7 +676,9 @@ Foundry serves the Messages API under `/anthropic/v1/`, so its `base_url` is
   provider headers are forwarded as received. Hop-by-hop headers, `host` and `content-length`
   are not forwarded. `accept-encoding` is not forwarded; httpx negotiates its own.
 - Request flow: parse JSON → `prepare_request` → engine (in a worker thread, with
-  `labels=prepared.labels()`) → write slots → leak audit (in a worker thread, §8) → forward →
+  `labels=prepared.labels()`, `identifiers=prepared.identifiers()` and
+  `tool_names=prepared.tool_names()`) → write slots → leak audit (in a worker thread, §8, with
+  `model` compared whole) → forward →
   restore (whole body, or stream transformer) → respond. A `MalformedRequestError` from
   `apply`, two keys of one object that would become the same, gives 400 `malformed_request`
   like one from `prepare_request`; any other exception while pseudonymising gives 500
@@ -687,7 +719,7 @@ Exceptions are logged by class name only, and the JSON formatter never renders a
 
 | Check | When | On failure |
 |---|---|---|
-| **Outbound leak audit**: for every non-`LITERAL` entity in the mapping whose key length is ≥ `min_propagation_length`, no **string value and no key anywhere in the outbound body** (not only the slots) contains it, either by the propagation pattern of §4.3 step 3 (whole-term boundaries, case-insensitive) or by its key, with the same boundaries, in the NFKC-normalised, case-folded string; a `capitalised` entity only by a match of the pattern that starts with an upper-case or title-case letter | after the slots are written, before forwarding | reject with 500 `leak_audit_failed`, nothing is forwarded, metric `aliasgate_leak_audit_failures_total` |
+| **Outbound leak audit**: for every non-`LITERAL` entity in the mapping whose key length is ≥ `min_propagation_length`, no **string value and no key anywhere in the outbound body** (not only the slots) contains it, either by the propagation pattern of §4.3 step 3 (whole-term boundaries, case-insensitive) or by its key, with the same boundaries, in the NFKC-normalised, case-folded string; a `capitalised` entity only by a match of the pattern that starts with an upper-case or title-case letter. The string value of the top-level `model` is compared as a whole value instead: it holds an entity only when its key equals the entity's key | after the slots are written, before forwarding | reject with 500 `leak_audit_failed`, nothing is forwarded, metric `aliasgate_leak_audit_failures_total` |
 | **Unresolved placeholders**: tolerant matches in the response not present in the mapping | after restoring | pass through unchanged, metric `aliasgate_unresolved_placeholders_total` |
 
 The audit searches both ways because the two notions of "the same value" differ. The term
@@ -697,6 +729,14 @@ rejects such a request instead of forwarding it. The pattern also matches some v
 keys differ, such as `İvan` for `Ivan`, and those are reported as well. A combined alternation
 of all entities decides in one pass per string whether anything leaked; each entity is
 searched on its own only to count a failure. The audit is on by default (`policy.leak_audit`).
+
+The top-level `model` is compared as a whole value (`audit_outbound(..., whole_fields=
+("model",))`, slice 24). The model id is the same whatever the text says, so a detected word
+inside it (`claude` in `claude-sonnet-5-5` when the text says `You are Claude`, or the account's
+organisation in a fine-tuned id) tells the provider nothing about the text, and searching it
+only rejected such requests. A `model` equal to a detected value (`"model": "Juan Pérez"`) is
+still rejected. A `model` that is not a string, and a `model` key anywhere else, are searched as
+every other value; the key `model` itself is searched like every key.
 
 A `capitalised` entity (a common word that is a person's name word nobody detected, §4.3 step
 2b) is found only by its term pattern, at a match that starts with an upper-case or title-case
@@ -754,6 +794,7 @@ base URLs may carry a base path (§7).
 | Lower-case shorter forms are replaced too, unless the word is on a fixed list of common words (slice 17) | Capitalised forms only, every case, or a list of closed-class words only | Capitalised forms only forwards `thanks larry`; every case replaces `and` and `the brown box`; closed-class words only replaces `el repartidor rubio`. A gap in the list over-replaces and never leaks. |
 | The distinctive words of an organisation's name and the name without its legal form become variants; legal forms, connectors, generic words and common words never stand for it alone (slice 19) | Every word, the first distinctive word only, or common words where capitalised | Every word replaces `Logistics` everywhere; the first word only forwards `Ledesma` of `Albarrán y Ledesma S.A.`; capitalised common words replace sentence starts. A gap in the generic list over-replaces and never leaks. |
 | Contextual detectors never report a role word on its own, and the role words are common words (slice 23) | The audit skipping protocol words; dropping the role-word spans only; dropping every string the request forwards unchanged | The audit is the last check before forwarding and stays exact. Dropping spans only leaves names that hold a role word (`User Group Ltd`), whose variant `user` the audit finds in a role. Dropping the model, tool and property names would forward a name that only the ML layer finds when it is also such a name. |
+| A request's identifiers are never lower-case forms of a name, contextual detectors never report a tool name written with an underscore, and the audit compares `model` as a whole value (slice 24) | Renaming property names and `required` entries; dropping every span equal to an identifier (backlog §17, option C); dropping any tool name; a contextual detector never reporting a word of the model's name; leaving each word to the allow list | Anthropic refuses schema property keys outside `^[a-zA-Z0-9_.-]{1,64}$`, so a property cannot become a placeholder. Each kept rule forwards only words the request already sends unchanged: a lower-case identifier word, a tool name that no person's name can be, a model id that does not depend on the text. Dropping spans equal to identifiers would forward a name found only by the ML layer that is also a property name; any tool name would forward a tool called like a person; skipping the model's name would forward a person called Claude. |
 | Python | Go or Rust | The detection ecosystem (GLiNER, Presidio, transformers) is Python. Detection dominates latency, not the proxy. |
 | Starlette + httpx | LiteLLM plugin only | Independent correctness; adapter possible later. |
 | Reject unknown endpoints and uninspectable content | Forward unchanged | Fail closed is the only safe default for this product. |

@@ -29,14 +29,18 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    the [evaluation harness](evaluation.md). Person name linking replaces the shorter forms of a
    detected name, in lower case too unless the word is a common word, so these are still sent as
    written: a common word that is also a name, or a message role, written in lower case
-   (`gracias rubio`, `tool` for `Ana Tool`); words shorter than `min_propagation_length`;
+   (`gracias rubio`, `tool` for `Ana Tool`); a word that is also one of the request's own
+   identifiers (a tool name, a schema property name or `required` entry), written in lower case
+   (`canal` for `Ana Canal` with a property `canal`), a word the request already sends
+   unchanged in its schema; words shorter than `min_propagation_length`;
    nicknames and diminutives (`Bob` for `Robert`); decomposed or full-width forms of a common
    word, which the leak audit does not catch either; and the words of a detected name that is
    written in lower case. Organisation name linking replaces the distinctive words of a detected
    organisation and its name without the legal form, so these are still sent as written: a
    distinctive word that is a common word or a message role (`Stone` for `Stone Logistics Ltd`,
-   `User` for `User Group Ltd`); acronyms (`GHS` for `Global Harbour Shipping`); the parts of a
-   hyphenated organisation name (`Yang` of `Yang-Clark Ltd`); words shorter than
+   `User` for `User Group Ltd`), or, in lower case, one of the request's identifiers (`status` for
+   `Status Logistics Ltd` with a property `status`); acronyms (`GHS` for `Global Harbour Shipping`);
+   the parts of a hyphenated organisation name (`Yang` of `Yang-Clark Ltd`); words shorter than
    `min_propagation_length`; and, in lower case, the words of an organisation that a detector
    returns in lower case. The ML layer does not read label slots, the keys of tool-call
    arguments, tool inputs, input examples and metadata: a name that only that layer would find,
@@ -85,7 +89,12 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    ([usage](usage.md#fields-forwarded-unchanged)): tool and function names, property names,
    ids, and the keys of objects that are not data. A value detected elsewhere in the request
    that also appears in one of them, as a value or as a key, makes the leak audit reject the
-   request; a value that appears only there is sent unchanged. The end user's approximate
+   request; a value that appears only there is sent unchanged. The audit compares `model` as a
+   whole value, so a detected word inside the model id (`claude` in `claude-sonnet-5-5`) is
+   sent; the id does not depend on the text. A tool name written with an underscore that only
+   the ML layer finds in the text is sent as written there too, since the ML layer never reports
+   it; that leaks only a tool named like someone's user name (`juan_perez`), which the tool
+   definitions already send unchanged. The end user's approximate
    location is removed by default (`policy.strip_user_location`).
 
 ## Security invariants

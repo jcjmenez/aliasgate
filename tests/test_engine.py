@@ -1739,3 +1739,208 @@ def test_a_contextual_detector_that_reports_every_word_never_replaces_a_role_wor
             assert written == word
         else:
             assert re.fullmatch(r"\[PERSON_\d+\]", written)
+
+
+# Identifiers (slice 24) ----------------------------------------------------------------------
+
+_CANAL = "Llama a Ana Canal y confirma el canal."
+_STATUS = "Ship with Status Logistics Ltd and report the status."
+
+
+def _canal() -> Pseudonymizer:
+    return Pseudonymizer([DictionaryDetector([Term("Ana Canal", "PERSON")])], person_tokens=True)
+
+
+def _status() -> Pseudonymizer:
+    terms = [Term("Status Logistics Ltd", "ORG")]
+    return Pseudonymizer([DictionaryDetector(terms)], org_tokens=True)
+
+
+def test_an_identifier_word_of_a_person_is_replaced_only_where_capitalised() -> None:
+    texts = [_CANAL, "canal", "Canal ya lo sabe."]
+    batch = _canal().pseudonymize(texts, labels={1}, identifiers={"canal"})
+    assert batch.texts == (
+        "Llama a [PERSON_1] y confirma el canal.",
+        "canal",
+        "[PERSON_1_B] ya lo sabe.",
+    )
+    assert _restored(batch) == texts
+
+
+def test_without_identifiers_a_person_word_is_replaced_in_lower_case_too() -> None:
+    batch = _canal().pseudonymize([_CANAL, "canal"], labels={1})
+    assert batch.texts == ("Llama a [PERSON_1] y confirma el [PERSON_1_B].", "[PERSON_1_B]")
+
+
+def test_an_identifier_word_of_an_organisation_is_replaced_only_where_capitalised() -> None:
+    texts = [_STATUS, "Status confirmed it."]
+    batch = _status().pseudonymize(texts, identifiers={"status"})
+    assert batch.texts == ("Ship with [ORG_1] and report the status.", "[ORG_1_B] confirmed it.")
+    assert _restored(batch) == texts
+    assert _status().pseudonymize(texts).texts == (
+        "Ship with [ORG_1] and report the [ORG_1_B].",
+        "[ORG_1_B] confirmed it.",
+    )
+
+
+@pytest.mark.parametrize("identifier", ["canal", "CANAL", "Canal", _full_width("canal")])
+def test_identifiers_are_compared_by_key(identifier: str) -> None:
+    batch = _canal().pseudonymize([_CANAL], identifiers={identifier})
+    assert batch.texts == ("Llama a [PERSON_1] y confirma el canal.",)
+
+
+def test_a_contextual_span_whose_key_is_an_identifier_is_still_replaced() -> None:
+    engine = Pseudonymizer([], contextual=[_role_detector("manager")])
+    batch = engine.pseudonymize(["The manager to look up."], identifiers={"manager"})
+    assert batch.texts == ("The [PERSON_1] to look up.",)
+
+
+@pytest.mark.parametrize("written", ["create_user", "Create_User", "CREATE_USER"])
+def test_a_contextual_span_that_is_a_tool_name_with_an_underscore_is_not_replaced(
+    written: str,
+) -> None:
+    engine = Pseudonymizer([], contextual=[_role_detector(written)])
+    text = f"Call {written} first."
+    assert engine.pseudonymize([text], tool_names={"create_user"}).texts == (text,)
+    assert engine.analyze([text], tool_names={"create_user"}) == [[]]
+
+
+@pytest.mark.parametrize("tool_name", ["Create_User", "CREATE_USER"])
+def test_tool_names_are_compared_by_key(tool_name: str) -> None:
+    engine = Pseudonymizer([], contextual=[_role_detector("create_user")])
+    text = "Call create_user first."
+    assert engine.pseudonymize([text], tool_names={tool_name}).texts == (text,)
+
+
+def test_a_tool_name_found_by_an_ordinary_detector_is_replaced() -> None:
+    engine = Pseudonymizer([_role_detector("create_user", name="words")])
+    batch = engine.pseudonymize(["Call create_user first."], tool_names={"create_user"})
+    assert batch.texts == ("Call [PERSON_1] first.",)
+
+
+@pytest.mark.parametrize("name", ["CreateUser", "searchOrders", "create-user"])
+def test_a_contextual_span_that_is_a_tool_name_without_an_underscore_is_replaced(
+    name: str,
+) -> None:
+    engine = Pseudonymizer([], contextual=[_role_detector(name)])
+    batch = engine.pseudonymize([f"Call {name} first."], tool_names={name})
+    assert batch.texts == ("Call [PERSON_1] first.",)
+
+
+def test_a_longer_contextual_span_holding_a_tool_name_is_replaced() -> None:
+    engine = Pseudonymizer([], contextual=[_role_detector("the create_user tool")])
+    batch = engine.pseudonymize(["Use the create_user tool."], tool_names={"create_user"})
+    assert batch.texts == ("Use [PERSON_1].",)
+
+
+def test_a_dropped_tool_name_span_hides_no_other_span() -> None:
+    tool = _role_detector("create_user", score=0.95)
+    longer = _role_detector("create_user Ana Ruiz", name="longer")
+    engine = Pseudonymizer([], contextual=[tool, longer])
+    batch = engine.pseudonymize(["Ask create_user Ana Ruiz."], tool_names={"create_user"})
+    assert batch.texts == ("Ask [PERSON_1].",)
+
+
+def test_a_tool_name_that_is_only_an_identifier_is_replaced() -> None:
+    engine = Pseudonymizer([], contextual=[_role_detector("create_user")])
+    batch = engine.pseudonymize(["Call create_user first."], identifiers={"create_user"})
+    assert batch.texts == ("Call [PERSON_1] first.",)
+
+
+def test_analyze_and_pseudonymize_agree_with_identifiers_and_tool_names() -> None:
+    engine = Pseudonymizer(
+        [DictionaryDetector([Term("Ana Canal", "PERSON")])],
+        contextual=[_role_detector("create_user")],
+        person_tokens=True,
+    )
+    texts = [_CANAL, "Call create_user first.", "Canal ya lo sabe."]
+    batch = engine.pseudonymize(texts, identifiers={"canal"}, tool_names={"create_user"})
+    spans = engine.analyze(texts, identifiers={"canal"}, tool_names={"create_user"})
+    assert batch.texts == (
+        "Llama a [PERSON_1] y confirma el canal.",
+        "Call create_user first.",
+        "[PERSON_1_B] ya lo sabe.",
+    )
+    found = [[text[span.start : span.end] for span in spans[i]] for i, text in enumerate(texts)]
+    assert found == [["Ana Canal"], [], ["Canal"]]
+
+
+_PERSONS = ("Ana Canal", "Lucia Estrada", "Marta Vidal", "Pablo Ortega")
+_FILLERS = ("ticket", "invoice", "Ruiz", "order_id", "ACME")
+# Identifiers never written in the texts below.
+_UNUSED_IDENTIFIERS = ("quantity", "zeta_tool", "unit_price", "Region", "delivery_date")
+
+
+def _linking_engine() -> Pseudonymizer:
+    return Pseudonymizer(
+        [DictionaryDetector([Term(name, "PERSON") for name in _PERSONS])],
+        contextual=[_role_detector("order_id", "Ruiz")],
+        person_tokens=True,
+        org_tokens=True,
+    )
+
+
+_NAME_WORDS = sorted({word for name in _PERSONS for word in name.split()})
+_LINKING_TEXTS = st.lists(
+    st.lists(
+        st.sampled_from([*_PERSONS, *_FILLERS, *_NAME_WORDS]).flatmap(
+            lambda word: st.sampled_from([word, word.lower()])
+        ),
+        min_size=1,
+        max_size=6,
+    ).map(" ".join),
+    min_size=1,
+    max_size=5,
+)
+
+
+@settings(max_examples=200, deadline=None)
+@given(
+    _LINKING_TEXTS,
+    st.lists(st.sampled_from(_UNUSED_IDENTIFIERS), max_size=3),
+    st.lists(st.sampled_from(_UNUSED_IDENTIFIERS), max_size=3),
+)
+def test_identifiers_and_tool_names_absent_from_the_texts_change_nothing(
+    texts: list[str], identifiers: list[str], tool_names: list[str]
+) -> None:
+    engine = _linking_engine()
+    expected = engine.pseudonymize(texts)
+    for batch in (
+        engine.pseudonymize(texts, identifiers=(), tool_names=()),
+        engine.pseudonymize(texts, identifiers=identifiers, tool_names=tool_names),
+    ):
+        assert batch.texts == expected.texts
+        assert batch.mapping.entities() == expected.mapping.entities()
+
+
+@settings(max_examples=300, deadline=None)
+@given(
+    st.sampled_from(_PERSONS).flatmap(
+        lambda person: st.tuples(
+            st.just(person),
+            st.lists(st.sampled_from(person.split()), max_size=2, unique=True),
+            st.lists(
+                st.sampled_from(person.split()).flatmap(
+                    lambda word: st.sampled_from([word, word.lower()])
+                ),
+                min_size=1,
+                max_size=8,
+            ),
+        )
+    )
+)
+def test_an_identifier_name_word_on_its_own_is_replaced_only_where_capitalised(
+    case: tuple[str, list[str], list[str]],
+) -> None:
+    person, identifiers, tokens = case
+    engine = Pseudonymizer(
+        [DictionaryDetector([Term(person, "PERSON")])], person_tokens=True, org_tokens=True
+    )
+    batch = engine.pseudonymize([f"{person} called.", *tokens], identifiers=identifiers)
+    keys = {normalize_key(identifier) for identifier in identifiers}
+    assert batch.texts[0] == "[PERSON_1] called."
+    for token, written in zip(tokens, batch.texts[1:], strict=True):
+        if normalize_key(token) in keys and not token[0].isupper():
+            assert written == token
+        else:
+            assert re.fullmatch(r"\[PERSON_1_[B-Z]\]", written), (token, written)

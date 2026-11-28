@@ -1084,3 +1084,64 @@ def test_argument_keys_of_the_answer_are_restored_on_the_raw_string() -> None:
     DIALECT.restore_response(body, _mapping())
     arguments = body["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"]
     assert json.loads(arguments) == {"Juan Pérez": "ok"}
+
+
+# Identifiers (slice 24) ----------------------------------------------------------------------
+
+_TOOL_NAMES = frozenset({"send_email", "run_query", "lookup"})
+
+
+@pytest.mark.parametrize("policy", [Policy(), Policy(tool_definitions=False)])
+def test_a_request_reports_its_tool_names_and_schema_names_whatever_the_policy(
+    policy: Policy,
+) -> None:
+    prepared = DIALECT.prepare_request(_load("request_all_fields.json"), policy)
+    assert prepared.tool_names() == _TOOL_NAMES
+    assert prepared.identifiers() == _TOOL_NAMES | {"to", "description", "query"}
+
+
+@pytest.mark.parametrize(
+    ("tool_choice", "chosen"),
+    [
+        ({"type": "function", "function": {"name": "pick_tool"}}, "pick_tool"),
+        ({"type": "custom", "custom": {"name": "pick_custom"}}, "pick_custom"),
+    ],
+)
+def test_tool_choice_legacy_function_calls_and_the_response_schema_report_names(
+    tool_choice: dict[str, Any], chosen: str
+) -> None:
+    body = _user("hi")
+    called = {"name": "legacy_called", "arguments": "{}"}
+    body["messages"].append({"role": "assistant", "content": None, "function_call": called})
+    body["tool_choice"] = tool_choice
+    body["function_call"] = {"name": "legacy_pick"}
+    schema = {"type": "object", "properties": {"verdict": {}}, "required": ["verdict"]}
+    body["response_format"] = {"type": "json_schema", "json_schema": {"schema": schema}}
+    prepared = DIALECT.prepare_request(body, Policy())
+    assert prepared.tool_names() == {chosen, "legacy_pick", "legacy_called"}
+    assert prepared.identifiers() == {chosen, "legacy_pick", "legacy_called", "verdict"}
+
+
+def test_names_that_are_not_strings_or_in_other_shapes_are_ignored() -> None:
+    body = _user("hi")
+    parameters = {"properties": {"ok": {}}, "required": [1, "ok"]}
+    body["tools"] = [
+        {"type": "function", "function": {"name": 7, "parameters": parameters}},
+        "not a tool",
+        {"type": "custom", "custom": None},
+        {"type": "function", "function": "not an object"},
+    ]
+    body["functions"] = [{"name": ["x"]}, None]
+    body["tool_choice"] = "auto"
+    body["function_call"] = "auto"
+    body["response_format"] = {"type": "json_object"}
+    body["messages"].append({"role": "function", "name": None, "content": "result"})
+    prepared = DIALECT.prepare_request(body, PASS)
+    assert prepared.tool_names() == frozenset()
+    assert prepared.identifiers() == {"ok"}
+
+
+def test_a_request_without_tools_reports_no_names() -> None:
+    prepared = DIALECT.prepare_request(_user("hi"), Policy())
+    assert prepared.identifiers() == frozenset()
+    assert prepared.tool_names() == frozenset()

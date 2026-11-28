@@ -89,8 +89,11 @@ class Pseudonymizer:
 
     `contextual` detectors need the text around a value: they run after `detectors`, and never
     on the texts whose indexes are given as `labels`. A span of theirs whose key is a role word
-    (`ROLE_WORDS`) is dropped, like an allow-listed one. Everything after detection treats every
-    text alike, so a value detected in one text is replaced in a label too (architecture §4.1).
+    (`ROLE_WORDS`), or one of the batch's `tool_names` written with an underscore, is dropped,
+    like an allow-listed one. Everything after detection treats every text alike, so a value
+    detected in one text is replaced in a label too (architecture §4.1). The batch's
+    `identifiers` are never lower-case forms of a name: a name word whose key is one is replaced
+    only where it starts with an upper-case letter, as a common word is.
     """
 
     def __init__(
@@ -120,25 +123,39 @@ class Pseudonymizer:
         the contextual ones."""
         return (*self._detectors, *self._contextual)
 
-    def analyze(self, texts: Sequence[str], *, labels: Collection[int] = ()) -> list[list[Span]]:
+    def analyze(
+        self,
+        texts: Sequence[str],
+        *,
+        labels: Collection[int] = (),
+        identifiers: Collection[str] = (),
+        tool_names: Collection[str] = (),
+    ) -> list[list[Span]]:
         """The spans `pseudonymize` replaces in each text, sorted by start, without replacing.
 
         Detected spans keep their detector's score, source and priority but carry the type of
         the entity they are replaced as (that of its first occurrence); propagated spans have
-        source "propagation". Takes the same `labels` and fails closed like `pseudonymize`.
+        source "propagation". Takes the same keywords and fails closed like `pseudonymize`.
         """
-        return [[span for span, _ in found] for found in self._analyze(tuple(texts), labels)[1]]
+        analysis = self._analyze(tuple(texts), labels, identifiers, tool_names)
+        return [[span for span, _ in found] for found in analysis[1]]
 
     def pseudonymize(
-        self, texts: Sequence[str], *, labels: Collection[int] = ()
+        self,
+        texts: Sequence[str],
+        *,
+        labels: Collection[int] = (),
+        identifiers: Collection[str] = (),
+        tool_names: Collection[str] = (),
     ) -> PseudonymizedBatch:
         """Pseudonymise all texts of one request as a batch (architecture §4.3).
 
         Contextual detectors do not run on the texts whose indexes are in `labels`; an index
-        outside the texts raises ValueError.
+        outside the texts raises ValueError. `identifiers` and `tool_names` are the names the
+        request forwards unchanged (architecture §6); with none, the output is as without them.
         """
         batch = tuple(texts)
-        mapping, occurrences, seconds = self._analyze(batch, labels)
+        mapping, occurrences, seconds = self._analyze(batch, labels, identifiers, tool_names)
         counts = Counter(
             (span.entity_type, span.source) for found in occurrences for span, _ in found
         )
@@ -149,7 +166,11 @@ class Pseudonymizer:
         )
 
     def _analyze(
-        self, batch: tuple[str, ...], labels: Collection[int]
+        self,
+        batch: tuple[str, ...],
+        labels: Collection[int],
+        identifiers: Collection[str],
+        tool_names: Collection[str],
     ) -> tuple[Mapping, list[list[_Occurrence]], dict[str, float]]:
         """Detect, assign placeholders and propagate: everything but the replacement.
 
@@ -161,8 +182,12 @@ class Pseudonymizer:
             raise ValueError("labels must be indexes of the texts")
         every = self.detectors
         seconds = dict.fromkeys((detector.name for detector in every), 0.0)
+        # The keys a contextual detector never reports on its own.
+        dropped = ROLE_WORDS | {normalize_key(name) for name in tool_names if "_" in name}
         resolved = [
-            self._detect(text, self._detectors if index in label_indexes else every, seconds)
+            self._detect(
+                text, self._detectors if index in label_indexes else every, seconds, dropped
+            )
             for index, text in enumerate(batch)
         ]
         mapping = Mapping()
@@ -173,6 +198,7 @@ class Pseudonymizer:
                 resolved,
                 self._allow_keys,
                 self._min_propagation_length,
+                frozenset(normalize_key(name) for name in identifiers) - {""},
                 persons=self._person_tokens,
                 orgs=self._org_tokens,
             )
@@ -200,7 +226,11 @@ class Pseudonymizer:
         return mapping, occurrences, seconds
 
     def _detect(
-        self, text: str, detectors: tuple[Detector, ...], seconds: dict[str, float]
+        self,
+        text: str,
+        detectors: tuple[Detector, ...],
+        seconds: dict[str, float],
+        dropped: frozenset[str],
     ) -> list[Span]:
         spans: list[Span] = []
         for detector in detectors:
@@ -217,7 +247,7 @@ class Pseudonymizer:
                 found = [
                     span
                     for span in found
-                    if normalize_key(text[span.start : span.end]) not in ROLE_WORDS
+                    if normalize_key(text[span.start : span.end]) not in dropped
                 ]
             spans.extend(found)
         return resolve_overlaps(span for span in spans if self._keep(span, text))
@@ -303,7 +333,8 @@ class _NameLinker:
     runs of its name tokens and each name part of those tokens. An organisation is any ORG
     entity; its forms are the runs of at least two of its content words and each of its
     distinctive words, and in step 2b also its bare name. Allow-listed words are never forms.
-    A word that is a one-word form of a person is never an organisation's (persons first).
+    A word that is a one-word form of a person is never an organisation's (persons first). A
+    word whose key is an identifier of the batch is never lower-case eligible.
     """
 
     def __init__(
@@ -313,11 +344,13 @@ class _NameLinker:
         resolved: Sequence[Sequence[Span]],
         allow_keys: frozenset[str],
         min_length: int,
+        identifier_keys: frozenset[str],
         *,
         persons: bool,
         orgs: bool,
     ) -> None:
         self._mapping = mapping
+        self._identifier_keys = identifier_keys
         self._texts = texts
         self._bounds = [_Bounds(spans) for spans in resolved]
         self._allow_keys = allow_keys
@@ -452,7 +485,11 @@ class _NameLinker:
             self._runs.setdefault((key,), set()).add(family)
         for key, word in (*words, *parts):
             if key not in self._pending and self._mapping.get(key) is None:
-                lower = key not in COMMON_WORDS and starts_upper(word)
+                lower = (
+                    key not in COMMON_WORDS
+                    and key not in self._identifier_keys
+                    and starts_upper(word)
+                )
                 self._pending[key] = _Candidate(key, build_term_pattern(word), lower)
 
     def _record_org(self, entity: Entity, family: _Family) -> None:
@@ -464,7 +501,7 @@ class _NameLinker:
         # Each distinctive word and the bare name, as written, and whether it is lower-case
         # eligible.
         names = [
-            (word.key, word.word, starts_upper(word.word))
+            (word.key, word.word, starts_upper(word.word) and word.key not in self._identifier_keys)
             for word in content
             if word.kind is OrgWordKind.DISTINCTIVE
         ]

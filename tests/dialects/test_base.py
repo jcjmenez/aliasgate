@@ -16,6 +16,7 @@ from aliasgate.dialects.base import (
     index_slot,
     key_slot,
     restore_all_strings,
+    schema_names,
     slots_for_json_strings,
     slots_for_key_strings,
     slots_for_keys_and_strings,
@@ -924,3 +925,78 @@ def test_dialect_modules_import_nothing_from_proxy_and_do_no_io(path: Path) -> N
             assert node.func.id not in {"open", "print", "input"}, (
                 f"{path.name} calls {node.func.id}"
             )
+
+
+# Schema names and identifiers (slice 24)
+
+
+def test_schema_names_are_property_names_and_required_entries_at_every_depth() -> None:
+    schema = {
+        "type": "object",
+        "properties": {
+            "customer": {"type": "string"},
+            "address": {
+                "type": "object",
+                "properties": {"street": {"type": "string"}},
+                "required": ["street"],
+            },
+            "lines": {"type": "array", "items": {"properties": {"sku": {}}, "required": ["sku"]}},
+        },
+        "required": ["customer", "address"],
+        "anyOf": [{"properties": {"vendor": {}}}],
+        "$defs": {"money": {"properties": {"amount": {}}, "required": ["amount", 7]}},
+    }
+    assert list(schema_names(schema)) == [
+        "customer",
+        "address",
+        "lines",
+        "street",
+        "street",
+        "sku",
+        "sku",
+        "customer",
+        "address",
+        "vendor",
+        "amount",
+        "amount",
+    ]
+
+
+def test_schema_names_never_come_from_schema_values() -> None:
+    schema = {
+        "enum": [{"properties": {"a": {}}, "required": ["b"]}],
+        "const": {"properties": {"c": {}}},
+        "default": {"required": ["d"]},
+        "examples": [{"properties": {"e": {}}}],
+        "properties": {"properties": {"properties": {"inner": {}}}, "required": {}},
+    }
+    assert list(schema_names(schema)) == ["properties", "required", "inner"]
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [True, None, "properties", ["required"], {"properties": ["a"]}, {"required": "a"}, {}],
+)
+def test_a_schema_of_the_wrong_shape_gives_no_name_and_raises_nothing(schema: object) -> None:
+    assert list(schema_names(schema)) == []
+
+
+def test_schema_names_handle_deep_nesting_without_recursion() -> None:
+    schema: dict[str, Any] = {"properties": {"deep": {}}}
+    for _ in range(10_000):
+        schema = {"items": schema}
+    assert list(schema_names(schema)) == ["deep"]
+
+
+def test_a_prepared_request_reports_no_identifiers_and_no_tool_names_by_default() -> None:
+    prepared = PreparedRequest([], [])
+    assert prepared.identifiers() == frozenset()
+    assert prepared.tool_names() == frozenset()
+
+
+def test_every_tool_name_of_a_prepared_request_is_an_identifier() -> None:
+    prepared = PreparedRequest(
+        [], [], identifiers=["customer", "status"], tool_names=["create_user", "status"]
+    )
+    assert prepared.identifiers() == frozenset({"customer", "status", "create_user"})
+    assert prepared.tool_names() == frozenset({"create_user", "status"})
