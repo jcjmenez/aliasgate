@@ -951,3 +951,94 @@ async def test_an_organisation_whose_name_holds_a_role_word_leaves_the_word_alon
     async with make_client(custom) as client:
         assert (await client.post(CHAT, json=body)).status_code == 200
     assert _sent(route)["messages"][0]["content"] == "Escalate to [ORG_1], then tell the user."
+
+
+# Identifiers (slice 24)
+
+
+def _customer_request() -> dict[str, Any]:
+    customer = {"type": "string", "description": "Customer name."}
+    parameters = {"type": "object", "properties": {"customer": customer}, "required": ["customer"]}
+    function = {
+        "name": "lookup_order",
+        "description": "Looks up an order.",
+        "parameters": parameters,
+    }
+    arguments = json.dumps({"customer": "A-1001"})
+    call = {
+        "id": "call_1",
+        "type": "function",
+        "function": {"name": "lookup_order", "arguments": arguments},
+    }
+    messages = [
+        {"role": "user", "content": "Find order A-1001."},
+        {"role": "assistant", "content": None, "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "Found."},
+    ]
+    tools = [{"type": "function", "function": function}]
+    return {"model": "gpt-example", "messages": messages, "tools": tools}
+
+
+async def test_a_parameter_name_linked_to_a_detected_name_is_kept_in_lower_case(
+    make_client: ClientFactory, upstream: respx.MockRouter
+) -> None:
+    route = upstream.post(CHAT).respond(json=chat_response("ok"))
+    context = WordListDetector({"Customer name": "PERSON"}, name="context")
+    engine = Pseudonymizer([], contextual=[context], person_tokens=True)
+    async with make_client(pseudonymizer=engine) as client:
+        assert (await client.post(CHAT, json=_customer_request())).status_code == 200
+    sent = _sent(route)
+    parameters = sent["tools"][0]["function"]["parameters"]
+    assert parameters["properties"]["customer"]["description"] == "[PERSON_1]."
+    assert parameters["required"] == ["customer"]
+    arguments = sent["messages"][1]["tool_calls"][0]["function"]["arguments"]
+    assert json.loads(arguments) == {"customer": "A-1001"}
+
+
+async def test_the_model_named_in_the_text_does_not_reject_the_request(
+    make_client: ClientFactory, upstream: respx.MockRouter
+) -> None:
+    route = upstream.post(CHAT).respond(json=chat_response("ok"))
+    engine = Pseudonymizer([], contextual=[WordListDetector({"GPT": "PERSON"}, name="context")])
+    async with make_client(pseudonymizer=engine) as client:
+        assert (await client.post(CHAT, json=chat_request("You are GPT."))).status_code == 200
+    assert _sent(route)["messages"][0]["content"] == "You are [PERSON_1]."
+    assert _sent(route)["model"] == "gpt-example"
+
+
+async def test_a_model_equal_to_a_detected_value_is_rejected(
+    client: httpx.AsyncClient, upstream: respx.MockRouter
+) -> None:
+    route = upstream.post(CHAT).respond(json=chat_response("ok"))
+    body = chat_request("Write to Juan Pérez.", model="Juan Pérez")
+    response = await client.post(CHAT, json=body)
+    assert response.status_code == 500
+    assert _error(response)["code"] == "leak_audit_failed"
+    assert route.call_count == 0
+
+
+def _tool_request(name: str) -> dict[str, Any]:
+    parameters = {"type": "object", "properties": {}}
+    function = {"name": name, "description": "Looks up an order.", "parameters": parameters}
+    call = {"id": "call_1", "type": "function", "function": {"name": name, "arguments": "{}"}}
+    messages = [
+        {"role": "system", "content": f"Call {name} first."},
+        {"role": "assistant", "content": None, "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "Found."},
+    ]
+    tools = [{"type": "function", "function": function}]
+    return {"model": "gpt-example", "messages": messages, "tools": tools}
+
+
+async def test_a_tool_name_with_an_underscore_in_the_text_is_forwarded_unchanged(
+    make_client: ClientFactory, upstream: respx.MockRouter
+) -> None:
+    route = upstream.post(CHAT).respond(json=chat_response("ok"))
+    for name, status in (("create_user", 200), ("CreateUser", 500)):
+        context = WordListDetector({name: "PERSON"}, name="context")
+        async with make_client(pseudonymizer=Pseudonymizer([], contextual=[context])) as client:
+            response = await client.post(CHAT, json=_tool_request(name))
+        assert response.status_code == status
+    assert route.call_count == 1
+    assert _sent(route)["messages"][0]["content"] == "Call create_user first."
+    assert _error(response)["code"] == "leak_audit_failed"

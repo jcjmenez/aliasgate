@@ -976,3 +976,56 @@ def test_a_tool_use_input_key_of_the_answer_is_restored() -> None:
     assert body["content"][0]["input"] == {
         "attendees": {"Juan Pérez": "accepted", "juan.perez@example.com": "Juan Pérez"}
     }
+
+
+# Identifiers (slice 24) ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("policy", [Policy(), Policy(tool_definitions=False)])
+def test_a_request_reports_its_tool_names_and_schema_names_whatever_the_policy(
+    policy: Policy,
+) -> None:
+    prepared = DIALECT.prepare_request(_load("request_all_blocks.json"), policy)
+    assert prepared.tool_names() == {"send_email"}
+    assert prepared.identifiers() == {"send_email", "to", "description"}
+
+
+def test_tool_choice_tool_uses_server_tools_and_the_output_schema_report_names() -> None:
+    body = _user("hi")
+    body["messages"].append(
+        {
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": "toolu_1", "name": "get_order", "input": {}}],
+        }
+    )
+    body["tools"] = [
+        {"name": "lookup_order", "input_schema": {"type": "object", "properties": {"sku": {}}}},
+        {"type": "web_search_20250305", "name": "web_search"},
+    ]
+    body["tool_choice"] = {"type": "tool", "name": "pick_tool"}
+    schema = {"type": "object", "properties": {"verdict": {}}, "required": ["verdict"]}
+    body["output_config"] = {"format": {"type": "json_schema", "schema": schema}}
+    prepared = DIALECT.prepare_request(body, Policy())
+    names = {"get_order", "lookup_order", "web_search", "pick_tool"}
+    assert prepared.tool_names() == names
+    assert prepared.identifiers() == names | {"sku", "verdict"}
+
+
+def test_names_that_are_not_strings_or_in_other_shapes_are_ignored() -> None:
+    body = _user("hi")
+    body["messages"].append(
+        {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": 7, "input": {}}]}
+    )
+    schema = {"properties": {"ok": {}}, "required": [1, "ok"]}
+    body["tools"] = [{"name": None, "input_schema": schema}, "not a tool"]
+    body["tool_choice"] = {"type": "auto"}
+    body["output_config"] = {"format": {"type": "json_schema", "schema": "not a schema"}}
+    prepared = DIALECT.prepare_request(body, PASS)
+    assert prepared.tool_names() == frozenset()
+    assert prepared.identifiers() == {"ok"}
+
+
+def test_a_request_without_tools_reports_no_names() -> None:
+    prepared = DIALECT.prepare_request(_user("hi"), Policy())
+    assert prepared.identifiers() == frozenset()
+    assert prepared.tool_names() == frozenset()

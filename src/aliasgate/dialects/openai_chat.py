@@ -23,6 +23,14 @@ the `enum`, `const`, `default` and `examples` strings of schemas; schema keys ne
 
 With the policy's `strip_user_location`, `web_search_options.user_location` is removed.
 
+The request also reports the names it forwards unchanged, whatever the policy (architecture
+§6): its tool names (`tools[].function.name`, `tools[].custom.name`, `functions[].name`, each
+message's `tool_calls[].function.name`, `tool_calls[].custom.name` and `function_call.name`,
+the `name` of a `function` message, `tool_choice.function.name`, `tool_choice.custom.name` and
+the top-level `function_call.name`), and as further identifiers the property names and
+`required` entries of each tool's `function.parameters`, each legacy function's `parameters`
+and `response_format.json_schema.schema`. Values that are not strings are ignored.
+
 Where the dialect expects a shape and finds another, it raises MalformedRequestError naming the
 position (for example `messages[2].content`), never the content. It validates nothing else;
 the provider does that.
@@ -42,6 +50,7 @@ from aliasgate.dialects.base import (
     UnsupportedContentError,
     key_slot,
     restore_all_strings,
+    schema_names,
     slots_for_key_strings,
     slots_for_keys_and_strings,
     slots_for_schema_values,
@@ -216,6 +225,48 @@ class _Collector:
             self.slots.append(key_slot(body, "prompt_cache_key"))
 
 
+def _name(holder: object, *path: str) -> list[str]:
+    """The string at `holder[path[0]][path[1]]...`, as a list of zero or one names."""
+    value = holder
+    for key in path:
+        value = value.get(key) if isinstance(value, dict) else None
+    return [value] if isinstance(value, str) else []
+
+
+def _items(value: object) -> list[Any]:
+    return value if isinstance(value, list) else []
+
+
+def _tool_names(body: dict[str, Any]) -> list[str]:
+    names: list[str] = []
+    for tool in _items(body.get("tools")):
+        names += _name(tool, "function", "name") + _name(tool, "custom", "name")
+    for function in _items(body.get("functions")):
+        names += _name(function, "name")
+    for message in _items(body.get("messages")):
+        for call in _items(message.get("tool_calls") if isinstance(message, dict) else None):
+            names += _name(call, "function", "name") + _name(call, "custom", "name")
+        names += _name(message, "function_call", "name")
+        if isinstance(message, dict) and message.get("role") == "function":
+            names += _name(message, "name")
+    choice = body.get("tool_choice")
+    names += _name(choice, "function", "name") + _name(choice, "custom", "name")
+    return names + _name(body, "function_call", "name")
+
+
+def _schema_identifiers(body: dict[str, Any]) -> list[str]:
+    names: list[str] = []
+    for tool in _items(body.get("tools")):
+        function = tool.get("function") if isinstance(tool, dict) else None
+        names += schema_names(function.get("parameters") if isinstance(function, dict) else None)
+    for function in _items(body.get("functions")):
+        names += schema_names(function.get("parameters") if isinstance(function, dict) else None)
+    response_format = body.get("response_format")
+    json_schema = response_format.get("json_schema") if isinstance(response_format, dict) else None
+    names += schema_names(json_schema.get("schema") if isinstance(json_schema, dict) else None)
+    return names
+
+
 def _restore_key(obj: object, key: str, mapping: Mapping, *, json_escape: bool = False) -> None:
     if isinstance(obj, dict) and isinstance(value := obj.get(key), str):
         obj[key] = restore(value, mapping, json_escape=json_escape)
@@ -268,7 +319,12 @@ class OpenAIChatDialect:
             options = body.get("web_search_options")
             if isinstance(options, dict):  # kept even when empty: it turns web search on
                 options.pop("user_location", None)
-        return PreparedRequest(collector.slots, collector.finalizers)
+        return PreparedRequest(
+            collector.slots,
+            collector.finalizers,
+            identifiers=_schema_identifiers(body),
+            tool_names=_tool_names(body),
+        )
 
     def restore_response(self, body: dict[str, Any], mapping: Mapping) -> None:
         """Restore, in place, the model text of every choice: content, refusal, tool-call

@@ -364,13 +364,14 @@ run.
 person that exists (name tokens and name parts), except keys that already have an entity, of
 any type. `word` is the token or part as written, after stripping, in the first person that has
 it. A candidate is **lower-case eligible** when its key is not in `COMMON_WORDS` and `word`
-starts with an upper-case or title-case character. An occurrence on its own is a match of
-`build_term_pattern(word)` that has the candidate's key and overlaps no span resolved for that
-text in step 1, and that either starts with an upper-case or title-case character or belongs to
-a lower-case eligible candidate. A lower-case eligible candidate is assigned with
-`capitalised=False`; any other with `capitalised=True`, as before. The order of assignment,
-the choice between a variant and a number of its own, and the once-per-text search are those of
-slice 16.
+starts with an upper-case or title-case character. (**Changed in slice 24:** nor the key of an
+identifier of the batch, a tool name or schema property name the request forwards unchanged.) An
+occurrence on its own is a match of `build_term_pattern(word)` that has the candidate's key and
+overlaps no span resolved for that text in step 1, and that either starts with an upper-case or
+title-case character or belongs to a lower-case eligible candidate. A lower-case eligible
+candidate is assigned with `capitalised=False`; any other with `capitalised=True`, as before.
+The order of assignment, the choice between a variant and a number of its own, and the
+once-per-text search are those of slice 16.
 
 Consequences, each covered by a test:
 

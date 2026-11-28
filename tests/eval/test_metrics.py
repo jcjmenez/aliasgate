@@ -174,9 +174,16 @@ def test_examples_without_entities_are_counted_and_flagged_when_anything_is_pred
 
 class _TamperingPseudonymizer(Pseudonymizer):
     def pseudonymize(
-        self, texts: Sequence[str], *, labels: Collection[int] = ()
+        self,
+        texts: Sequence[str],
+        *,
+        labels: Collection[int] = (),
+        identifiers: Collection[str] = (),
+        tool_names: Collection[str] = (),
     ) -> PseudonymizedBatch:
-        batch = super().pseudonymize(texts, labels=labels)
+        batch = super().pseudonymize(
+            texts, labels=labels, identifiers=identifiers, tool_names=tool_names
+        )
         return PseudonymizedBatch(
             tuple(text + "!" for text in batch.texts), batch.mapping, batch.stats
         )

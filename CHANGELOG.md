@@ -7,6 +7,28 @@ change the configuration or the command line.
 
 ## [Unreleased]
 
+### Changed
+
+- A word a request uses as an identifier (a tool or function name, or a property name or
+  `required` entry of a tool or output schema) is replaced through name linking only where it
+  is capitalised, as a common word is: with a property `canal`, `el canal` stays as written next
+  to `Ana Canal`, and `Canal` on its own is still replaced.
+- The leak audit compares the top-level `model` as a whole value: a detected word inside it
+  (`claude` in `claude-sonnet-5-5`) no longer counts, and a `model` equal to a detected value
+  is still rejected.
+- The ML layer never reports a tool name of the request written with an underscore
+  (`create_user`) on its own.
+
+### Fixed
+
+- With the ML layer on, requests were rejected with `leak_audit_failed` when the model took a
+  parameter description (`Customer name.` for a parameter `customer` called in the history), the
+  model's name (`You are Claude` with a `claude-*` model) or a tool name in the text
+  (`Call create_user first.`) for a name.
+- A detected name holding a word that is also a property name (`Status Logistics Ltd` with a
+  property `status`) caused every request using that word in lower case to be rejected with
+  `leak_audit_failed`, with or without the ML layer.
+
 ## [0.9.0] - 2026-11-28
 
 Message roles, which 0.8.0 could take for names. The six role words (`system`, `developer`,

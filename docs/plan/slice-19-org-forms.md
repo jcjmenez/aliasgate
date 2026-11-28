@@ -383,7 +383,8 @@ detected `Logistics` gets a number of its own; `Pacific Logistics` does not link
   are a one-word form of a person that exists. The written form is the distinctive word as
   written, after stripping, in the first organisation that has it, or the bare name. A
   distinctive word is lower-case eligible when that written form starts with an upper-case or
-  title-case character; a bare name never is.
+  title-case character; a bare name never is. (**Changed in slice 24:** a distinctive word whose
+  key is an identifier of the batch is not lower-case eligible either, and stays distinctive.)
 - An occurrence on its own is defined as in slice 17: a match of `build_term_pattern` of the
   written form, with the candidate's key, overlapping no span resolved for that text in step 1,
   and starting with an upper-case or title-case character unless the candidate is lower-case
