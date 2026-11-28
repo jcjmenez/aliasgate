@@ -372,6 +372,17 @@ gateway refuses to start and names the install command.
 - **`threshold`** (0.4) is the score from which a model result counts. It is low on purpose: a
   missed name is a leak, an extra one only costs utility. The model over-predicts; it may take a
   phrase such as "the meeting with the client" for a person.
+- **Extra detections that reject a request.** An extra detection that equals a string the
+  gateway forwards unchanged makes the leak audit (section 9) reject the request with
+  `leak_audit_failed`, because the audit finds the replaced word there. The message roles
+  (`system`, `developer`, `user`, `assistant`, `tool`, `function`) are never reported on their
+  own, so `Creates a user.` is forwarded as written. What can still cause it: the model's name
+  in the text (`You are Claude` with a `claude-*` model), a tool name mentioned in the text, a
+  schema property name that the model or name linking takes for a name (a parameter
+  `customer` described as `Customer name.`), and a dictionary term that is a role word, which is
+  replaced like any other term. Put the word on the allow list (`customer`, `GPT`); it is then
+  never replaced anywhere. Allow-listing a first name (`Claude`) still detects full names
+  (`Claude Martin`) but forwards the first name on its own.
 - **`labels`** maps model labels to entity types (`person: PERSON`, `organization: ORG`,
   `address: ADDRESS`). `ALIASGATE_DETECTION__ML__LABELS` replaces the file's labels; it does not
   merge with them.
@@ -416,12 +427,12 @@ of getting a number of its own.
 - `Don` is the English first name when the rest of the name has exactly one word (`Don Draper`),
   and the Spanish title otherwise (`Don Juan Pérez`). `Don't` is never replaced for it.
 - Lower-case shorter forms are replaced too (`thanks larry` after `Larry Thompson`), unless the
-  word is a common English or Spanish word on a fixed list of 633 words, which holds
-  closed-class words (`and`, `para`, `con`) and common words that are also names (`brown`,
-  `mesa`, `rubio`, `rosa`). A word on the list is replaced only where it starts with an
-  upper-case letter, so `la mesa` stays as written next to `Pedro Mesa`, and so does `it will`
-  next to `Will Stone`. A name that a detector returns in lower case gives no lower-case
-  replacement.
+  word is a common English or Spanish word on a fixed list of 639 words, which holds
+  closed-class words (`and`, `para`, `con`), common words that are also names (`brown`,
+  `mesa`, `rubio`, `rosa`) and the message roles (`user`, `tool`). A word on the list is
+  replaced only where it starts with an upper-case letter, so `la mesa` stays as written next
+  to `Pedro Mesa`, and so do `it will` next to `Will Stone` and `the tool` next to `Ana Tool`.
+  A name that a detector returns in lower case gives no lower-case replacement.
 - A word that two persons of the request share (`Smith` for `Bob Smith` and `Alice Smith`) gets
   a number of its own instead of either person's.
 - Words nobody detected are replaced by the propagation step, so with `propagate: false` only
@@ -503,7 +514,7 @@ Set `detection.org_tokens: false` (or `ALIASGATE_DETECTION__ORG_TOKENS=false`) t
   - a capitalised distinctive word elsewhere is replaced too, for example at the start of a
     sentence, and a generic word missing from the list counts as distinctive;
   - a distinctive word that is also a common word (`Stone` for `Stone Logistics Ltd`) is left as
-    written;
+    written, and so is a message role (`User` for `User Group Ltd`);
   - in a later message, another organisation that shares a distinctive word with an earlier one
     gets the earlier one's variant for that word.
 - **Tasks that degrade.** Anything that depends on the real value: guessing gender or origin
@@ -595,7 +606,7 @@ of the request also holds.
 | `unknown_endpoint` | 404 | `rejected` | The method and path are neither a route nor a passthrough entry. `GET /metrics` answers this when metrics are off. | Use a supported route (section 4), or add a passthrough entry for an endpoint without customer data. |
 | `request_too_large` | 413 | `rejected` | The body is larger than `listen.max_request_bytes` (10 MiB). | Raise the limit, or send less. |
 | `unsupported_content` | 422 | `rejected` | Content the gateway cannot inspect (image, audio, document, file, an unknown block type) under `policy.unsupported_content: block`; the message names the kind. | Remove it, or set `pass` knowing it is forwarded unprotected. |
-| `leak_audit_failed` | 500 | `rejected` | A detected value was still somewhere in the outbound body. Typical causes: a field or key forwarded unchanged (tool names, `model`, a schema property name holding a detected value, such as a property called `Juan Pérez` when the text names him); `propagate: false`; a variant with the same key that propagation does not replace (`STRASSE` for `Straße`, decomposed accents, full-width letters). | Move the value out of that field, turn propagation on, or write the value consistently. `policy.leak_audit: false` turns the audit off, which removes the last check before data leaves. |
+| `leak_audit_failed` | 500 | `rejected` | A detected value was still somewhere in the outbound body. Typical causes: a field or key forwarded unchanged (tool names, `model`, a schema property name holding a detected value, such as a property called `Juan Pérez` when the text names him); with the ML layer, an extra detection equal to such a string (the model's name, a property name, section 6.2); `propagate: false`; a variant with the same key that propagation does not replace (`STRASSE` for `Straße`, decomposed accents, full-width letters). | Move the value out of that field, turn propagation on, or write the value consistently. Put an extra detection on the allow list. `policy.leak_audit: false` turns the audit off, which removes the last check before data leaves. |
 | `pseudonymization_failed` | 500 | `gateway_error` | A detector raised; the log line names it. | Check the `request failed` log line (`detector`); for the ML detector, its installation and memory. |
 | `internal_error` | 500 | `gateway_error` | An unexpected failure in the gateway, the leak audit itself included. Nothing was forwarded. | Look up the log lines by request id, and report the exception class. |
 | `restoration_failed` | 502 | `gateway_error` | The provider's answer could not be restored; it is never returned un-restored. | Look up the log lines by request id, and report the exception class. |

@@ -6,7 +6,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from aliasgate.common_words import COMMON_WORDS
+from aliasgate.common_words import COMMON_WORDS, ROLE_WORDS
 from aliasgate.detectors.dictionary import DictionaryDetector, Term
 from aliasgate.detectors.rules import DEFAULT_RULE_TYPES, RuleDetector
 from aliasgate.engine import (
@@ -1655,3 +1655,87 @@ def test_analyze_with_labels_gives_the_spans_pseudonymize_replaces() -> None:
     ]
     batch = engine.pseudonymize(texts, labels={0, 1})
     assert batch.texts == ("[PERSON_1]", "[EMAIL_1]", "Asigna a [PERSON_1]")
+
+
+# Role words (slice 23) -----------------------------------------------------------------------
+
+
+def _full_width(word: str) -> str:
+    return "".join(chr(ord(char) + 0xFEE0) for char in word)
+
+
+_ROLE_FORMS = sorted(
+    form for word in ROLE_WORDS for form in (word, word.capitalize(), word.upper())
+)
+
+
+def _role_detector(*words: str, name: str = "context", score: float = 0.9) -> WordListDetector:
+    return WordListDetector(dict.fromkeys(words, "PERSON"), name=name, score=score)
+
+
+@pytest.mark.parametrize("word", _ROLE_FORMS)
+def test_a_contextual_span_whose_key_is_a_role_word_is_not_replaced(word: str) -> None:
+    engine = Pseudonymizer([], contextual=[_role_detector(word)])
+    text = f"Ask the {word} now."
+    assert engine.pseudonymize([text]).texts == (text,)
+    assert engine.analyze([text]) == [[]]
+
+
+@pytest.mark.parametrize("word", sorted(ROLE_WORDS))
+def test_a_role_word_found_by_an_ordinary_detector_is_replaced(word: str) -> None:
+    engine = Pseudonymizer([_role_detector(word, name="words")])
+    assert engine.pseudonymize([f"Ask the {word} now."]).texts == ("Ask the [PERSON_1] now.",)
+
+
+def test_a_longer_contextual_span_holding_a_role_word_is_replaced() -> None:
+    words = {"the user": "PERSON", "User Group Ltd": "ORG"}
+    engine = Pseudonymizer([], contextual=[WordListDetector(words, name="context")])
+    batch = engine.pseudonymize(["Ask the user at User Group Ltd."])
+    assert batch.texts == ("Ask [PERSON_1] at [ORG_1].",)
+
+
+def test_a_dropped_role_word_span_hides_no_other_span() -> None:
+    user = _role_detector("user", score=0.95)
+    longer = _role_detector("user Ana Ruiz", name="longer")
+    engine = Pseudonymizer([], contextual=[user, longer])
+    assert engine.pseudonymize(["Ask the user Ana Ruiz."]).texts == ("Ask the [PERSON_1].",)
+
+
+def test_a_role_word_of_a_person_is_replaced_only_where_capitalised() -> None:
+    engine = Pseudonymizer([DictionaryDetector([Term("Ana Tool", "PERSON")])], person_tokens=True)
+    batch = engine.pseudonymize(["Ana Tool called.", "Tool said the tool is ready."])
+    assert batch.texts == ("[PERSON_1] called.", "[PERSON_1_B] said the tool is ready.")
+
+
+def test_a_role_word_never_stands_alone_for_an_organisation() -> None:
+    engine = Pseudonymizer([DictionaryDetector([Term("User Group Ltd", "ORG")])], org_tokens=True)
+    batch = engine.pseudonymize(
+        ["User Group Ltd signed.", "User Group and User said the user agreed."]
+    )
+    assert batch.texts == ("[ORG_1] signed.", "[ORG_1_B] and User said the user agreed.")
+
+
+_ROLE_TOKENS = st.sampled_from(sorted(ROLE_WORDS)).flatmap(
+    lambda word: st.sampled_from(
+        [word, word.capitalize(), word.upper(), _full_width(word), _full_width(word.upper())]
+    )
+)
+# Near misses: plurals, longer words and words that start like a role word.
+_OTHER_TOKENS = st.sampled_from(
+    ["Ana", "Ruiz", "ticket", "users", "Tooling", "systems", "functional", "Userland", "ACME"]
+)
+
+
+@settings(max_examples=300, deadline=None)
+@given(st.lists(st.one_of(_ROLE_TOKENS, _OTHER_TOKENS), min_size=1, max_size=12))
+def test_a_contextual_detector_that_reports_every_word_never_replaces_a_role_word(
+    words: list[str],
+) -> None:
+    engine = Pseudonymizer([], contextual=[_role_detector(*words)])
+    output = engine.pseudonymize([" ".join(words)]).texts[0].split(" ")
+    assert len(output) == len(words)
+    for word, written in zip(words, output, strict=True):
+        if normalize_key(word) in ROLE_WORDS:
+            assert written == word
+        else:
+            assert re.fullmatch(r"\[PERSON_\d+\]", written)

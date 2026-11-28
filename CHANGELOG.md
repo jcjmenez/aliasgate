@@ -7,6 +7,21 @@ change the configuration or the command line.
 
 ## [Unreleased]
 
+### Changed
+
+- The six message roles (`system`, `developer`, `user`, `assistant`, `tool`, `function`) are
+  common words for name linking: a role word in a person's name stands for the person only
+  where it is capitalised (`Tool` after `Ana Tool`), and never stands alone for an organisation
+  (`User` of `User Group Ltd`). The list has 639 words.
+
+### Fixed
+
+- With the ML layer on, a request was rejected with `leak_audit_failed` when the model took a
+  message role in the text for a name, as in a tool described as `Creates a user.`: the audit
+  found the word in `"role": "user"`. The ML layer no longer reports a role word on its own.
+- A detected name holding a role word (`User Group Ltd`, `Ana Tool`) made every request that
+  used that word in lower case rejected with `leak_audit_failed`, with or without the ML layer.
+
 ## [0.8.0] - 2026-11-27
 
 Object keys and schema values, which 0.7.0 forwarded without reading. The keys of tool-call

@@ -1,5 +1,5 @@
 import generate_person_corpus as generator
-from aliasgate.common_words import COMMON_WORDS
+from aliasgate.common_words import COMMON_WORDS, ROLE_WORDS
 from aliasgate.mapping import normalize_key
 from aliasgate.names import TITLES
 
@@ -11,8 +11,14 @@ def test_every_key_is_its_own_normal_form_without_whitespace() -> None:
         assert key.split() == [key]
 
 
-def test_the_list_has_the_633_keys_of_the_slice_file() -> None:
-    assert len(COMMON_WORDS) == 633
+def test_the_list_has_the_633_keys_of_slice_17_and_the_6_role_words() -> None:
+    assert len(COMMON_WORDS) == 639
+
+
+def test_role_words_are_the_six_message_roles_and_common_words() -> None:
+    assert {"system", "developer", "user", "assistant", "tool", "function"} == ROLE_WORDS
+    assert all(key == normalize_key(key) for key in ROLE_WORDS)
+    assert ROLE_WORDS <= COMMON_WORDS
 
 
 def test_it_holds_the_corpus_names_that_are_common_words_and_closed_class_words() -> None:

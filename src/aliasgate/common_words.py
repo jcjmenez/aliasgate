@@ -1,5 +1,7 @@
-"""Common English and Spanish words: a person's name word on this list is replaced only where
-it starts with an upper-case letter (architecture §4.3, step 2b)."""
+"""Common English and Spanish words (`COMMON_WORDS`): a person's name word on this list is
+replaced only where it starts with an upper-case letter (architecture §4.3, step 2b). The
+message roles (`ROLE_WORDS`) are on it too, and contextual detectors never report one on its
+own (architecture §3.2)."""
 
 from typing import Final
 
@@ -64,10 +66,16 @@ santos serrano severo sierra sobrino socorro sol soledad toro torre torres valle
 victoria
 """
 
-COMMON_WORDS: Final[frozenset[str]] = frozenset(
+ROLE_WORDS: Final[frozenset[str]] = frozenset(
+    {"system", "developer", "user", "assistant", "tool", "function"}
+)
+"""The message roles of the supported APIs: a contextual detector never reports one on its
+own, and as a common word one never stands alone for a name in lower case."""
+
+COMMON_WORDS: Final[frozenset[str]] = ROLE_WORDS | frozenset(
     normalize_key(word)
     for group in (_ENGLISH_CLOSED, _ENGLISH_NAMES, _SPANISH_CLOSED, _SPANISH_NAMES)
     for word in group.split()
 )
-"""Keys of English and Spanish words whose lower-case use is common: a name token on this list
-is replaced only where it starts with an upper-case letter."""
+"""Keys of English and Spanish words whose lower-case use is common, the role words included: a
+name token on this list is replaced only where it starts with an upper-case letter."""

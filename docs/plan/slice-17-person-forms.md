@@ -285,7 +285,7 @@ written as `normalize_key` gives it: lower case, accents kept.
   toro torre torres valle vega victoria
 
 Words listed in two groups (`a`, `he`, `me`, `no`, `don`, `bueno`) count once: 633 keys in
-all. The Spanish groups follow Spanish alphabetical order. The list must hold every name of the
+all. (Changed in slice 23: the six message roles, `ROLE_WORDS`, join the list, 639 keys.) The Spanish groups follow Spanish alphabetical order. The list must hold every name of the
 generator's `WORD_SURNAMES` and `WORD_FIRST_NAMES`. A word is not added because a test fails; a
 change to the list is reasoned and recorded in the pull request.
 

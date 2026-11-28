@@ -9,7 +9,7 @@ from collections import Counter, abc
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 
-from aliasgate.common_words import COMMON_WORDS
+from aliasgate.common_words import COMMON_WORDS, ROLE_WORDS
 from aliasgate.detectors.literal import LiteralDetector
 from aliasgate.mapping import Entity, Mapping, normalize_key
 from aliasgate.names import is_person, name_parts, name_words
@@ -88,7 +88,8 @@ class Pseudonymizer:
     of that organisation (architecture §4.3).
 
     `contextual` detectors need the text around a value: they run after `detectors`, and never
-    on the texts whose indexes are given as `labels`. Everything after detection treats every
+    on the texts whose indexes are given as `labels`. A span of theirs whose key is a role word
+    (`ROLE_WORDS`) is dropped, like an allow-listed one. Everything after detection treats every
     text alike, so a value detected in one text is replaced in a label too (architecture §4.1).
     """
 
@@ -212,6 +213,12 @@ class Pseudonymizer:
                 seconds[detector.name] += time.perf_counter() - started
             if not all(isinstance(span, Span) and span.end <= len(text) for span in found):
                 raise DetectionError(detector.name, "returned a span outside the text")
+            if detector in self._contextual:
+                found = [
+                    span
+                    for span in found
+                    if normalize_key(text[span.start : span.end]) not in ROLE_WORDS
+                ]
             spans.extend(found)
         return resolve_overlaps(span for span in spans if self._keep(span, text))
 
