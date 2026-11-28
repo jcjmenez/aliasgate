@@ -7,6 +7,13 @@ change the configuration or the command line.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-11-28
+
+Message roles, which 0.8.0 could take for names. The six role words (`system`, `developer`,
+`user`, `assistant`, `tool`, `function`) are never reported or linked on their own, so a tool
+described as `Creates a user.` with the ML layer on, or a detected name such as
+`User Group Ltd`, no longer makes the leak audit reject the request.
+
 ### Changed
 
 - The six message roles (`system`, `developer`, `user`, `assistant`, `tool`, `function`) are
@@ -260,7 +267,8 @@ it has not run in production yet. Read the threat model before relying on it.
   offline), non-root, with no configuration inside.
 - Documentation: usage, deployment, architecture, threat model, evaluation.
 
-[Unreleased]: https://github.com/jcjmenez/aliasgate/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/jcjmenez/aliasgate/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/jcjmenez/aliasgate/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/jcjmenez/aliasgate/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/jcjmenez/aliasgate/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/jcjmenez/aliasgate/compare/v0.5.0...v0.6.0
