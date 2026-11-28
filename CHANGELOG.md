@@ -7,6 +7,14 @@ change the configuration or the command line.
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-11-29
+
+A request's own names, which 0.9.0 could take for personal data. Tool and function names,
+schema property names and `required` entries are never lower-case names for persons or
+organisations, the leak audit reads the top-level `model` as a whole value, and the ML layer
+never reports a tool name written with an underscore on its own, so a parameter description,
+the model's name or a tool name in the text no longer makes the leak audit reject the request.
+
 ### Changed
 
 - A word a request uses as an identifier (a tool or function name, or a property name or
@@ -289,7 +297,8 @@ it has not run in production yet. Read the threat model before relying on it.
   offline), non-root, with no configuration inside.
 - Documentation: usage, deployment, architecture, threat model, evaluation.
 
-[Unreleased]: https://github.com/jcjmenez/aliasgate/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/jcjmenez/aliasgate/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/jcjmenez/aliasgate/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/jcjmenez/aliasgate/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/jcjmenez/aliasgate/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/jcjmenez/aliasgate/compare/v0.6.0...v0.7.0
