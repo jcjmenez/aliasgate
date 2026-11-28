@@ -907,3 +907,47 @@ async def test_an_enum_value_only_a_contextual_detector_finds_is_forwarded_unles
         assert (await client.post(CHAT, json=body)).status_code == 200
         assert _sent(route)["messages"][0]["content"] == "Crea el usuario [PERSON_1]."
         assert _sent_owner(route)["enum"] == ["[PERSON_1]", "viewer"]
+
+
+# Role words (slice 23)
+
+
+def _described_tool(description: str) -> dict[str, Any]:
+    parameters = {"type": "object", "properties": {}}
+    function = {"name": "create_record", "description": description, "parameters": parameters}
+    return {"type": "function", "function": function}
+
+
+def _with_terms(settings: Settings, path: Path, terms: str) -> Settings:
+    path.write_text(terms, encoding="utf-8")
+    data = settings.model_dump()
+    data["detection"]["dictionary"]["files"] = [*data["detection"]["dictionary"]["files"], path]
+    return Settings.model_validate(data)
+
+
+async def test_a_role_word_only_a_contextual_detector_finds_is_forwarded_unchanged(
+    make_client: ClientFactory, upstream: respx.MockRouter
+) -> None:
+    route = upstream.post(CHAT).respond(json=chat_response("ok"))
+    user = WordListDetector({"user": "PERSON"}, name="context")
+    body = chat_request("hello", tools=[_described_tool("Creates a user.")])
+    async with make_client(pseudonymizer=Pseudonymizer([], contextual=[user])) as client:
+        assert (await client.post(CHAT, json=body)).status_code == 200
+    assert _sent(route)["tools"][0]["function"]["description"] == "Creates a user."
+    async with make_client(pseudonymizer=Pseudonymizer([user])) as client:
+        response = await client.post(CHAT, json=body)
+    assert response.status_code == 500
+    assert _error(response)["code"] == "leak_audit_failed"
+    assert route.call_count == 1
+
+
+async def test_an_organisation_whose_name_holds_a_role_word_leaves_the_word_alone(
+    make_client: ClientFactory, upstream: respx.MockRouter, settings: Settings, tmp_path: Path
+) -> None:
+    terms = "terms:\n  - term: User Group Ltd\n    type: ORG\n"
+    custom = _with_terms(settings, tmp_path / "roles.yaml", terms)
+    route = upstream.post(CHAT).respond(json=chat_response("ok"))
+    body = chat_request("Escalate to User Group Ltd, then tell the user.")
+    async with make_client(custom) as client:
+        assert (await client.post(CHAT, json=body)).status_code == 200
+    assert _sent(route)["messages"][0]["content"] == "Escalate to [ORG_1], then tell the user."

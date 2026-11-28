@@ -108,6 +108,29 @@ configurations, and the same three with the ML layer on. No gold span is a role 
 **Test changes.** With the prototype applied on its own, 1 of the 2554 tests changed: the size
 of `COMMON_WORDS` (633 to 639). It is listed under Tests.
 
+## Decisions made while implementing
+
+- **No deviation from this file.** The filter runs in `Pseudonymizer._detect` for each
+  contextual detector, after the check that its spans lie inside the text, so a detector that
+  returns a bad span still fails closed first. Running `main`'s tests against the new code fails
+  exactly the expectation listed under Tests.
+- **Tests beyond the list.** The property also writes role words in full-width letters, which
+  `normalize_key` folds to the role word, and mixes in near misses that must still be replaced
+  (`users`, `Tooling`, `systems`, `functional`, `Userland`). A probe of 2,000 draws gave a role
+  word in 1,824, a role word next to another word in 1,615, full-width letters in 1,233, an
+  upper-case role word in 1,276 and a near miss in 1,465. It passed with 20,000 examples.
+- **Mutation checks.** Each of these made a test fail: the filter dropped, applied to every
+  detector, comparing surfaces without `normalize_key`, run after overlap resolution, dropping
+  spans that contain a role word, dropping spans that start with one, the role words left out of
+  `COMMON_WORDS`, and one role word missing. 8 mutants, none survived.
+- **ML check (real GLiNER, default model, offline).** Through the gateway, every row of the
+  reproduction table behaves as the prototype column says: 4 of 320 role-word requests rejected,
+  all by the model's name; the 16 organisation and person requests and the 6 dictionary requests
+  forwarded; the 80 parameter-name requests unchanged (38 rejected); the 8 allow-list requests
+  forwarded. The 7 `ml` tests pass, the new one included. The six evaluation reports are
+  identical to `main`'s.
+- **No real-provider request was sent.** This slice changes no request shape.
+
 ## Dependencies to add
 
 None.

@@ -21,21 +21,22 @@ tool results.
 
 These are known and not fully solved. A deployment must accept or mitigate each one.
 
-1. **Missed detections.** A name, company or address that no layer recognises is sent as is.
-   The rules recognise only the formats listed in [usage §6.1](usage.md#61-entity-types): an
+1. **Missed detections.** A name, company or address that no layer recognises is sent as is. The
+   rules recognise only the formats listed in [usage §6.1](usage.md#61-entity-types): an
    identifier written another way, or of another country, is a missed detection too.
    Mitigations: the company dictionary for known terms, a recall-oriented ML threshold,
-   propagation, person and organisation name linking, and measuring recall on your own data with the
-   [evaluation harness](evaluation.md). Person name linking replaces the shorter forms of a
-   detected name, in lower case too unless the word is a common word, so these are still sent
-   as written: a common word that is also a name, written in lower case (`gracias rubio`);
-   words shorter than `min_propagation_length`; nicknames and diminutives (`Bob` for
-   `Robert`); decomposed or full-width forms of a common word, which the leak audit does not
-   catch either; and the words of a detected name that is written in lower case. Organisation
-   name linking replaces the distinctive words of a detected organisation and its name without
-   the legal form, so these are still sent as written: a distinctive word that is a common word
-   (`Stone` for `Stone Logistics Ltd`); acronyms (`GHS` for `Global Harbour Shipping`); the
-   parts of a hyphenated organisation name (`Yang` of `Yang-Clark Ltd`); words shorter than
+   propagation, person and organisation name linking, and measuring recall on your own data with
+   the [evaluation harness](evaluation.md). Person name linking replaces the shorter forms of a
+   detected name, in lower case too unless the word is a common word, so these are still sent as
+   written: a common word that is also a name, or a message role, written in lower case
+   (`gracias rubio`, `tool` for `Ana Tool`); words shorter than `min_propagation_length`;
+   nicknames and diminutives (`Bob` for `Robert`); decomposed or full-width forms of a common
+   word, which the leak audit does not catch either; and the words of a detected name that is
+   written in lower case. Organisation name linking replaces the distinctive words of a detected
+   organisation and its name without the legal form, so these are still sent as written: a
+   distinctive word that is a common word or a message role (`Stone` for `Stone Logistics Ltd`,
+   `User` for `User Group Ltd`); acronyms (`GHS` for `Global Harbour Shipping`); the parts of a
+   hyphenated organisation name (`Yang` of `Yang-Clark Ltd`); words shorter than
    `min_propagation_length`; and, in lower case, the words of an organisation that a detector
    returns in lower case. The ML layer does not read label slots, the keys of tool-call
    arguments, tool inputs, input examples and metadata: a name that only that layer would find,

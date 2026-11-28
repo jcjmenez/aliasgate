@@ -758,3 +758,42 @@ async def test_an_enum_value_only_a_contextual_detector_finds_is_forwarded_unles
             "[PERSON_1]",
             "viewer",
         ]
+
+
+# Role words (slice 23)
+
+
+async def test_a_role_word_only_a_contextual_detector_finds_is_forwarded_unchanged(
+    make_client: ClientFactory, upstream: respx.MockRouter
+) -> None:
+    route = upstream.post(f"{ANTHROPIC}{MESSAGES}").respond(json=_message(_text("ok")))
+    user = WordListDetector({"user": "PERSON"}, name="context")
+    schema = {"type": "object", "properties": {}}
+    tool = {"name": "create_record", "description": "Creates a user.", "input_schema": schema}
+    request = _request("hello", tools=[tool])
+    async with make_client(pseudonymizer=Pseudonymizer([], contextual=[user])) as client:
+        assert (await client.post(MESSAGES, json=request, headers=HEADERS)).status_code == 200
+    assert _sent(route)["tools"][0]["description"] == "Creates a user."
+    async with make_client(pseudonymizer=Pseudonymizer([user])) as client:
+        response = await client.post(MESSAGES, json=request, headers=HEADERS)
+    assert response.status_code == 500
+    assert "leak_audit_failed" in response.json()["error"]["message"]
+    assert route.call_count == 1
+
+
+async def test_an_organisation_whose_name_holds_a_role_word_leaves_the_word_alone(
+    make_client: ClientFactory, upstream: respx.MockRouter, settings: Settings, tmp_path: Path
+) -> None:
+    (tmp_path / "roles.yaml").write_text(
+        "terms:\n  - term: User Group Ltd\n    type: ORG\n", encoding="utf-8"
+    )
+    data = settings.model_dump()
+    data["detection"]["dictionary"]["files"] = [
+        *data["detection"]["dictionary"]["files"],
+        tmp_path / "roles.yaml",
+    ]
+    route = upstream.post(f"{ANTHROPIC}{MESSAGES}").respond(json=_message(_text("ok")))
+    request = _request("Escalate to User Group Ltd, then tell the user.")
+    async with make_client(Settings.model_validate(data)) as client:
+        assert (await client.post(MESSAGES, json=request, headers=HEADERS)).status_code == 200
+    assert _sent(route)["messages"][0]["content"] == "Escalate to [ORG_1], then tell the user."

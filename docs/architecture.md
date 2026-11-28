@@ -44,6 +44,7 @@ keeps it usable as a library and as a plugin for other gateways.
 | **Name part** | A part of a hyphenated name token that is itself long enough and not a title or a particle (`anne` and `marie` of `anne-marie`). |
 | **Person** | A `PERSON` entity whose surface has at least two name tokens, or one name token together with a title or an initial, or one name token with at least two name parts. |
 | **Common word** | A key in `common_words.COMMON_WORDS`: a word whose lower-case use is common in English or Spanish text. |
+| **Role word** | A key in `common_words.ROLE_WORDS`: a message role of the supported APIs (`system`, `developer`, `user`, `assistant`, `tool`, `function`). Every role word is also a common word. |
 | **Organisation** | An `ORG` entity, whichever detector or dictionary found it. |
 | **Legal form** | A word of an `ORG` surface whose key, with every `.` removed, is in `orgs.LEGAL_FORMS` (`ltd`, `sl`, `inc`). |
 | **Generic word** | A key in `orgs.GENERIC_WORDS`: a word that says what an organisation does or is (`logistics`, `grupo`). |
@@ -97,6 +98,14 @@ aliases. Rule, ML and literal spans have none. The detection cache stores spans 
 
 An **allow list** (terms never to pseudonymise, for example the deploying company's own name) is
 applied after detection: any span whose key equals an allow-list key is dropped.
+
+A span of a contextual detector (§4.1, the ML layer) whose key is a **role word** is dropped
+too. The role words (`common_words.ROLE_WORDS`) are the message roles of the supported APIs:
+`system`, `developer`, `user`, `assistant`, `tool` and `function`. The model takes them for
+names (`Creates a user.`), and the leak audit (§8) then finds them in the message roles, which
+are never slots, and rejects the request. Only a span that is exactly a role word is dropped:
+`the user` and `User Group Ltd` are kept. The dictionary and the rules are not filtered (slice
+23).
 
 The **ML layer** (`detectors/gliner.py`) cuts long texts into overlapping windows
 (`detectors/chunking.py`). A window holds at most `window_words` words as the model counts them
@@ -179,7 +188,8 @@ no text. Everything after detection treats every text alike: the allow list, ove
 resolution, placeholder assignment, name linking and propagation. So a value detected in a text
 slot is replaced in a label slot too, and an email or a dictionary term that appears only in a
 label is still found. With no labels, or no contextual detector, the output is the one the
-engine gave before labels existed. `analyze` takes the same `labels`. The evaluation harness,
+engine gave before labels existed, except that a contextual detector never reports a role word
+on its own (§3.2). `analyze` takes the same `labels`. The evaluation harness,
 `aliasgate demo` and `aliasgate check` pass no labels.
 
 `person_tokens` turns on the linking of person names, and `org_tokens` that of organisation
@@ -257,7 +267,8 @@ table and appear in no repr.
 Given `texts[0..n)`:
 
 1. **Detect.** For each text, run every detector, concatenate the spans, drop allow-listed
-   spans, resolve overlaps (section 3.3).
+   spans and the role-word spans of contextual detectors (section 3.2), resolve overlaps
+   (section 3.3).
 2. **Collect entities and assign placeholders.** Walk the texts in order and the resolved spans
    by `start`. For each span compute the key; the first time a key is seen, record the entity
    `(key, entity_type, surface)` and assign it `[TYPE_N]`, where `N` is the next unused number
@@ -303,9 +314,10 @@ Given `texts[0..n)`:
      that exists, except keys that already have an entity of any type. `word` is the token or
      part as written, without its end punctuation, in the first person that has it. A
      candidate is **lower-case eligible** when its key is not a common word
-     (`common_words.COMMON_WORDS`, a fixed list of 633 English and Spanish keys such as `and`,
-     `para`, `brown` and `rubio`) and `word` starts with an upper-case or title-case letter. A
-     candidate occurs on its own at a match of `build_term_pattern(word)` in one of the texts
+     (`common_words.COMMON_WORDS`, a fixed list of 639 English and Spanish keys such as `and`,
+     `para`, `brown` and `rubio`, the six role words of §3.2 included) and `word` starts with
+     an upper-case or title-case letter. A candidate occurs on its own at a match of
+     `build_term_pattern(word)` in one of the texts
      `0..i` whose `normalize_key` equals the candidate, that overlaps no span resolved for that
      text in step 1, and that starts with an upper-case or title-case letter (`str.isupper` or
      `str.istitle` of its first character), unless the candidate is lower-case eligible, which
@@ -741,6 +753,7 @@ base URLs may carry a base path (§7).
 | Shorter forms of a detected person's name become variants of that person, replaced only where they start with an upper-case letter | Case-insensitive matching, or no replacement | Case-insensitive matching turns common words that are also names into placeholders (`la mesa` next to `Pedro Mesa`), and no replacement forwards the shorter forms (`Ms. Johnson`, `Sr. Pérez`). |
 | Lower-case shorter forms are replaced too, unless the word is on a fixed list of common words (slice 17) | Capitalised forms only, every case, or a list of closed-class words only | Capitalised forms only forwards `thanks larry`; every case replaces `and` and `the brown box`; closed-class words only replaces `el repartidor rubio`. A gap in the list over-replaces and never leaks. |
 | The distinctive words of an organisation's name and the name without its legal form become variants; legal forms, connectors, generic words and common words never stand for it alone (slice 19) | Every word, the first distinctive word only, or common words where capitalised | Every word replaces `Logistics` everywhere; the first word only forwards `Ledesma` of `Albarrán y Ledesma S.A.`; capitalised common words replace sentence starts. A gap in the generic list over-replaces and never leaks. |
+| Contextual detectors never report a role word on its own, and the role words are common words (slice 23) | The audit skipping protocol words; dropping the role-word spans only; dropping every string the request forwards unchanged | The audit is the last check before forwarding and stays exact. Dropping spans only leaves names that hold a role word (`User Group Ltd`), whose variant `user` the audit finds in a role. Dropping the model, tool and property names would forward a name that only the ML layer finds when it is also such a name. |
 | Python | Go or Rust | The detection ecosystem (GLiNER, Presidio, transformers) is Python. Detection dominates latency, not the proxy. |
 | Starlette + httpx | LiteLLM plugin only | Independent correctness; adapter possible later. |
 | Reject unknown endpoints and uninspectable content | Forward unchanged | Fail closed is the only safe default for this product. |

@@ -2,8 +2,9 @@
 
 import pytest
 
-from aliasgate.config import MLSettings
+from aliasgate.config import DetectionSettings, MLSettings, Settings
 from aliasgate.detectors.gliner import GlinerDetector, load_gliner
+from aliasgate.factory import build_pseudonymizer
 from aliasgate.types import Span
 
 pytestmark = pytest.mark.ml
@@ -75,3 +76,14 @@ def test_a_3000_word_text_is_processed(detector: GlinerDetector) -> None:
 def test_detecting_the_same_text_twice_gives_the_same_spans(detector: GlinerDetector) -> None:
     text = _long_text(600)
     assert detector.detect(text) == detector.detect(text)
+
+
+def test_the_real_model_never_replaces_a_role_word_on_its_own() -> None:
+    pytest.importorskip("gliner")
+    engine = build_pseudonymizer(Settings(detection=DetectionSettings(ml=MLSettings(enabled=True))))
+    texts = (
+        "Creates a user.",
+        "Let the assistant summarise the ticket.",
+        "Reply to the user politely.",
+    )
+    assert engine.pseudonymize(texts).texts == texts
