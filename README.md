@@ -110,6 +110,7 @@ regulation. Read the [threat model](https://github.com/jcjmenez/aliasgate/blob/m
 | 22 | Schema values (`enum`, `const`, `default`, `examples`, `title`) | done |
 | 23 | Role words (`user`, `assistant`) never replaced on their own | done |
 | 24 | Parameter, tool and model names not taken for names | done |
+| 25 | URL overlaps, bare SSNs in a text, joined PEM keys | planned |
 
 ## Development
 
