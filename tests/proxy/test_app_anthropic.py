@@ -878,3 +878,57 @@ async def test_a_tool_name_with_an_underscore_in_the_text_is_forwarded_unchanged
     assert route.call_count == 1
     assert _sent(route)["system"] == "Call create_user first."
     assert "leak_audit_failed" in response.json()["error"]["message"]
+
+
+# Rule leftovers (slice 25) --------------------------------------------------------------------
+
+GLOBEX_TERMS = "terms:\n  - term: Globex S.L.\n    type: ORG\n    aliases: [Globex]\n"
+URL_WITH_ALIAS = "https://crm.example.com/Globex/contacts?email=ana.lopez@example.org"
+URL_THEN_PHONE = "https://example.com/call/+34 612 345 678"
+CHUNKS_64 = ["QUJD" * 16] * 6 + ["QUJDREVGR0g="]
+JOINED_KEY = "-----BEGIN " + "PRIVATE KEY----- " + " ".join(CHUNKS_64)
+
+
+def _with_url_and_globex(settings: Settings, path: Path) -> Settings:
+    path.write_text(GLOBEX_TERMS, encoding="utf-8")
+    data = settings.model_dump()
+    data["detection"]["dictionary"]["files"] = [*data["detection"]["dictionary"]["files"], path]
+    data["detection"]["rules"]["enabled_types"] = [
+        *data["detection"]["rules"]["enabled_types"],
+        "URL",
+    ]
+    return Settings.model_validate(data)
+
+
+@pytest.mark.parametrize("url", [URL_WITH_ALIAS, URL_THEN_PHONE])
+async def test_a_url_that_another_value_overlaps_is_sent_as_one_placeholder(
+    make_client: ClientFactory,
+    upstream: respx.MockRouter,
+    settings: Settings,
+    tmp_path: Path,
+    url: str,
+) -> None:
+    route = upstream.post(ANTHROPIC + MESSAGES).respond(json=_message(_text("Open [URL_1] now")))
+    async with make_client(_with_url_and_globex(settings, tmp_path / "globex.yaml")) as client:
+        response = await client.post(MESSAGES, json=_request(f"See {url} today"), headers=HEADERS)
+    assert response.status_code == 200
+    assert _sent(route)["messages"][0]["content"] == "See [URL_1] today"
+    raw = route.calls.last.request.content.decode()
+    for value in ("crm.example.com", "ana.lopez", "Globex", "612 345 678", "example.com/call"):
+        assert value not in raw
+    assert response.json()["content"] == [_text(f"Open {url} now")]
+
+
+async def test_a_joined_pem_key_and_a_bare_ssn_in_a_table_are_replaced(
+    client: httpx.AsyncClient, upstream: respx.MockRouter
+) -> None:
+    route = upstream.post(ANTHROPIC + MESSAGES).respond(json=_message(_text("ok")))
+    table = "name,ssn\nAna,078051120\n"
+    body = _request(f"Key: {JOINED_KEY} Thanks", table)
+    response = await client.post(MESSAGES, json=body, headers=HEADERS)
+    assert response.status_code == 200
+    sent = [message["content"] for message in _sent(route)["messages"]]
+    assert sent == ["Key: [SECRET_1] Thanks", "name,ssn\nAna,[NATIONAL_ID_1]\n"]
+    raw = route.calls.last.request.content.decode()
+    assert "078051120" not in raw
+    assert all(chunk[:16] not in raw for chunk in CHUNKS_64)

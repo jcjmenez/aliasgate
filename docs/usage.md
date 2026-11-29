@@ -336,20 +336,25 @@ The forms each rule recognises:
   after its first letter, and with the digits grouped by dots: `12.345.678-Z`,
   `X-1.234.567-L`, `B-58.818.501`.
 - **US SSN** with hyphens (`078-05-1120`) anywhere. Without hyphens (`078051120`,
-  `078 05 1120`) only after one of the keywords `SSN`, `SSNs`, `SS#` or `social security`, in
-  any case, on the same line, at most 25 characters before the number and with no digit in
-  between. JSON keys such as `"ssn":` count. Each number needs its own keyword: in a table
-  whose header row says `SSN`, the bare numbers in that column are not found.
+  `078 05 1120`) in a text that names one of the keywords `SSN`, `SSNs`, `SS#` or
+  `social security`, in any case, anywhere in that text, before or after the number: a table
+  whose header says `SSN`, or a keyword on the line before, is enough. JSON keys such as
+  `"ssn":` count when the JSON is part of the text. Every plausible nine-digit number of such a
+  text is replaced, so an order number or a Spanish mobile written without spaces in it
+  becomes `NATIONAL_ID`. The keyword must be in the same text: a bare number as the value of an
+  `ssn` key in tool-call arguments is not found, because the key and the value are separate.
 - **Email** with letters of any script (`josé@example.com`, `juan@bücher.example`) and with an
   apostrophe inside the local part (`o'connor@example.com`). In scripts written without
   spaces, the replaced span can include the words next to the address.
 - **PEM private keys** from the BEGIN line to the END line, or, when the END line is missing,
-  to the last line made only of base64 characters. The line breaks may be JSON escapes
-  (`\n`). A key without END line whose lines were joined with spaces is not found past its
-  BEGIN line.
-- **URL**, when enabled, is replaced whole, including an email, a token or credentials inside
-  it. A value that only partly overlaps a URL wins instead, and the rest of the URL is sent as
-  it is. So does a dictionary term inside a URL, because dictionaries rank above rules.
+  to the end of its base64: each following line made only of base64 characters, and the base64
+  written on the BEGIN line itself, joined with spaces, tabs or nothing. On one line, the key
+  runs while each piece follows a full line of 64 characters, so the word after the key is kept
+  unless its last piece has 64 characters or more. The line breaks may be JSON escapes (`\n`).
+- **URL**, when enabled, is replaced whole, together with everything that overlaps it: an
+  email, a token or credentials inside it, a dictionary term inside it, and a value that starts
+  inside it and goes on after it, such as a card or a phone number written with spaces after
+  the last `/`.
 
 ### 6.2 The ML detector
 

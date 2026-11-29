@@ -36,7 +36,7 @@ Read [AGENTS.md](../../AGENTS.md) first. Its rules apply to every slice.
 | 22 | [slice-22-schema-values.md](slice-22-schema-values.md) | Schema values (`enum`, `const`, `default`, `examples`, `title`) | 21 | done |
 | 23 | [slice-23-role-words.md](slice-23-role-words.md) | Role words never replaced on their own | 22 | done |
 | 24 | [slice-24-identifiers.md](slice-24-identifiers.md) | Parameter, tool and model names not taken for names | 23 | done |
-| 25 | [slice-25-rule-leftovers.md](slice-25-rule-leftovers.md) | URL overlaps, bare SSNs in a text, joined PEM keys | 24 | planned |
+| 25 | [slice-25-rule-leftovers.md](slice-25-rule-leftovers.md) | URL overlaps, bare SSNs in a text, joined PEM keys | 24 | done |
 
 Slices 02 and 03 can be done in either order. Slices 09 and 11 can be done any time after 04.
 The first usable end-to-end product exists after slice 06; the first one worth deploying, after
@@ -82,7 +82,7 @@ valid unless the column says otherwise.
 | `CREDIT_CARD` | `4111 1111 1111 1111`, `5555-5555-5555-4444`, `378282246310005` | `4111 1111 1111 1112` |
 | `NATIONAL_ID` (ES DNI) | `12345678Z`, `12.345.678-Z` | `12345678A`, `12.345.678-A` |
 | `NATIONAL_ID` (ES NIE) | `X1234567L`, `X-1.234.567-L` | `X1234567A`, `X-1.234.567-A` |
-| `NATIONAL_ID` (US SSN) | `078-05-1120`, and `078051120` after the keyword `SSN` | `000-12-3456`, `666-12-3456`, `900-12-3456` |
+| `NATIONAL_ID` (US SSN) | `078-05-1120`, and `078051120` in a text that names the keyword `SSN` | `000-12-3456`, `666-12-3456`, `900-12-3456` |
 | `TAX_ID` (ES CIF) | `A58818501`, `B-58818501`, `B 58818501`, `B-58.818.501`, `P2800000H` | `A58818502`, `B-58.818.502` |
 | `PHONE` | `+34 612 345 678`, `+1 415 555 2671` | `+34 12`, `12345` |
 | `IP_ADDRESS` | `192.0.2.44`, `2001:db8::8a2e:370:7334` | `999.1.1.1` |

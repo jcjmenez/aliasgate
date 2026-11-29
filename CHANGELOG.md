@@ -7,6 +7,27 @@ change the configuration or the command line.
 
 ## [Unreleased]
 
+### Changed
+
+- With `URL` enabled, a URL is replaced together with every span that overlaps it, whatever
+  found it: a dictionary term inside it, and a value that starts inside it and goes on after it
+  (a card or a phone number written with spaces after the last `/`), become part of `[URL_1]`.
+- In a text that names an SSN keyword (`SSN`, `SSNs`, `SS#`, `social security`), every
+  plausible nine-digit number without hyphens is replaced as `NATIONAL_ID`, wherever the keyword
+  is, so another nine-digit number of that text (an order number, a Spanish mobile written
+  without spaces) is replaced too.
+
+### Fixed
+
+- With `URL` enabled, a URL holding a dictionary term, or overlapped in part by another value,
+  was sent with every other value inside it, an email included
+  (`https://crm.example.com/[ORG_1]/contacts?email=...`), or with the part of a phone number
+  after it.
+- A US SSN without hyphens was sent when its keyword was not right before it on the same line,
+  as in a table whose header says `SSN` or with the keyword on the line before.
+- A PEM private key without END line whose base64 followed its BEGIN line on the same line
+  (joined with spaces, tabs or nothing) was sent whole, only its BEGIN line replaced.
+
 ## [0.10.0] - 2026-11-29
 
 A request's own names, which 0.9.0 could take for personal data. Tool and function names,

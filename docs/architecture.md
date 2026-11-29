@@ -132,6 +132,13 @@ on every slot, and propagation and name linking reach label slots too (§4.1).
 Input: all spans for one text. Output: a list of non-overlapping spans sorted by `start`.
 
 1. Drop spans where `start >= end`.
+   Then, in the engine (`absorb_overlaps`, slice 25), each group of spans that overlap one
+   another, directly or through other spans, and that holds a `URL` span becomes one `URL` span
+   from the group's first start to its last end. It takes the score, source and priority of
+   the group's first `URL` span in the order of step 2, and that span's link only when that
+   span covers the whole group. Other groups are unchanged. With `URL` enabled, a dictionary
+   term inside a URL, or a value that starts inside it and goes on after it, would otherwise
+   make the URL lose, and the values the rule detector dropped inside it would be forwarded.
 2. Sort by `priority` descending, then `score` descending, then length descending, then `start`
    ascending, then `entity_type` ascending, then `source` ascending, then `link` ascending, no
    link first (the last three keys only make the order total, so the result does not depend on
@@ -140,8 +147,8 @@ Input: all spans for one text. Output: a list of non-overlapping spans sorted by
    overlap when `a.start < b.end and b.start < a.end`.
 4. Return accepted spans sorted by `start`.
 
-There is no merging and no trimming. A lower-priority span that partially overlaps a
-higher-priority one is discarded entirely.
+Apart from URL groups, there is no merging and no trimming. A lower-priority span that
+partially overlaps a higher-priority one is discarded entirely.
 
 ## 4. Pseudonymisation engine (`engine.py`)
 
@@ -281,8 +288,8 @@ table and appear in no repr.
 Given `texts[0..n)`:
 
 1. **Detect.** For each text, run every detector, concatenate the spans, drop allow-listed
-   spans and the role-word and tool-name spans of contextual detectors (section 3.2), resolve
-   overlaps (section 3.3).
+   spans and the role-word and tool-name spans of contextual detectors (section 3.2), absorb
+   URL groups and resolve overlaps (section 3.3).
 2. **Collect entities and assign placeholders.** Walk the texts in order and the resolved spans
    by `start`. For each span compute the key; the first time a key is seen, record the entity
    `(key, entity_type, surface)` and assign it `[TYPE_N]`, where `N` is the next unused number
@@ -795,6 +802,7 @@ base URLs may carry a base path (§7).
 | The distinctive words of an organisation's name and the name without its legal form become variants; legal forms, connectors, generic words and common words never stand for it alone (slice 19) | Every word, the first distinctive word only, or common words where capitalised | Every word replaces `Logistics` everywhere; the first word only forwards `Ledesma` of `Albarrán y Ledesma S.A.`; capitalised common words replace sentence starts. A gap in the generic list over-replaces and never leaks. |
 | Contextual detectors never report a role word on its own, and the role words are common words (slice 23) | The audit skipping protocol words; dropping the role-word spans only; dropping every string the request forwards unchanged | The audit is the last check before forwarding and stays exact. Dropping spans only leaves names that hold a role word (`User Group Ltd`), whose variant `user` the audit finds in a role. Dropping the model, tool and property names would forward a name that only the ML layer finds when it is also such a name. |
 | A request's identifiers are never lower-case forms of a name, contextual detectors never report a tool name written with an underscore, and the audit compares `model` as a whole value (slice 24) | Renaming property names and `required` entries; dropping every span equal to an identifier (backlog §17, option C); dropping any tool name; a contextual detector never reporting a word of the model's name; leaving each word to the allow list | Anthropic refuses schema property keys outside `^[a-zA-Z0-9_.-]{1,64}$`, so a property cannot become a placeholder. Each kept rule forwards only words the request already sends unchanged: a lower-case identifier word, a tool name that no person's name can be, a model id that does not depend on the text. Dropping spans equal to identifiers would forward a name found only by the ML layer that is also a property name; any tool name would forward a tool called like a person; skipping the model's name would forward a person called Claude. |
+| A URL absorbs every span that overlaps it, of any detector, directly or through other spans (slice 25) | Bringing back the spans inside a URL that loses an overlap; merging every partial overlap of every type | With `URL` enabled the operator asked for URLs to be replaced, and since slice 14 the rule detector does not report the values inside a URL, so a URL that loses forwards them. Bringing them back still forwards the rest of the URL, and part of a value the URL beats (`612 345 678` after `/call/+34`). Merging everything would change the ML and dictionary results in every text. |
 | Python | Go or Rust | The detection ecosystem (GLiNER, Presidio, transformers) is Python. Detection dominates latency, not the proxy. |
 | Starlette + httpx | LiteLLM plugin only | Independent correctness; adapter possible later. |
 | Reject unknown endpoints and uninspectable content | Forward unchanged | Fail closed is the only safe default for this product. |
