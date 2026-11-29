@@ -110,15 +110,13 @@ def _drop_last_group(separators: str, min_length: int) -> Callable[[str], str | 
 
 @dataclass(frozen=True, slots=True)
 class _Rule:
-    """A candidate pattern, an optional validator, how to shorten a rejected candidate, and the
-    pattern group that is the candidate (0, the whole match, unless the match has context)."""
+    """A candidate pattern, an optional validator and how to shorten a rejected candidate."""
 
     entity_type: str
     pattern: re.Pattern[str]
     score: float
     validate: Callable[[str], bool] | None = None
     shorten: Callable[[str], str | None] | None = None
-    group: int = 0
 
 
 _RULES: Final[tuple[_Rule, ...]] = (
@@ -179,18 +177,6 @@ _RULES: Final[tuple[_Rule, ...]] = (
         us_ssn_plausible,
     ),
     _Rule(
-        NATIONAL_ID,
-        # Nine digits without hyphens are an SSN only right after a keyword on the same line,
-        # with no digit in between. The span is the number (group 1), not the keyword.
-        re.compile(
-            r"(?i)(?<![a-z0-9])(?:ssns?|ss\#|social[ \t]+security)(?![a-z])"
-            r"[^\d\r\n]{0,25}?(?<!\d)(\d{3}[ ]?\d{2}[ ]?\d{4})(?![\d-])"
-        ),
-        _SSN_SCORE,
-        us_ssn_plausible,
-        group=1,
-    ),
-    _Rule(
         TAX_ID,
         re.compile(
             r"(?<![A-Za-z0-9])[A-Za-z][- ]?(?:\d{7}[0-9A-Ja-j]|\d{2}\.\d{3}\.\d{3})"
@@ -236,6 +222,16 @@ _RULES: Final[tuple[_Rule, ...]] = (
     ),
 )
 
+# Nine digits without hyphens are an SSN only in a text that names an SSN keyword, anywhere in
+# that text: a table whose header says SSN, a keyword on the line before (slice 25).
+_SSN_KEYWORD: Final = re.compile(r"(?i)(?<![a-z0-9])(?:ssns?|ss\#|social[ \t]+security)(?![a-z])")
+_BARE_SSN: Final = _Rule(
+    NATIONAL_ID,
+    re.compile(r"(?<!\d)\d{3}[ ]?\d{2}[ ]?\d{4}(?![\d-])"),
+    _SSN_SCORE,
+    us_ssn_plausible,
+)
+
 _PEM_BEGIN: Final = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
 _PEM_END: Final = re.compile(r"-----END [A-Z ]*PRIVATE KEY-----")
 # A line break, or its JSON escape: a key can sit inside a JSON document that is one string.
@@ -244,6 +240,11 @@ _PEM_HEADER: Final = re.compile(r"(?:Proc-Type|DEK-Info):[^\r\n\\]*")
 # Group 1 is the base64 of one line (with \/, the JSON escape of /); the line may end in spaces
 # or tabs and must end at a break, at the end of the text or before a closing quote.
 _PEM_BODY_LINE: Final = re.compile(r"((?:[A-Za-z0-9+/=]|\\/)+)[ \t]*(?=\r?\n|\\r\\n|\\n|\Z|[\"'])")
+# A run of base64 characters, and the spaces or tabs that may stand between two runs on a line.
+_PEM_CHUNK: Final = re.compile(r"(?:[A-Za-z0-9+/=]|\\/)+")
+_PEM_GAP: Final = re.compile(r"[ \t]+")
+# The length of a full base64 line in a PEM file (RFC 7468): a chunk this long is not the last.
+_PEM_FULL_LINE: Final = 64
 
 
 def _scan(rule: _Rule, text: str) -> Iterator[tuple[int, int]]:
@@ -255,10 +256,10 @@ def _scan(rule: _Rule, text: str) -> Iterator[tuple[int, int]]:
     """
     position = 0
     while (match := rule.pattern.search(text, position)) is not None:
-        start = match.start(rule.group)
-        length = _accepted_length(rule, match.group(rule.group))
+        start = match.start()
+        length = _accepted_length(rule, match.group())
         if length is None:
-            position = match.start() + 1
+            position = start + 1
         else:
             yield start, start + length
             position = start + length
@@ -277,7 +278,7 @@ def _accepted_length(rule: _Rule, candidate: str) -> int | None:
 
 def _scan_pem(text: str) -> Iterator[tuple[int, int]]:
     """Yield each private key block from its BEGIN line to the first END line after it, or,
-    when no END line follows, to the end of its base64 lines.
+    when no END line follows, to the end of its base64 chunks (`_pem_body_end`).
 
     Linear: once a BEGIN line has no END line after it, no later BEGIN line has one either, so
     the END line is searched for only until it is missing once.
@@ -297,7 +298,12 @@ def _scan_pem(text: str) -> Iterator[tuple[int, int]]:
 
 def _pem_body_end(text: str, position: int) -> int:
     """End of a key without END line: the header lines of an encrypted key and the blank line
-    after them, then each line made only of base64 characters."""
+    after them, then its base64 chunks.
+
+    A chunk continues the key when it stands on the BEGIN line itself, when the chunk before it
+    has a full line's length (on the same line or across one line break), or when it makes up
+    its whole line after a line break. Anything else ends the key. Each character is read once.
+    """
     end = position
     has_headers = False
     while (newline := _PEM_BREAK.match(text, end)) and (
@@ -312,12 +318,25 @@ def _pem_body_end(text: str, position: int) -> int:
         and _PEM_BREAK.match(text, newline.end())
     ):
         cursor = newline.end()
-    while (newline := _PEM_BREAK.match(text, cursor)) and (
-        line := _PEM_BODY_LINE.match(text, newline.end())
-    ):
-        end = line.end(1)
-        cursor = line.end()
-    return end
+    previous = 0  # the length of the last chunk taken
+    on_begin_line = not has_headers  # a header runs to the end of its line
+    while True:
+        gap = _PEM_GAP.match(text, cursor)
+        after_gap = gap.end() if gap else cursor
+        if newline := _PEM_BREAK.match(text, after_gap):
+            chunk = _PEM_CHUNK.match(text, newline.end())
+            continues = chunk is not None and (
+                _PEM_BODY_LINE.match(text, newline.end()) is not None
+                or max(previous, chunk.end() - chunk.start()) >= _PEM_FULL_LINE
+            )
+        else:
+            chunk = _PEM_CHUNK.match(text, after_gap)
+            continues = chunk is not None and (on_begin_line or previous >= _PEM_FULL_LINE)
+        if chunk is None or not continues:
+            return end
+        end = cursor = chunk.end()
+        previous = chunk.end() - chunk.start()
+        on_begin_line = False
 
 
 class RuleDetector:
@@ -326,7 +345,8 @@ class RuleDetector:
     Deterministic: the same text always yields the same spans, sorted by (start, end). Overlaps
     between rules are kept, and resolving them is the resolver's job, with one exception: when
     URL is enabled, a span that lies entirely inside a URL span is dropped, so the URL is
-    replaced whole.
+    replaced whole. A US SSN without hyphens is reported only in a text that names an SSN
+    keyword, wherever the keyword is.
     """
 
     name = "rules"
@@ -352,6 +372,7 @@ class RuleDetector:
         self._rules = tuple(rule for rule in _RULES if rule.entity_type in enabled)
         self._secrets = SECRET in enabled
         self._urls = URL in enabled
+        self._bare_ssns = NATIONAL_ID in enabled
         self._phone_regions = regions if PHONE in enabled else ()
 
     def detect(self, text: str) -> list[Span]:
@@ -370,6 +391,11 @@ class RuleDetector:
             Span(start, end, PHONE, _PHONE_SCORE, _SOURCE, PRIORITY_RULE)
             for start, end in self._phone_offsets(text)
         )
+        if self._bare_ssns and _SSN_KEYWORD.search(text) is not None:
+            spans.extend(
+                Span(start, end, NATIONAL_ID, _SSN_SCORE, _SOURCE, PRIORITY_RULE)
+                for start, end in _scan(_BARE_SSN, text)
+            )
         spans.sort(key=lambda span: (span.start, span.end))
         return _without_spans_inside_urls(spans) if self._urls else spans
 

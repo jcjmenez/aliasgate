@@ -4,7 +4,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from aliasgate.resolve import resolve_overlaps
+from aliasgate.resolve import absorb_overlaps, resolve_overlaps
 from aliasgate.types import Span
 
 
@@ -169,3 +169,155 @@ def test_input_order_does_not_change_the_result(spans: list[Span], rng: random.R
     shuffled = list(spans)
     rng.shuffle(shuffled)
     assert resolve_overlaps(shuffled) == resolve_overlaps(spans)
+
+
+# absorb_overlaps (slice 25): a URL absorbs the spans that overlap it.
+
+
+def _url(
+    start: int,
+    end: int,
+    *,
+    priority: int = 60,
+    score: float = 0.9,
+    source: str = "rules",
+    link: str | None = None,
+) -> Span:
+    return Span(start, end, "URL", score, source, priority, link)
+
+
+def test_a_span_inside_a_url_is_absorbed_by_the_url() -> None:
+    url = _url(0, 40)
+    email = _span(20, 35, entity_type="EMAIL", priority=60, score=1.0, source="rules")
+    assert absorb_overlaps([email, url], "URL") == [url]
+
+
+def test_a_dictionary_span_inside_a_url_is_absorbed_by_the_url() -> None:
+    url = _url(4, 40)
+    term = _span(24, 30, entity_type="ORG", priority=80, score=1.0, source="dictionary")
+    assert absorb_overlaps([url, term], "URL") == [url]
+
+
+def test_a_span_that_starts_inside_a_url_and_ends_after_it_widens_the_url() -> None:
+    url = _url(5, 30)
+    card = _span(26, 45, entity_type="CREDIT_CARD", priority=60, score=1.0, source="rules")
+    assert absorb_overlaps([url, card], "URL") == [_url(5, 45)]
+
+
+def test_a_span_that_starts_before_a_url_and_ends_inside_it_widens_the_url() -> None:
+    url = _url(10, 30)
+    name = _span(2, 14, priority=40)
+    assert absorb_overlaps([name, url], "URL") == [_url(2, 30)]
+
+
+def test_a_chain_of_overlaps_is_absorbed_whole() -> None:
+    url, middle, last = _url(0, 10), _span(8, 20), _span(18, 30, entity_type="ORG")
+    assert absorb_overlaps([last, url, middle], "URL") == [_url(0, 30)]
+
+
+def test_spans_that_only_touch_a_url_are_returned_unchanged() -> None:
+    before, url, after = _span(0, 5), _url(5, 20), _span(20, 25)
+    assert absorb_overlaps([after, url, before], "URL") == [before, url, after]
+
+
+def test_a_group_without_a_url_is_returned_unchanged() -> None:
+    person, org, url = _span(0, 10), _span(5, 15, entity_type="ORG"), _url(30, 40)
+    assert absorb_overlaps([url, org, person], "URL") == [person, org, url]
+
+
+def test_an_anchor_that_covers_the_group_is_returned_with_its_link() -> None:
+    url = _url(0, 40, priority=80, score=1.0, source="dictionary", link="dictionary:3")
+    inner = _span(10, 20, entity_type="EMAIL", priority=60, score=1.0, source="rules")
+    assert absorb_overlaps([inner, url], "URL") == [url]
+
+
+def test_a_widened_url_has_no_link_and_the_anchor_score_source_and_priority() -> None:
+    url = _url(0, 20, priority=80, score=0.7, source="dictionary", link="dictionary:3")
+    tail = _span(15, 30, entity_type="PHONE", priority=60, score=0.9, source="rules")
+    assert absorb_overlaps([url, tail], "URL") == [Span(0, 30, "URL", 0.7, "dictionary", 80, None)]
+
+
+def test_with_two_urls_in_a_group_the_anchor_is_the_first_in_resolution_order() -> None:
+    rule_url = _url(0, 20)
+    dictionary_url = _url(15, 30, priority=80, score=1.0, source="dictionary")
+    assert absorb_overlaps([rule_url, dictionary_url], "URL") == [
+        Span(0, 30, "URL", 1.0, "dictionary", 80)
+    ]
+
+
+def test_absorb_drops_zero_length_spans() -> None:
+    url = _url(0, 10)
+    assert absorb_overlaps([_span(5, 5), url, _span(12, 12)], "URL") == [url]
+
+
+def test_absorb_accepts_any_iterable_and_the_type_to_absorb_with() -> None:
+    org, person = _span(0, 10, entity_type="ORG"), _span(5, 15)
+    assert absorb_overlaps(iter([person, org]), "ORG") == [
+        Span(0, 15, "ORG", org.score, org.source, org.priority)
+    ]
+
+
+_MIXED_SPANS = st.lists(
+    st.builds(
+        lambda start, length, priority, score, entity_type, source, link: _span(
+            start,
+            start + length,
+            priority=priority,
+            score=score,
+            entity_type=entity_type,
+            source=source,
+            link=link,
+        ),
+        st.integers(min_value=0, max_value=40),
+        st.integers(min_value=0, max_value=12),
+        st.sampled_from([20, 40, 60, 80, 100]),
+        st.sampled_from([0.5, 0.9, 1.0]),
+        st.sampled_from(["URL", "ORG", "PERSON", "EMAIL"]),
+        st.sampled_from(["a", "b"]),
+        st.sampled_from([None, "a:1", "b:1"]),
+    ),
+    max_size=25,
+)
+
+
+def _groups(spans: list[Span]) -> list[list[Span]]:
+    """Connected sets of overlapping spans, computed pairwise (the oracle for the sweep)."""
+    remaining = [span for span in spans if span.start < span.end]
+    groups: list[list[Span]] = []
+    while remaining:
+        group = [remaining.pop()]
+        grew = True
+        while grew:
+            grew = False
+            for span in list(remaining):
+                if any(_overlap(span, member) for member in group):
+                    group.append(span)
+                    remaining.remove(span)
+                    grew = True
+        groups.append(group)
+    return groups
+
+
+@given(_MIXED_SPANS, st.randoms(use_true_random=False))
+def test_absorb_does_not_depend_on_the_order_of_the_input(
+    spans: list[Span], rng: random.Random
+) -> None:
+    shuffled = list(spans)
+    rng.shuffle(shuffled)
+    assert absorb_overlaps(shuffled, "URL") == absorb_overlaps(spans, "URL")
+
+
+@given(_MIXED_SPANS)
+def test_absorb_replaces_each_group_with_a_url_by_one_url_span(spans: list[Span]) -> None:
+    absorbed = absorb_overlaps(spans, "URL")
+    urls = [span for span in absorbed if span.entity_type == "URL"]
+    for url in urls:
+        assert all(other is url or not _overlap(url, other) for other in absorbed)
+    for group in _groups(spans):
+        if any(span.entity_type == "URL" for span in group):
+            start, end = min(s.start for s in group), max(s.end for s in group)
+            covering = [url for url in urls if url.start == start and url.end == end]
+            assert len(covering) == 1
+        else:
+            assert all(span in absorbed for span in group)
+    assert absorbed == sorted(absorbed, key=lambda span: (span.start, span.end))

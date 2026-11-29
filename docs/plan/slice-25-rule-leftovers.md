@@ -169,6 +169,30 @@ three with the ML layer on. The corpora hold no URL, no SSN keyword and no PEM k
 `SSN\n078051120`, and `SSN` followed by 26 spaces and the number) and
 `test_each_bare_ssn_needs_its_own_keyword`.
 
+## Decisions made while implementing
+
+- **A total order inside `absorb_overlaps`.** Spans are sorted by `(start, end)` and then by
+  the resolution order, so that two spans with the same range come out in the same order
+  whatever the input order (the property test needs list equality).
+- **The bare SSN is a `_Rule` scanned by `_scan`.** It is not in `_RULES`, because it runs only
+  when the keyword occurs; `_scan` gives it the same retry as every validated rule (an
+  implausible candidate resumes one character after its start).
+- **No chunk can follow a header on its line.** A `Proc-Type:` or `DEK-Info:` header runs to the
+  end of its line or to a backslash, which is not a base64 character, so "a chunk on the last
+  header line does not continue the key" holds by construction. The mutation that lets it
+  continue is equivalent; `test_encrypted_key_headers_are_read_as_before_with_joined_chunks_after_them`
+  pins the boundary instead.
+- **Keys whose last chunk is full are tested without a word after them.** A body written as one
+  chunk, or three 64-character chunks, takes the next word (decision 3), so those cases end the
+  text or a paragraph, and `test_a_word_after_a_full_last_chunk_is_taken_with_the_key` covers
+  the word.
+- **Spaces before a line break.** Spaces or tabs may now stand between the BEGIN line (or a
+  chunk) and the next line break: `BEGIN   \nQUJD` was the BEGIN line alone, and is now the key.
+  It only adds detections; no existing test changes.
+- **Docstrings.** The module docstring is one line, so the `RuleDetector` class docstring says
+  that a bare SSN needs a keyword in its text, and `_pem_body_end` states the chunk rule and
+  that each character is read once.
+
 ## Dependencies to add
 
 None.

@@ -31,7 +31,8 @@ Slice 13 (v0.2.0 released). Every earlier slice is merged.
 2. **A bare SSN needs a keyword.** Nine bare digits are too ambiguous to replace everywhere.
    One of the keywords `SSN`, `SSNs`, `SS#` or `social security` must stand on the same line,
    at most 25 characters before the number, with no digit in between. The span covers the
-   number only. Rejected: leaving bare SSNs undetected.
+   number only. Rejected: leaving bare SSNs undetected. (**Changed in
+   [slice 25](slice-25-rule-leftovers.md):** a keyword anywhere in the same text is enough.)
 3. **SSN against phone: by score.** The SSN score goes from 0.85 to 0.95, above `PHONE` (0.9).
    Rejected: dropping phone matches that equal a plausible SSN in the detector, which needs
    more code for the same result.
@@ -42,10 +43,15 @@ Slice 13 (v0.2.0 released). Every earlier slice is merged.
    same day: with equal scores the longer span wins (architecture §3.3), so in
    `https://example.com/pay/4111 1111 1111 1111` the URL would win and `1111 1111 1111` of the
    card would be forwarded, where v0.2.0 replaces the whole card. The resolver does not change.
+   (**Changed in [slice 25](slice-25-rule-leftovers.md):** before overlap resolution, a URL
+   absorbs every span that overlaps it, of any detector, so a partly overlapping value and the
+   URL are replaced as one URL.)
 5. **A PEM key without its END line ends where its base64 lines end.** The span runs from the
    BEGIN line over the header lines of an encrypted key and over each following line made only
    of base64 characters. The text after the key is kept. Rejected: a span to the end of the
-   text, which would hide everything the user wrote after the key.
+   text, which would hide everything the user wrote after the key. (**Changed in
+   [slice 25](slice-25-rule-leftovers.md):** the key also runs over base64 written on its BEGIN
+   line, piece by piece while each piece follows a full line of 64 characters.)
 
 ## Decisions made while implementing
 
@@ -161,6 +167,11 @@ Starting point, with `M` standing for the combining diacritical marks `̀-ͯ`:
   detected, because the second has digits between it and the keyword. A bare SSN in a table
   column, with the keyword only in the header row, is not detected.
 
+**Changed in [slice 25](slice-25-rule-leftovers.md).** The keyword rule is replaced: in a text
+that names a keyword anywhere, every plausible nine-digit number is an SSN, so both numbers of
+`SSNs: 078051120, 219099999` and the bare numbers of a table whose header says `SSN` are
+detected. `_Rule.group` is removed.
+
 ### URL
 
 The pattern and the score (0.9) do not change. With `URL` enabled, `detect` drops every span of
@@ -178,6 +189,11 @@ so a binary search over their starts finds the candidate. Then:
   email.
 
 Spans of other detectors are not affected: the rule detector only sees its own.
+
+**Changed in [slice 25](slice-25-rule-leftovers.md).** The detector's filter stays, and the
+engine now also absorbs, before overlap resolution, every span that overlaps a URL into one URL
+span: a dictionary term inside a URL and a value that only partly overlaps it no longer make
+the URL lose.
 
 ### PEM private keys
 
@@ -201,6 +217,10 @@ Once a BEGIN line has no END line after it, no later BEGIN line has one either. 
 takes the body of each later BEGIN line in turn, and stays linear.
 
 The score stays 1.0.
+
+**Changed in [slice 25](slice-25-rule-leftovers.md).** Without an END line, the key also takes
+base64 chunks written on its BEGIN line (after spaces, tabs or nothing), and any chunk that
+follows a chunk of at least 64 characters, on the same line or after one line break.
 
 ### Documentation
 

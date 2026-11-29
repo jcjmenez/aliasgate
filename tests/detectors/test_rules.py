@@ -354,6 +354,10 @@ def test_detect_is_deterministic() -> None:
         ("SECRET", (PEM_BEGIN + "\n") * 100_000),
         ("SECRET", PEM_BEGIN + "\nA" * 100_000),
         ("SECRET", (PEM_BEGIN + "\nAAAA ") * 20_000),
+        ("SECRET", PEM_BEGIN + (" " + "A" * 64) * 30_000),
+        ("SECRET", (PEM_BEGIN + " AAAA ") * 50_000),
+        ("SECRET", PEM_BEGIN + ("\n" + "A" * 64 + " " + "A" * 64) * 20_000),
+        ("NATIONAL_ID", "SSN " + " 078051120" * 100_000),
         ("SECRET", "sk-" * 33_000),
         ("SECRET", "ey" + "J." * 50_000),
         ("URL", "http://" * 15_000),
@@ -562,9 +566,21 @@ def test_email_between_words_of_a_script_written_without_spaces_is_detected() ->
         ("user_ssn=078051120", "078051120"),
         ("SSNs: 078051120", "078051120"),
         ("SSN" + " " * 25 + "078051120", "078051120"),
+        # Slice 25 (decision 2): the keyword may be anywhere in the same text.
+        ("SSN (2024): 078051120", "078051120"),
+        ("SSN\n078051120", "078051120"),
+        ("SSN" + " " * 26 + "078051120", "078051120"),
+        ("| Name | SSN |\n|---|---|\n| Ana | 078051120 |", "078051120"),
+        ("name,ssn\nAna,078051120\n", "078051120"),
+        ("name\tSSN\nAna\t078 05 1120\n", "078 05 1120"),
+        ("SSN:\n078051120", "078051120"),
+        ("SSN of the customer whose account was opened: 078051120", "078051120"),
+        ("078051120 is the SSN", "078051120"),
     ],
 )
-def test_ssn_without_hyphens_after_a_keyword_is_a_national_id(text: str, number: str) -> None:
+def test_ssn_without_hyphens_in_a_text_with_a_keyword_is_a_national_id(
+    text: str, number: str
+) -> None:
     spans = [span for span in DETECTOR.detect(text) if span.entity_type == "NATIONAL_ID"]
     assert [(text[span.start : span.end], span.score) for span in spans] == [(number, 0.95)]
 
@@ -573,22 +589,41 @@ def test_ssn_without_hyphens_after_a_keyword_is_a_national_id(text: str, number:
     "text",
     [
         "078051120",
-        "SSN (2024): 078051120",
-        "SSN\n078051120",
-        "SSN" + " " * 26 + "078051120",
+        "Order 078051120 shipped.\n| Name | Id |\n| Ana | 219099999 |",
         "classn 078051120",
         "ssnrecord 078051120",
         "SSN: 000051120",
+        "SSN: 666051120",
+        "SSN: 900051120",
         "SSN: 0780511201",
         "SSN: 078-051120",
     ],
 )
-def test_bare_nine_digits_without_a_keyword_right_before_are_not_a_national_id(text: str) -> None:
+def test_bare_nine_digits_without_a_keyword_in_the_same_text_are_not_a_national_id(
+    text: str,
+) -> None:
     assert _found(DETECTOR, text, "NATIONAL_ID") == []
 
 
-def test_each_bare_ssn_needs_its_own_keyword() -> None:
-    assert _found(DETECTOR, "SSNs: 078051120, 219099999", "NATIONAL_ID") == ["078051120"]
+def test_one_keyword_makes_every_bare_ssn_of_the_text_a_national_id() -> None:
+    assert _found(DETECTOR, "SSNs: 078051120, 219099999", "NATIONAL_ID") == [
+        "078051120",
+        "219099999",
+    ]
+    text = "078051120 and 219 09 9999 are the SSNs; 123456789 is another."
+    assert _found(DETECTOR, text, "NATIONAL_ID") == ["078051120", "219 09 9999", "123456789"]
+
+
+def test_a_bare_ssn_keyword_counts_only_in_its_own_text() -> None:
+    assert _found(DETECTOR, "ssn", "NATIONAL_ID") == []
+    assert _found(DETECTOR, "078051120", "NATIONAL_ID") == []
+
+
+def test_bare_ssns_are_not_reported_when_national_ids_are_disabled() -> None:
+    detector = RuleDetector(enabled_types={"EMAIL"}, phone_regions=())
+    assert detector.detect("SSN: 078051120, and a@example.org") == [
+        Span(20, 33, "EMAIL", 1.0, "rules", PRIORITY_RULE)
+    ]
 
 
 _PLAUSIBLE_SSNS = st.builds(
@@ -718,3 +753,89 @@ def test_two_pem_keys_without_end_lines_are_two_secrets() -> None:
 def test_pem_begin_line_pairs_with_the_first_end_line_after_it() -> None:
     text = f"{PEM_BEGIN}\n{PEM_BODY}\nand the full one:\n{_pem()}"
     assert _found(DETECTOR, text, "SECRET") == [text]
+
+
+# A key without END line joined on its BEGIN line (slice 25). Chunks are built at run time.
+FULL_CHUNK = "QUJD" * 16  # 64 characters, a full PEM line
+LAST_CHUNK = "QUJDREVGR0g="
+CHUNKS = [FULL_CHUNK] * 6 + [LAST_CHUNK]
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        PEM_BEGIN + " " + " ".join(CHUNKS),
+        PEM_BEGIN + "\t" + "\t".join(CHUNKS),
+        PEM_BEGIN + "  " + "   ".join(CHUNKS),
+        PEM_BEGIN + "\n" + " ".join(CHUNKS),
+        PEM_BEGIN + "\n" + FULL_CHUNK + " " + FULL_CHUNK + "\n" + " ".join(CHUNKS[2:]),
+        PEM_BEGIN + "\\n" + " ".join(CHUNKS),
+        RSA_PEM_BEGIN + " " + " ".join(CHUNKS),
+    ],
+)
+def test_pem_key_without_end_line_joined_on_its_begin_line_is_one_secret(key: str) -> None:
+    assert _found(DETECTOR, f"Key: {key} Thanks for the help", "SECRET") == [key]
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        PEM_BEGIN + "".join(CHUNKS),
+        PEM_BEGIN + " " + "".join(CHUNKS),
+        PEM_BEGIN + " " + " ".join(CHUNKS[:3]),
+    ],
+)
+def test_pem_key_without_end_line_ending_in_a_full_chunk_is_one_secret(key: str) -> None:
+    assert _found(DETECTOR, f"Key: {key}", "SECRET") == [key]
+    assert _found(DETECTOR, f"Key: {key}\n\nThanks", "SECRET") == [key]
+
+
+def test_a_word_after_a_full_last_chunk_is_taken_with_the_key() -> None:
+    key = f"{PEM_BEGIN} {FULL_CHUNK} {FULL_CHUNK}"
+    assert _found(DETECTOR, f"{key} Thanks for the help", "SECRET") == [f"{key} Thanks"]
+    one_chunk = PEM_BEGIN + "".join(CHUNKS)
+    assert _found(DETECTOR, f"{one_chunk} ok then", "SECRET") == [f"{one_chunk} ok"]
+
+
+def test_a_word_after_a_chunk_one_short_of_a_full_line_is_kept() -> None:
+    key = f"{PEM_BEGIN} {FULL_CHUNK} {FULL_CHUNK[:63]}"
+    assert _found(DETECTOR, f"{key} Thanks", "SECRET") == [key]
+
+
+def test_a_word_right_after_a_begin_line_without_base64_is_taken_with_it() -> None:
+    text = f"{PEM_BEGIN} please see the attached file"
+    assert _found(DETECTOR, text, "SECRET") == [f"{PEM_BEGIN} please"]
+
+
+def test_a_short_chunk_after_a_line_break_is_not_taken_when_its_line_goes_on() -> None:
+    text = f"{PEM_BEGIN}\nhello there\n{FULL_CHUNK}"
+    assert _found(DETECTOR, text, "SECRET") == [PEM_BEGIN]
+    text = f"{PEM_BEGIN}\n{LAST_CHUNK} and more"
+    assert _found(DETECTOR, text, "SECRET") == [PEM_BEGIN]
+
+
+def test_a_full_chunk_after_a_line_break_starts_a_joined_body() -> None:
+    text = f"{PEM_BEGIN}\n{FULL_CHUNK} {LAST_CHUNK} Thanks"
+    assert _found(DETECTOR, text, "SECRET") == [f"{PEM_BEGIN}\n{FULL_CHUNK} {LAST_CHUNK}"]
+
+
+def test_the_short_last_line_after_full_lines_is_taken_when_text_follows_it() -> None:
+    body = f"{FULL_CHUNK}\n{FULL_CHUNK}\n{LAST_CHUNK}"
+    text = f"{PEM_BEGIN}\n{body} Thanks for the help"
+    assert _found(DETECTOR, text, "SECRET") == [f"{PEM_BEGIN}\n{body}"]
+
+
+def test_encrypted_key_headers_are_read_as_before_with_joined_chunks_after_them() -> None:
+    headers = "Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0A1B2C3D"
+    key = f"{RSA_PEM_BEGIN}\n{headers}\n\n" + " ".join(CHUNKS)
+    assert _found(DETECTOR, f"{key} Thanks", "SECRET") == [key]
+
+
+def test_a_pem_key_with_an_end_line_and_joined_chunks_is_unchanged() -> None:
+    key = f"{PEM_BEGIN} " + " ".join(CHUNKS) + f" {PEM_END}"
+    assert _found(DETECTOR, f"Key: {key} Thanks", "SECRET") == [key]
+
+
+def test_spaces_before_the_line_break_after_a_begin_line_do_not_end_the_key() -> None:
+    key = f"{PEM_BEGIN}   \n{PEM_BODY}"
+    assert _found(DETECTOR, f"{key}\n\nThanks", "SECRET") == [key]

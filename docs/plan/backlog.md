@@ -121,20 +121,9 @@ national phone formats, more secret formats. One rule, its checksum and its vect
 Lower-case IBANs were fixed in slice 11. [Slice 14](slice-14-rule-gaps.md) fixed the gaps
 listed here until then: Spanish identifiers with a separator or dots, emails with non-ASCII
 letters or an apostrophe, bare SSNs after a keyword, PEM keys without END line, the SSN replaced
-as `PHONE`, and with `URL` enabled, an email or a token inside a URL. Still open, each a value
-forwarded unchanged:
-
-- A US SSN without hyphens and without a keyword right before it, for example in a table column
-  whose header row says `SSN`. Nine bare digits are too ambiguous on their own; this needs
-  column-aware detection.
-- A PEM private key whose lines were joined with spaces and that has no END line: only its
-  BEGIN line is replaced.
-- With `URL` enabled, a dictionary term inside a URL beats the URL, because dictionaries rank
-  above rules, so the rest of that URL is forwarded. Found in slice 14.
-- A value that only partly overlaps a URL (a card number that starts at the end of a URL path
-  and goes on after a space) wins, and the rest of the URL is forwarded. Replacing both needs
-  the resolver to merge overlapping spans, which architecture §3.3 does not do. Found in slice
-  14.
+as `PHONE`, and with `URL` enabled, an email or a token inside a URL. Slice 25 fixed the next
+three (below): bare SSNs whose keyword is not right before them, PEM keys joined on their BEGIN
+line without END line, and URLs that lose an overlap.
 
 **Cut into [slice 25](slice-25-rule-leftovers.md)** (2026-11-29). A reproduction through the
 gateway, 52 synthetic requests on both routes, found 38 leaking a value: 12 PEM keys joined on

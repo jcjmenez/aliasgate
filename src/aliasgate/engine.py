@@ -15,9 +15,9 @@ from aliasgate.mapping import Entity, Mapping, normalize_key
 from aliasgate.names import is_person, name_parts, name_words
 from aliasgate.orgs import OrgWord, OrgWordKind, bare_name, org_words
 from aliasgate.placeholders import TOLERANT, parse_match
-from aliasgate.resolve import resolve_overlaps
+from aliasgate.resolve import absorb_overlaps, resolve_overlaps
 from aliasgate.terms import build_term_pattern, starts_upper
-from aliasgate.types import LITERAL, ORG, PERSON, PRIORITY_PROPAGATION, Detector, Span
+from aliasgate.types import LITERAL, ORG, PERSON, PRIORITY_PROPAGATION, URL, Detector, Span
 
 # Literal keys are the exact surface behind a prefix, so that "[PERSON_1]" and "[person_1]"
 # in the input stay two entities and both restore byte for byte (architecture §4.4).
@@ -93,7 +93,8 @@ class Pseudonymizer:
     like an allow-listed one. Everything after detection treats every text alike, so a value
     detected in one text is replaced in a label too (architecture §4.1). The batch's
     `identifiers` are never lower-case forms of a name: a name word whose key is one is replaced
-    only where it starts with an upper-case letter, as a common word is.
+    only where it starts with an upper-case letter, as a common word is. A URL absorbs the spans
+    that overlap it, of any detector, before overlaps are resolved (architecture §3.3).
     """
 
     def __init__(
@@ -250,7 +251,8 @@ class Pseudonymizer:
                     if normalize_key(text[span.start : span.end]) not in dropped
                 ]
             spans.extend(found)
-        return resolve_overlaps(span for span in spans if self._keep(span, text))
+        kept = (span for span in spans if self._keep(span, text))
+        return resolve_overlaps(absorb_overlaps(kept, URL))
 
     def _keep(self, span: Span, text: str) -> bool:
         if span.entity_type == LITERAL:

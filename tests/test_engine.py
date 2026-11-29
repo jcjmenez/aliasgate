@@ -604,7 +604,59 @@ def test_with_url_enabled_a_url_holding_an_email_is_replaced_whole() -> None:
     assert restore(batch.texts[0], batch.mapping) == text
 
 
-# Person name tokens (slice 16) ----------------------------------------------------------------
+# A URL absorbs the spans that overlap it (slice 25) ------------------------------------------
+
+_GLOBEX = Term("Globex S.L.", "ORG", ("Globex",))
+_URL_WITH_ALIAS = "See https://crm.example.com/Globex/contacts?email=ana.lopez@example.org now"
+
+
+def _with_url(*, url: bool = True) -> Pseudonymizer:
+    types = DEFAULT_RULE_TYPES | {"URL"} if url else DEFAULT_RULE_TYPES
+    return Pseudonymizer([DictionaryDetector([_GLOBEX]), RuleDetector(enabled_types=types)])
+
+
+def test_a_url_holding_a_dictionary_alias_and_an_email_is_replaced_whole() -> None:
+    engine = _with_url()
+    batch = engine.pseudonymize([_URL_WITH_ALIAS])
+    assert batch.texts == ("See [URL_1] now",)
+    assert [(entity.entity_type, entity.surface) for entity in batch.mapping.entities()] == [
+        ("URL", "https://crm.example.com/Globex/contacts?email=ana.lopez@example.org")
+    ]
+    (spans,) = engine.analyze([_URL_WITH_ALIAS])
+    assert [(span.entity_type, span.score, span.source, span.priority) for span in spans] == [
+        ("URL", 0.9, "rules", PRIORITY_RULE)
+    ]
+    assert restore(batch.texts[0], batch.mapping) == _URL_WITH_ALIAS
+
+
+def test_a_url_and_a_phone_that_goes_on_after_it_are_replaced_as_one_url() -> None:
+    text = "Call https://example.com/call/+34 612 345 678 today"
+    batch = _with_url().pseudonymize([text])
+    assert batch.texts == ("Call [URL_1] today",)
+    assert restore(batch.texts[0], batch.mapping) == text
+
+
+def test_a_placeholder_looking_text_inside_a_url_is_restored_byte_for_byte() -> None:
+    text = "https://crm.example.com/[PERSON_1]/x"
+    batch = _with_url().pseudonymize([text])
+    assert batch.texts == ("[URL_1]/x",)
+    assert [(entity.entity_type, entity.surface) for entity in batch.mapping.entities()] == [
+        ("URL", "https://crm.example.com/[PERSON_1]")
+    ]
+    assert restore(batch.texts[0], batch.mapping) == text
+
+
+def test_without_the_url_rule_overlapping_values_are_replaced_as_before() -> None:
+    batch = _with_url(url=False).pseudonymize(
+        [_URL_WITH_ALIAS, "Call https://example.com/call/+34 612 345 678 today"]
+    )
+    assert batch.texts == (
+        "See https://crm.example.com/[ORG_1]/contacts?email=[EMAIL_1] now",
+        "Call https://example.com/call/[PHONE_1] today",
+    )
+
+
+# Person name tokens (slice 16)----------------------------------------------------------------
 
 ALICE = "Alice Johnson opened the ticket. Ms. Johnson replied. Alice called."
 
