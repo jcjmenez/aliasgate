@@ -136,6 +136,18 @@ forwarded unchanged:
   the resolver to merge overlapping spans, which architecture §3.3 does not do. Found in slice
   14.
 
+**Cut into [slice 25](slice-25-rule-leftovers.md)** (2026-11-29). A reproduction through the
+gateway, 52 synthetic requests on both routes, found 38 leaking a value: 12 PEM keys joined on
+their BEGIN line without END line, 14 URLs that lost an overlap (with an email inside the URL
+sent in 4 of them, because slice 14's filter no longer reports it), 10 bare SSNs whose keyword
+was not right before them, and 2 bare SSNs as the value of an `ssn` key in tool arguments.
+Slice 25 makes a URL absorb every span that overlaps it, counts a bare SSN anywhere in a text
+that names a keyword, and lets a key without END line run over full-line chunks on its BEGIN
+line: 38 become 2. Still open after it:
+
+- A US SSN without hyphens in a text that does not name a keyword, which includes the value of
+  an `ssn` key in tool arguments or a tool input: the key and the value are two slots.
+
 ## 10. Request fields forwarded unchanged
 
 Slice 05 leaves some OpenAI request fields that can carry end-user data untouched, because
@@ -336,3 +348,20 @@ and never a leak, with the allow list as the workaround:
   property `manager`): a span, not a form, so identifiers do not change it (8 of the 14).
 - **A tool name without an underscore** (`CreateUser`, `searchOrders`; 6 of the 14).
 - **A dictionary term that is a role word**, replaced like any other term (slice 23).
+
+## 18. JSON numbers
+
+**Problem** (found while specifying slice 25). JSON numbers are not slots (slice 05): a number
+in tool-call arguments, a `tool_use` input, tool input examples or metadata is forwarded as it
+is, and the leak audit searches strings and keys only. Measured 2026-11-29 through the gateway
+with a mocked upstream: `{"card": 4111111111111111, "phone": 34612345678, "ssn": 219099999}` as
+the arguments of a call in the history, or as a `tool_use` input, reaches the provider unchanged
+on both routes, while a string IBAN next to them is replaced. Through the gateway the model only
+sees placeholders, so it writes them as strings; such numbers come from history that the
+client builds itself or from examples and metadata it writes.
+
+**Direction.** Run the rules on the decimal text of each integer, and on a hit either replace
+the number with a placeholder string (which changes the value's JSON type, so restoring must
+turn it back into a number where the provider's answer uses it) or reject the request with a
+reason, which fails closed but rejects identifiers that pass a checksum by chance (a random
+16-digit number passes Luhn one time in ten). Extend the audit to numbers either way.
