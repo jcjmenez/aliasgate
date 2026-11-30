@@ -7,6 +7,13 @@ change the configuration or the command line.
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-11-30
+
+Rule leftovers that 0.10.0 forwarded in part. A URL is replaced together with every value that
+overlaps it, a nine-digit SSN without hyphens is replaced anywhere in a text that names an SSN
+keyword, and a PEM private key without END line is replaced whole when its base64 follows the
+BEGIN line on the same line.
+
 ### Changed
 
 - With `URL` enabled, a URL is replaced together with every span that overlaps it, whatever
@@ -318,7 +325,8 @@ it has not run in production yet. Read the threat model before relying on it.
   offline), non-root, with no configuration inside.
 - Documentation: usage, deployment, architecture, threat model, evaluation.
 
-[Unreleased]: https://github.com/jcjmenez/aliasgate/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/jcjmenez/aliasgate/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/jcjmenez/aliasgate/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/jcjmenez/aliasgate/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/jcjmenez/aliasgate/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/jcjmenez/aliasgate/compare/v0.7.0...v0.8.0
