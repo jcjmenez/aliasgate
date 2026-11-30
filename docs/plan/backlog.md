@@ -354,3 +354,24 @@ the number with a placeholder string (which changes the value's JSON type, so re
 turn it back into a number where the provider's answer uses it) or reject the request with a
 reason, which fails closed but rejects identifiers that pass a checksum by chance (a random
 16-digit number passes Luhn one time in ten). Extend the audit to numbers either way.
+
+**Cut into [slice 26](slice-26-json-numbers.md)** (2026-11-30). A reproduction through the
+gateway, 15 synthetic requests on both routes, found 13 leaking a card or a phone number written
+as a JSON number: in tool-call arguments and `tool_use` inputs of the history (flat, nested and
+as integral floats such as `612345678.0`), in Anthropic `input_examples`, in the `enum`,
+`const`, `default` and `examples` values of tool and output schemas, and in a `seed` equal to a
+phone number of the text. Slice 26 reads integers and integral floats in those objects and
+schema values as label slots, sends a number holding a detected value as the placeholder string,
+and makes the leak audit search every number of the body: 13 become 0. Still open after it:
+
+- Restoring the type: a tool call of the answer gives a number's value back as a string
+  (`"612345678"`), also where the request held the number. Doing better needs the mapping to
+  record which entities came from numbers, or the tool's schema, and the stream restorers to
+  drop the quotes around a placeholder split across chunks.
+- Over-replacement, measured on random integers: about four in ten 9- or 10-digit ones are
+  valid Spanish or US phone numbers without grouping, and one in ten 13- to 19-digit ones
+  (millisecond timestamps, long ids) pass the Luhn check, as the same digits in a string do.
+  An issuer-prefix check for cards would be a rule change (§9). Phone numbers have no such
+  check: a phone number written as a number has no grouping to require, so leaving those out
+  would forward it.
+- Floats with a fraction are never read; the audit still searches them.
