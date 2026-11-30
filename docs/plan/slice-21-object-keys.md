@@ -210,7 +210,10 @@ key `skip_under` is not a slot, but its key is. For every object reached, the he
 `finalizers` one step that renames that object's keys in place. The step keeps the key order and
 does nothing when no key changed. When two keys of the object would become equal, it raises
 `MalformedRequestError(f"{where}: two keys of one object would become the same")` and changes
-nothing in that object. The walk is iterative, like `_string_slots`.
+nothing in that object. The walk is iterative, like `_string_slots`. (**Changed in
+[slice 26](slice-26-json-numbers.md):** the helper also returns a label slot for every
+integer and integral float, right after its key or in its list position, written back only
+when its text changes; `_string_slots` is now `_value_slots`.)
 
 `restore_all_strings` restores keys as well as string values, keeping the key order. A key is
 left as it is when its restored form is already a key of the same object, or the restored form

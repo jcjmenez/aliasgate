@@ -8,17 +8,20 @@ Slot order, which placeholder numbering follows:
 
 1. `system`: the string, or each of its `text` blocks in order;
 2. each message in order (any role): `content` as a string, or its blocks in order, where a
-   `text` block is one slot, a `tool_use` block gives a slot per key and string value of its
-   `input`, each key right before its value, and a `tool_result` block gives its `content`
-   string, or its inner blocks by the same rules;
-3. if the policy says so, every `description` string inside `tools`, then every key and every
-   other string value of each tool's `input_examples`, then every `description` string inside
-   `output_config.format`; then the schema values (`title`, `$comment`, `enum`, `const`,
-   `default`, `examples`) of each tool's `input_schema`, then of `output_config.format.schema`;
+   `text` block is one slot, a `tool_use` block gives a slot per key, string value and number
+   of its `input`, each key right before its value, and a `tool_result` block gives its
+   `content` string, or its inner blocks by the same rules;
+3. if the policy says so, every `description` string inside `tools`, then every key, every
+   other string value and every number of each tool's `input_examples`, then every
+   `description` string inside `output_config.format`; then the schema values (`title`,
+   `$comment`, `enum`, `const`, `default`, `examples`) of each tool's `input_schema`, then of
+   `output_config.format.schema`;
 4. each string of `stop_sequences`.
 
 Keys of `tool_use` inputs and of `input_examples` are label slots, and are renamed in place. So
-are the `enum`, `const`, `default` and `examples` strings of schemas; schema keys never are.
+are their numbers (integers and floats with an integral value, replaced by a string only when
+their text changes) and the `enum`, `const`, `default` and `examples` strings and numbers of
+schemas; schema keys never are.
 
 With the policy's `strip_user_location`, every tool loses its `user_location`.
 

@@ -47,6 +47,8 @@ These follow from the decisions above or from the existing contracts. They are b
 - **What is never a slot:** property names, `required`, `type`, `format`, `pattern`, `$ref`,
   `$id`, `$schema`, `$anchor`, `contentEncoding`, `contentMediaType`, numbers, booleans and
   `null`, and any key inside a value. The audit still checks all of them (slice 21).
+  (**Changed in [slice 26](slice-26-json-numbers.md):** integers and integral floats of
+  `enum`, `const`, `default` and `examples` are label slots.)
 - **Strings under `description` are not slots again.** Since slices 05 and 08, every
   `description` string anywhere in the tool definitions is already a slot. Inside a `default`,
   `examples`, `enum` or `const` value, such a string is skipped. A `description` keyword is
@@ -321,7 +323,8 @@ These are stated on top of slice 21's expectations.
 
 - `title` and `$comment` are text slots. String `enum`, `const`, `default` and `examples`
   values are label slots. Non-string values are untouched: numbers, booleans, `null`, and a
-  `title` of 5.
+  `title` of 5. (**Changed in [slice 26](slice-26-json-numbers.md):** integer values are label
+  slots too; booleans, `null`, floats with a fraction and a `title` of 5 are not.)
 - Values inside `properties`, `patternProperties`, `$defs`, `definitions`, `dependentSchemas`,
   `items` (object and array forms), `prefixItems`, `additionalProperties`, `anyOf`, `allOf`,
   `oneOf`, `not`, `if`, `then`, `else`, `contains` and `propertyNames` are found, in

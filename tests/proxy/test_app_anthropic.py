@@ -932,3 +932,86 @@ async def test_a_joined_pem_key_and_a_bare_ssn_in_a_table_are_replaced(
     raw = route.calls.last.request.content.decode()
     assert "078051120" not in raw
     assert all(chunk[:16] not in raw for chunk in CHUNKS_64)
+
+
+# JSON numbers (slice 26)
+
+_NUMBERS = {
+    "card": 4111111111111111,
+    "phone": 34612345678,
+    "customer": 612345678,
+    "ssn": 219099999,
+    "qty": 2,
+}
+_REPLACED_DIGITS = ("4111111111111111", "34612345678", "612345678")
+
+
+def _tool_use(tool_input: dict[str, Any], tool_id: str = "toolu_1") -> dict[str, Any]:
+    return {"type": "tool_use", "id": tool_id, "name": "update_customer", "input": tool_input}
+
+
+def _number_history(tool_input: dict[str, Any]) -> dict[str, Any]:
+    result = {"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"}
+    return {
+        "model": "claude-example",
+        "max_tokens": 256,
+        "messages": [
+            {"role": "user", "content": "Update it."},
+            {"role": "assistant", "content": [_tool_use(tool_input)]},
+            {"role": "user", "content": [result]},
+        ],
+    }
+
+
+async def test_numbers_holding_detected_values_in_a_tool_use_input_are_sent_as_placeholders(
+    client: httpx.AsyncClient, upstream: respx.MockRouter
+) -> None:
+    route = upstream.post(f"{ANTHROPIC}{MESSAGES}").respond(json=_message(_text("Done.")))
+    response = await client.post(MESSAGES, json=_number_history(_NUMBERS), headers=HEADERS)
+    assert response.status_code == 200
+    raw = route.calls.last.request.content.decode()
+    for digits in _REPLACED_DIGITS:
+        assert digits not in raw
+    assert _sent(route)["messages"][1]["content"][0]["input"] == {
+        "card": "[CREDIT_CARD_1]",
+        "phone": "[PHONE_1]",
+        "customer": "[PHONE_2]",
+        "ssn": 219099999,
+        "qty": 2,
+    }
+
+
+async def test_a_number_holding_a_card_in_a_tool_schema_default_is_sent_as_a_placeholder(
+    client: httpx.AsyncClient, upstream: respx.MockRouter
+) -> None:
+    route = upstream.post(f"{ANTHROPIC}{MESSAGES}").respond(json=_message(_text("Done.")))
+    schema = {
+        "type": "object",
+        "properties": {"card": {"type": "integer", "default": 4111111111111111}},
+    }
+    tools = [{"name": "pay", "input_schema": schema}]
+    response = await client.post(MESSAGES, json=_request("Pay it.", tools=tools), headers=HEADERS)
+    assert response.status_code == 200
+    sent = _sent(route)["tools"][0]["input_schema"]["properties"]["card"]
+    assert sent == {"type": "integer", "default": "[CREDIT_CARD_1]"}
+
+
+async def test_a_number_equal_to_a_detected_value_in_an_unread_field_gets_leak_audit_failed(
+    client: httpx.AsyncClient, upstream: respx.MockRouter
+) -> None:
+    route = upstream.post(f"{ANTHROPIC}{MESSAGES}").respond(json=_message(_text("Done.")))
+    request = _request("Call 612345678 now.", x_note=612345678)
+    response = await client.post(MESSAGES, json=request, headers=HEADERS)
+    assert response.status_code == 500
+    assert "leak_audit_failed" in response.json()["error"]["message"]
+    assert not route.called
+
+
+async def test_a_tool_use_of_the_answer_gives_a_number_placeholder_back_as_a_string(
+    client: httpx.AsyncClient, upstream: respx.MockRouter
+) -> None:
+    answer = _message(_tool_use({"customer": "[PHONE_2]"}, "toolu_2"), stop_reason="tool_use")
+    upstream.post(f"{ANTHROPIC}{MESSAGES}").respond(json=answer)
+    response = await client.post(MESSAGES, json=_number_history(_NUMBERS), headers=HEADERS)
+    assert response.status_code == 200
+    assert response.json()["content"][0]["input"] == {"customer": "612345678"}

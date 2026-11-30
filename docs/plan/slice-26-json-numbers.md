@@ -167,7 +167,34 @@ slot lists of fixtures that hold numbers (listed under Tests); no other expectat
 
 ## Decisions made while implementing
 
-(Filled in by the implementer.)
+- **One walker for strings and numbers.** The private `_string_slots` is now `_value_slots`,
+  which yields `(slot, key, is_number)` and takes `numbers=`; `_children` carries a number-slot
+  factory next to the string-slot one. `slots_for_json_strings` and `slots_for_key_strings` call
+  it without numbers. The schema walk keeps a nested number under `description` because the
+  filter is `number or key != "description"`.
+- **A number slot reads and writes through callables.** `_number_slot(read, write, text)` holds
+  the text read when the slot is made; `get` returns the current value when it is a string
+  (set earlier), otherwise that text. `_Keys.number_slot` looks its key up in `stored` at call
+  time, as `value_slot` does, so reading a slot after its object's keys were renamed works.
+- **Test names.** Two renamed tests say what they now check:
+  `test_tool_use_input_and_input_example_keys_and_numbers_are_the_only_label_slots` and
+  `test_integer_schema_values_are_slots_and_booleans_nulls_fractions_and_a_title_are_not`.
+  `test_tool_use_input_strings_are_slots_in_depth_first_order_and_replaced_in_place` passes
+  unchanged although its fixture holds `"copies": 2`, because it reads the first ten of the
+  input's slots and applies their own text to the number.
+- **Property helpers.** The changed properties of `test_base.py` compare values with
+  `json.dumps` (so `1`, `1.0` and `True` differ) and list expected slots with a `_number`
+  helper written apart from `number_text`; the new property names each slot's kind (key,
+  string, number) with `_slot_kinds`. `_KEYED_LEAVES` now includes floats.
+- **The boolean audit test** uses entities `True` and `False`: a boolean read as JSON would be
+  `true`, which a numeric entity could not catch.
+- **Measured on the implementation.** The reproduction gives the prototype column on every
+  row (15 requests, 0 leaking, the `seed` case 500 `leak_audit_failed`); the answer's tool call
+  gives `"612345678"` back on both routes; the cost run gives 0.00 s, 0.37 s and 5.50 s. Main's
+  tests run against this code fail exactly the 15 listed tests (and 13 that read repository
+  files outside `tests/`, on paths only). 14 mutants, 14 killed: the list under Tests plus a
+  number under `description` in a schema value skipped, and `get` returning the original text
+  after a set.
 
 ## Dependencies to add
 

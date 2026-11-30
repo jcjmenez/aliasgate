@@ -607,14 +607,23 @@ not rejected by the audit (§3.2, §4.3 step 2b). A name a dialect does not repo
 behaviour it had before (slice 24), which fails closed.
 
 A **label slot** holds a short value written as structure rather than prose: the key of a data
-object, or a schema value. Contextual detectors (the ML layer) do not run on it (§4.1). The keys
-of data objects (tool-call arguments, tool inputs, input examples and OpenAI `metadata`) are
-label slots, and their objects are renamed in place by a finaliser that keeps the key order.
-The `enum`, `const`, `default` and `examples` strings of tool and output schemas are label
-slots too; schema keys never are slots. When two
-keys of one object would become the same text (`ACME` and `Acme` both `[ORG_1]`), `apply` raises
+object, a number, or a schema value. Contextual detectors (the ML layer) do not run on it
+(§4.1). The keys of data objects (tool-call arguments, tool inputs, input examples and OpenAI
+`metadata`) are label slots, and their objects are renamed in place by a finaliser that keeps
+the key order. The `enum`, `const`, `default` and `examples` strings and numbers of tool and
+output schemas are label slots too; schema keys never are slots. When two keys of one object
+would become the same text (`ACME` and `Acme` both `[ORG_1]`), `apply` raises
 `MalformedRequestError` naming the object's position and no key, because merging them would
 lose a value.
+
+A **number slot** is the label slot of a JSON number inside a data object (tool-call arguments,
+tool inputs, input examples) or a schema value (`enum`, `const`, `default`, `examples`). An
+integer, or a float with an integral value, is read as the integer's decimal text
+(`base.number_text`: `612345678.0` reads as `612345678`). The slot writes the number back only
+when its text changes, and then as a string, so a number holding a detected value leaves as the
+placeholder string (`"[PHONE_1]"`) and every other number leaves as written, type included.
+Floats with a fraction, NaN, infinities and booleans are never slots (slice 26). Restoration
+does not change: a placeholder the model writes in a tool call comes back as a string.
 
 Slot order is part of the contract, because placeholder numbering follows it. The order is
 always: system content first, then messages in array order, and inside a message its name and
@@ -622,9 +631,10 @@ then its parts in array order, then tool definitions, their input examples, outp
 schema values (so adding a tool does not renumber the conversation), then the request's stop
 sequences, metadata and prompt cache key last. Schema values come after every description, so
 the slots of a request without them are unchanged. Inside tool-call arguments, tool inputs, input examples and
-metadata, each key comes right before its value, depth-first, keys in insertion order. A key
-that holds no detected value numbers nothing, so the numbering of a request changes only when a
-key holds a detected value.
+metadata, each key comes right before its value (a string, a number or a nested object),
+depth-first, keys in insertion order. A key or a number that holds no detected value numbers
+nothing, so the numbering of a request changes only when a key or a number holds a detected
+value.
 
 ### 6.1 What is processed
 
@@ -632,13 +642,13 @@ key holds a detected value.
 |---|---|---|
 | System prompt and message text | yes | yes |
 | Tool results | yes | n/a |
-| Tool-call arguments (OpenAI `arguments`, Anthropic `tool_use` input) | yes: parse the JSON, process every key and string value (keys as label slots), serialise with `json.dumps(obj, ensure_ascii=False, separators=(",", ":"))`; if parsing fails treat the raw string as text | yes: `restore(..., json_escape=True)` on the raw JSON string, or plain `restore` on every key and string value when the API delivers a parsed object, never merging two keys |
+| Tool-call arguments (OpenAI `arguments`, Anthropic `tool_use` input) | yes: parse the JSON, process every key, string value and number (keys and numbers as label slots, §6), serialise with `json.dumps(obj, ensure_ascii=False, separators=(",", ":"))`; if parsing fails treat the raw string as text | yes: `restore(..., json_escape=True)` on the raw JSON string, or plain `restore` on every key and string value when the API delivers a parsed object, never merging two keys; a number replaced in the request comes back as a string |
 | Message names (OpenAI `messages[].name`, except for the `function` role, where it names the function) | yes | n/a |
-| Tool definitions | with policy `tool_definitions` (default on): the strings under a `description` key, and in each tool's schema (OpenAI `function.parameters` and legacy `functions[].parameters`, Anthropic `input_schema`) the `title` and `$comment` strings, and as label slots the `enum`, `const`, `default` and `examples` strings, following only the keywords that hold subschemas; names, property names and every other keyword are never changed | n/a (a placeholder the model emits from an `enum` is restored with the tool call or the text holding it) |
-| Tool input examples (Anthropic `input_examples`) and output schemas (OpenAI `response_format`, Anthropic `output_config`) | with policy `tool_definitions`: every key and every string of the examples (keys as label slots, pseudonymised); in the output schemas, the strings under a `description` key, the `title` and `$comment` strings, and as label slots the `enum`, `const`, `default` and `examples` strings | n/a |
+| Tool definitions | with policy `tool_definitions` (default on): the strings under a `description` key, and in each tool's schema (OpenAI `function.parameters` and legacy `functions[].parameters`, Anthropic `input_schema`) the `title` and `$comment` strings, and as label slots the `enum`, `const`, `default` and `examples` strings and numbers, following only the keywords that hold subschemas; names, property names and every other keyword are never changed | n/a (a placeholder the model emits from an `enum` is restored with the tool call or the text holding it) |
+| Tool input examples (Anthropic `input_examples`) and output schemas (OpenAI `response_format`, Anthropic `output_config`) | with policy `tool_definitions`: every key, string and number of the examples (keys and numbers as label slots, pseudonymised); in the output schemas, the strings under a `description` key, the `title` and `$comment` strings, and as label slots the `enum`, `const`, `default` and `examples` strings and numbers | n/a |
 | Stop sequences (OpenAI `stop`, Anthropic `stop_sequences`) | yes | yes: Anthropic `stop_sequence`, in the response and in the stream's `message_delta` |
 | OpenAI `metadata` and `prompt_cache_key` | yes: each metadata key (a label slot, pseudonymised) and its value | n/a |
-| Other keys (schema property names, `$defs` names, keywords, message fields, provider options) | never changed; a detected value in one makes the leak audit reject the request (§8) | n/a |
+| Other keys (schema property names, `$defs` names, keywords, message fields, provider options), and numbers outside the objects above (`max_tokens`, `seed`) | never changed; a detected value in one makes the leak audit reject the request (§8) | n/a |
 | Model reasoning with provider signatures (Anthropic `thinking`, `redacted_thinking`) | passed through unchanged | passed through unchanged (the user sees placeholders in reasoning; changing it would break the signature on the next turn) |
 | Images, audio, documents, files | rejected by default (policy `unsupported_content: block`); `pass` forwards them unchanged | n/a |
 | End-user identifiers (`user`, `safety_identifier`, `metadata.user_id`) | removed by default (policy `strip_user_identifiers`) | n/a |
@@ -726,7 +736,7 @@ Exceptions are logged by class name only, and the JSON formatter never renders a
 
 | Check | When | On failure |
 |---|---|---|
-| **Outbound leak audit**: for every non-`LITERAL` entity in the mapping whose key length is ≥ `min_propagation_length`, no **string value and no key anywhere in the outbound body** (not only the slots) contains it, either by the propagation pattern of §4.3 step 3 (whole-term boundaries, case-insensitive) or by its key, with the same boundaries, in the NFKC-normalised, case-folded string; a `capitalised` entity only by a match of the pattern that starts with an upper-case or title-case letter. The string value of the top-level `model` is compared as a whole value instead: it holds an entity only when its key equals the entity's key | after the slots are written, before forwarding | reject with 500 `leak_audit_failed`, nothing is forwarded, metric `aliasgate_leak_audit_failures_total` |
+| **Outbound leak audit**: for every non-`LITERAL` entity in the mapping whose key length is ≥ `min_propagation_length`, no **string value, no key and no number anywhere in the outbound body** (not only the slots; a number as `json.dumps` writes it, never a boolean) contains it, either by the propagation pattern of §4.3 step 3 (whole-term boundaries, case-insensitive) or by its key, with the same boundaries, in the NFKC-normalised, case-folded string; a `capitalised` entity only by a match of the pattern that starts with an upper-case or title-case letter. The string value of the top-level `model` is compared as a whole value instead: it holds an entity only when its key equals the entity's key | after the slots are written, before forwarding | reject with 500 `leak_audit_failed`, nothing is forwarded, metric `aliasgate_leak_audit_failures_total` |
 | **Unresolved placeholders**: tolerant matches in the response not present in the mapping | after restoring | pass through unchanged, metric `aliasgate_unresolved_placeholders_total` |
 
 The audit searches both ways because the two notions of "the same value" differ. The term
@@ -803,6 +813,7 @@ base URLs may carry a base path (§7).
 | Contextual detectors never report a role word on its own, and the role words are common words (slice 23) | The audit skipping protocol words; dropping the role-word spans only; dropping every string the request forwards unchanged | The audit is the last check before forwarding and stays exact. Dropping spans only leaves names that hold a role word (`User Group Ltd`), whose variant `user` the audit finds in a role. Dropping the model, tool and property names would forward a name that only the ML layer finds when it is also such a name. |
 | A request's identifiers are never lower-case forms of a name, contextual detectors never report a tool name written with an underscore, and the audit compares `model` as a whole value (slice 24) | Renaming property names and `required` entries; dropping every span equal to an identifier (backlog §17, option C); dropping any tool name; a contextual detector never reporting a word of the model's name; leaving each word to the allow list | Anthropic refuses schema property keys outside `^[a-zA-Z0-9_.-]{1,64}$`, so a property cannot become a placeholder. Each kept rule forwards only words the request already sends unchanged: a lower-case identifier word, a tool name that no person's name can be, a model id that does not depend on the text. Dropping spans equal to identifiers would forward a name found only by the ML layer that is also a property name; any tool name would forward a tool called like a person; skipping the model's name would forward a person called Claude. |
 | A URL absorbs every span that overlaps it, of any detector, directly or through other spans (slice 25) | Bringing back the spans inside a URL that loses an overlap; merging every partial overlap of every type | With `URL` enabled the operator asked for URLs to be replaced, and since slice 14 the rule detector does not report the values inside a URL, so a URL that loses forwards them. Bringing them back still forwards the rest of the URL, and part of a value the URL beats (`612 345 678` after `/call/+34`). Merging everything would change the ML and dictionary results in every text. |
+| A number holding a detected value in tool-call arguments, tool inputs, input examples and schema values becomes the placeholder string; integers and integral floats are read; the audit searches every number of the body (slice 26) | Rejecting such requests; reading floats with a fraction; restoring the number's type in the answer | Rejecting would block every later turn of a conversation whose history holds an id the rules take for a phone number or a card (about four in ten random 9- or 10-digit integers, one in ten 13- to 19-digit ones). The digits after a decimal point pass the Luhn check one time in ten, so reading them would replace vector and coordinate values. Restoring the type needs per-entity provenance in the mapping and quote handling in the stream restorers, and string values come back as strings today. |
 | Python | Go or Rust | The detection ecosystem (GLiNER, Presidio, transformers) is Python. Detection dominates latency, not the proxy. |
 | Starlette + httpx | LiteLLM plugin only | Independent correctness; adapter possible later. |
 | Reject unknown endpoints and uninspectable content | Forward unchanged | Fail closed is the only safe default for this product. |

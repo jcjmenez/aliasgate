@@ -1145,3 +1145,48 @@ def test_a_request_without_tools_reports_no_names() -> None:
     prepared = DIALECT.prepare_request(_user("hi"), Policy())
     assert prepared.identifiers() == frozenset()
     assert prepared.tool_names() == frozenset()
+
+
+# JSON numbers (slice 26)
+
+
+def test_numbers_of_tool_call_arguments_are_label_slots_and_replaced_ones_become_strings() -> None:
+    body = _assistant_call('{"card": 4111111111111111, "qty": 2}')
+    prepared = DIALECT.prepare_request(body, Policy())
+    assert prepared.texts() == ["card", "4111111111111111", "qty", "2"]
+    assert prepared.labels() == {0, 1, 2, 3}
+    prepared.apply(["card", "[CREDIT_CARD_1]", "qty", "2"])
+    assert _arguments(body) == '{"card":"[CREDIT_CARD_1]","qty":2}'
+
+
+def test_numbers_of_legacy_function_call_arguments_are_label_slots() -> None:
+    call = {"name": "f", "arguments": '{"phone": 612345678, "ok": true}'}
+    body = {"messages": [{"role": "assistant", "content": None, "function_call": call}]}
+    prepared = DIALECT.prepare_request(body, Policy())
+    assert prepared.texts() == ["phone", "612345678", "ok"]
+    assert prepared.labels() == {0, 1, 2}
+    prepared.apply(["phone", "[PHONE_1]", "ok"])
+    assert call["arguments"] == '{"phone":"[PHONE_1]","ok":true}'
+
+
+def test_number_schema_values_of_tools_are_label_slots_after_the_descriptions() -> None:
+    parameters = {
+        "type": "object",
+        "properties": {"p": {"type": "integer", "default": 612345678, "enum": [1, 2.5]}},
+    }
+    tool = {
+        "type": "function",
+        "function": {"name": "f", "description": "d", "parameters": parameters},
+    }
+    body: dict[str, Any] = {"messages": [], "tools": [tool]}
+    prepared = DIALECT.prepare_request(copy.deepcopy(body), Policy())
+    assert prepared.texts() == ["d", "612345678", "1"]
+    assert prepared.labels() == {1, 2}
+    assert _texts(copy.deepcopy(body), Policy(tool_definitions=False)) == []
+
+
+def test_a_metadata_value_that_is_a_number_is_still_malformed() -> None:
+    body: dict[str, Any] = {"messages": [], "metadata": {"phone": 612345678}}
+    with pytest.raises(MalformedRequestError) as excinfo:
+        DIALECT.prepare_request(body, Policy())
+    assert str(excinfo.value) == "metadata: value 0: expected a string"
