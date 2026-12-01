@@ -7,6 +7,12 @@ change the configuration or the command line.
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-01
+
+JSON numbers. An integer, or a float with an integral value, that holds a detected value in
+tool-call arguments, a `tool_use` input, Anthropic `input_examples` or schema values is sent as
+its placeholder string, and the leak audit searches every number of the body.
+
 ### Changed
 
 - A number holding a detected value in tool-call arguments, a `tool_use` input, Anthropic
@@ -342,7 +348,8 @@ it has not run in production yet. Read the threat model before relying on it.
   offline), non-root, with no configuration inside.
 - Documentation: usage, deployment, architecture, threat model, evaluation.
 
-[Unreleased]: https://github.com/jcjmenez/aliasgate/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/jcjmenez/aliasgate/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/jcjmenez/aliasgate/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/jcjmenez/aliasgate/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/jcjmenez/aliasgate/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/jcjmenez/aliasgate/compare/v0.8.0...v0.9.0
