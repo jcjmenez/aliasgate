@@ -100,7 +100,8 @@ text parts. Until then they are rejected.
 
 OpenAI Privacy Filter, Presidio (for its recognisers in many languages), a local small LLM as a
 second-opinion detector for high-sensitivity deployments. Each is a `Detector`. Compare them
-with the evaluation harness before recommending any.
+with the evaluation harness before recommending any. A fast check that answers whether a text
+holds sensitive data, without spans (a "System One" check), is §19, parked.
 
 Found in slice 09: GLiNER scores spans of at most `max_width` words (12 for the default
 model), so a longer address can only be detected in part. GLiNER2 models
@@ -375,3 +376,94 @@ and makes the leak audit search every number of the body: 13 become 0. Still ope
   check: a phone number written as a number has no grouping to require, so leaving those out
   would forward it.
 - Floats with a fraction are never read; the audit still searches them.
+
+## 19. A fast local "System One" check for sensitive data (parked)
+
+**Idea** (proposed 2026-12-01). TypeSafe calls
+[System One models](https://docs.typesafe.ai/concepts/system-one) a class of models that make
+fast, typed decisions for software instead of writing text: a yes/no answer with a probability,
+a choice among options or a score, each with a confidence, so that the caller acts on confident
+answers and sends uncertain ones to a person or to a slower reasoning model. The idea is an open
+model of that kind, run on the gateway's host, that answers quickly whether a text holds
+sensitive data.
+
+**TypeSafe's own model, Jev, does not fit.** The pages of its documentation read on 2026-12-01
+(the concept, the models page, the guide to building with it and the site index) describe a
+hosted API only (`POST /v1/systemone`, about 100 ms for most calls) and state no open weights,
+no local deployment, no categories of personal data, no languages and no accuracy figures.
+Sending the original texts to it hands them to another third party, which is what the gateway
+exists to prevent; sending the pseudonymised texts exposes exactly the residual leaks the check
+is meant to catch. Only an open model that runs on the gateway's host can play this role.
+
+**Open models of that kind** (their pages, read 2026-12-01). They answer the same typed
+questions, some behind the same `POST /v1/systemone` protocol, but none is trained or evaluated
+for detecting personal data:
+
+- [Laya](https://github.com/NandhaKishorM/laya), Apache-2.0, with an English and a multilingual
+  checkpoint: about 453 ms per call for the English one on a 28-thread CPU. Without
+  fine-tuning its base checkpoints are near chance on typed decisions (0.362 against 0.318 for
+  random answers); fine-tuned, 0.766.
+- [Kev](https://github.com/jaredpalmer/kev), Apache-2.0: Kev-0.8B targets a 4 GB GPU or an
+  Apple Silicon Mac. It can be served on CPU, at no stated speed, and states no languages.
+- [LiquidAI d1-3B](https://huggingface.co/LiquidAI/d1-3B): 30 ms per question on an Apple M5
+  Pro GPU, not its CPU. Its licence allows free commercial use only to companies with less than
+  $10 million of yearly revenue, and it lists none of its 16 languages.
+- A comparison of 11 decision models
+  ([Respan](https://www.respan.ai/articles/jev-alternatives)) gives Jev 1.13 0.932, Kev-4B
+  0.833 and Laya 0.542 on a generic decision benchmark whose description mentions neither
+  personal data nor Spanish.
+
+**What is fast already.** The rules play that role for identifiers with a format (emails,
+IBANs, cards, phone numbers, national ids): they are deterministic, run in microseconds and are
+always on. The question is about free-form entities (persons, organisations, addresses), which
+is where small models are weakest. The ML layer that finds those takes about 140 ms for 200
+words on an Apple M5 Pro CPU and 1.5 GB of memory, and its cache per text makes resent history
+free ([usage §6.2](../usage.md#62-the-ml-detector)). It also gives a yes/no answer with a
+probability already: the highest score among its spans. GLiNER2 (`fastino/gliner2-large-v1`,
+Apache-2.0, built for CPU, tagged English, French and Spanish) does entity recognition and text
+classification in one model, so a yes/no question and the spans could come from one pass; that
+is §7.
+
+**Three ways to use it**, judged against the hard rules:
+
+1. *Skip the ML layer when the check says a text is clean.* This saves time on clean texts, but
+   every false negative of the check becomes a leak that the ML layer would have stopped: it
+   weakens fail-closed for a saving the cache already gives on resent history. Acceptable only if
+   the evaluation harness shows the check misses no span that the ML layer finds, per entity
+   type and per language, Spanish included.
+2. *Check the outbound texts after pseudonymisation (a second opinion).* Ask the check, for each
+   text about to be sent, whether it still holds sensitive data, and route on its answer as
+   System One models are meant to be used: forward a confident "no", reject a confident "yes"
+   with a reason, and send an uncertain text to a slower detector (a "System 2": the ML layer at
+   a lower threshold, or a local LLM, §7) that replaces what it finds. This can only reject or
+   replace more, never forward more, so it fails closed. It costs latency on every request, and
+   its false positives cost requests: §17 shows how quickly they add up (68 of 240 requests
+   rejected over role words). The check must take placeholders such as `[PERSON_1]` for clean
+   text. It only helps if it catches what the ML layer misses; a model that errs where GLiNER
+   errs adds latency and false alarms and nothing else. Calibration holds over many answers,
+   not for one, so the thresholds that separate confident from uncertain come from recall
+   measured on the corpora, not from the probabilities alone.
+3. *Replace or add a span detector.* A yes/no answer gives no spans, and the gateway cannot
+   pseudonymise without them. That needs a token classifier, which is §7: OpenAI Privacy Filter
+   has about 50M active parameters, see
+   [state of the art §4.3](../state-of-the-art.md#43-ml-models-for-free-form-entities).
+
+**Decision (2026-12-01): parked**, and recorded so that the research is not repeated. With the
+open models above, use 2 would:
+
+- cost more time than the layer it backs up, or need hardware the gateway does not assume: the
+  only CPU figure, 453 ms per call for Laya, is above the ML layer's 140 ms for 200 words, and
+  the fast models run on a GPU;
+- need training before it is useful: zero-shot, Laya is near chance, and teaching any of them
+  personal data needs labelled texts (synthetic only, hard rule 1) and a training pipeline
+  outside this repository;
+- rest on no evidence for its one job: none is evaluated on personal data or on Spanish.
+
+Reopen it when an open model (Apache-2.0, MIT or similar, with no revenue limit) runs on CPU in
+less time than the ML layer, covers Spanish, and, measured on the synthetic corpora and on the
+§17 texts after pseudonymisation, catches residual entities that the ML layer misses with fewer
+false alarms than §17 found. That measurement needs no slice: Laya and Kev serve the
+`POST /v1/systemone` protocol on the local host, so a script outside the repository can send
+them the outbound texts. A slice would then add use 2, opt-in, for high-sensitivity
+deployments. A check answers per text instead of returning spans, so it is not a `Detector`:
+that slice defines a new protocol and updates the architecture.
