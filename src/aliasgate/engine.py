@@ -11,6 +11,7 @@ from dataclasses import dataclass
 
 from aliasgate.common_words import COMMON_WORDS, ROLE_WORDS
 from aliasgate.detectors.literal import LiteralDetector
+from aliasgate.escapes import Decoded, decode
 from aliasgate.mapping import Entity, Mapping, normalize_key
 from aliasgate.names import is_person, name_parts, name_words
 from aliasgate.orgs import OrgWord, OrgWordKind, bare_name, org_words
@@ -94,7 +95,9 @@ class Pseudonymizer:
     detected in one text is replaced in a label too (architecture §4.1). The batch's
     `identifiers` are never lower-case forms of a name: a name word whose key is one is replaced
     only where it starts with an upper-case letter, as a common word is. A URL absorbs the spans
-    that overlap it, of any detector, before overlaps are resolved (architecture §3.3).
+    that overlap it, of any detector, before overlaps are resolved (architecture §3.3). Every
+    text is read as written and with its JSON escapes decoded; a value found in either form is
+    replaced in the text as written and gets the decoded surface (architecture §4.6).
     """
 
     def __init__(
@@ -185,9 +188,14 @@ class Pseudonymizer:
         seconds = dict.fromkeys((detector.name for detector in every), 0.0)
         # The keys a contextual detector never reports on its own.
         dropped = ROLE_WORDS | {normalize_key(name) for name in tool_names if "_" in name}
+        forms = [decode(text) for text in batch]
         resolved = [
             self._detect(
-                text, self._detectors if index in label_indexes else every, seconds, dropped
+                text,
+                forms[index],
+                self._detectors if index in label_indexes else every,
+                seconds,
+                dropped,
             )
             for index, text in enumerate(batch)
         ]
@@ -196,6 +204,7 @@ class Pseudonymizer:
             _NameLinker(
                 mapping,
                 batch,
+                forms,
                 resolved,
                 self._allow_keys,
                 self._min_propagation_length,
@@ -210,7 +219,7 @@ class Pseudonymizer:
         for index, (text, spans) in enumerate(zip(batch, resolved, strict=True)):
             found = []
             for span in spans:
-                surface = text[span.start : span.end]
+                surface = _surface(text, span)
                 entity = (
                     _assign(mapping, span, surface)
                     if linker is None
@@ -221,7 +230,7 @@ class Pseudonymizer:
             if linker is not None and self._propagate:
                 linker.find_words(index)
         if self._propagate:
-            self._propagate_entities(mapping, batch, occurrences)
+            self._propagate_entities(mapping, batch, forms, occurrences)
         for found in occurrences:
             found.sort(key=lambda occurrence: occurrence[0].start)
         return mapping, occurrences, seconds
@@ -229,11 +238,43 @@ class Pseudonymizer:
     def _detect(
         self,
         text: str,
+        decoded: Decoded,
         detectors: tuple[Detector, ...],
         seconds: dict[str, float],
         dropped: frozenset[str],
     ) -> list[Span]:
-        spans: list[Span] = []
+        """Step 1 on both forms of a text (architecture §4.6), in its own coordinates."""
+        found = self._run(text, detectors, seconds)
+        if decoded.changed:
+            moved = [
+                (dataclasses.replace(span, start=start, end=end), contextual)
+                for span, contextual in self._run(decoded.text, detectors, seconds)
+                for start, end in (decoded.original(span.start, span.end),)
+            ]
+            # A span of the text as written that cuts an escape sequence, overlapped by a span
+            # of the decoded form, read the escape as characters (`nana@` for `\nana@`).
+            found = [
+                (span, contextual)
+                for span, contextual in found
+                if not (
+                    (decoded.inside_escape(span.start) or decoded.inside_escape(span.end))
+                    and any(_overlap(span, other) for other, _ in moved)
+                )
+            ] + moved
+        kept = (
+            span
+            for span, contextual in found
+            if not (contextual and normalize_key(_surface(text, span)) in dropped)
+            and self._keep(span, text)
+        )
+        return resolve_overlaps(absorb_overlaps(kept, URL))
+
+    def _run(
+        self, text: str, detectors: tuple[Detector, ...], seconds: dict[str, float]
+    ) -> list[tuple[Span, bool]]:
+        """Every detector's spans on one form of a text, each with whether its detector is
+        contextual."""
+        spans: list[tuple[Span, bool]] = []
         for detector in detectors:
             started = time.perf_counter()
             try:
@@ -244,24 +285,22 @@ class Pseudonymizer:
                 seconds[detector.name] += time.perf_counter() - started
             if not all(isinstance(span, Span) and span.end <= len(text) for span in found):
                 raise DetectionError(detector.name, "returned a span outside the text")
-            if detector in self._contextual:
-                found = [
-                    span
-                    for span in found
-                    if normalize_key(text[span.start : span.end]) not in dropped
-                ]
-            spans.extend(found)
-        kept = (span for span in spans if self._keep(span, text))
-        return resolve_overlaps(absorb_overlaps(kept, URL))
+            contextual = detector in self._contextual
+            spans.extend((span, contextual) for span in found)
+        return spans
 
     def _keep(self, span: Span, text: str) -> bool:
         if span.entity_type == LITERAL:
             return True
-        key = normalize_key(text[span.start : span.end])
+        key = normalize_key(_surface(text, span))
         return bool(key) and key not in self._allow_keys
 
     def _propagate_entities(
-        self, mapping: Mapping, texts: tuple[str, ...], occurrences: list[list[_Occurrence]]
+        self,
+        mapping: Mapping,
+        texts: tuple[str, ...],
+        forms: Sequence[Decoded],
+        occurrences: list[list[_Occurrence]],
     ) -> None:
         entities = sorted(
             (
@@ -274,20 +313,49 @@ class Pseudonymizer:
         occupied = [_Occupied((span.start, span.end) for span, _ in found) for found in occurrences]
         for entity in entities:
             pattern = build_term_pattern(entity.surface)
-            for text, taken, found in zip(texts, occupied, occurrences, strict=True):
-                for match in pattern.finditer(text):
-                    if entity.capitalised and not starts_upper(match.group()):
+            for text, decoded, taken, found in zip(
+                texts, forms, occupied, occurrences, strict=True
+            ):
+                for start, end in _matches(pattern, text, decoded):
+                    if entity.capitalised and not starts_upper(_decoded_surface(text, start, end)):
                         continue
-                    if taken.claim(match.start(), match.end()):
+                    if taken.claim(start, end):
                         span = Span(
-                            match.start(),
-                            match.end(),
+                            start,
+                            end,
                             entity.entity_type,
                             1.0,
                             _PROPAGATION_SOURCE,
                             PRIORITY_PROPAGATION,
                         )
                         found.append((span, entity))
+
+
+def _overlap(a: Span, b: Span) -> bool:
+    return a.start < b.end and b.start < a.end
+
+
+def _decoded_surface(text: str, start: int, end: int) -> str:
+    """The decoded form of a range of a text (architecture §4.6)."""
+    return decode(text[start:end]).text
+
+
+def _surface(text: str, span: Span) -> str:
+    """A span's surface: the decoded form of its range, or the range as written for a
+    `LITERAL`, which restores byte for byte."""
+    if span.entity_type == LITERAL:
+        return text[span.start : span.end]
+    return _decoded_surface(text, span.start, span.end)
+
+
+def _matches(pattern: re.Pattern[str], text: str, decoded: Decoded) -> list[tuple[int, int]]:
+    """The ranges of a text where a pattern matches it or its decoded form, in order."""
+    found = {(match.start(), match.end()) for match in pattern.finditer(text)}
+    if decoded.changed:
+        found.update(
+            decoded.original(match.start(), match.end()) for match in pattern.finditer(decoded.text)
+        )
+    return sorted(found)
 
 
 def _assign(mapping: Mapping, span: Span, surface: str) -> Entity:
@@ -343,6 +411,7 @@ class _NameLinker:
         self,
         mapping: Mapping,
         texts: tuple[str, ...],
+        forms: Sequence[Decoded],
         resolved: Sequence[Sequence[Span]],
         allow_keys: frozenset[str],
         min_length: int,
@@ -354,6 +423,7 @@ class _NameLinker:
         self._mapping = mapping
         self._identifier_keys = identifier_keys
         self._texts = texts
+        self._forms = forms
         self._bounds = [_Bounds(spans) for spans in resolved]
         self._allow_keys = allow_keys
         self._min_length = min_length
@@ -420,18 +490,19 @@ class _NameLinker:
             self._record(entity)
 
     def _occurrence(self, candidate: _Candidate, position: int) -> tuple[int, str] | None:
-        """The start and surface of the first match of the candidate on its own in a text:
-        capitalised unless the candidate is lower-case eligible, with the candidate's key, and
-        outside every span resolved for the text."""
+        """The start and surface of the first match of the candidate on its own in a text or
+        its decoded form: capitalised unless the candidate is lower-case eligible, with the
+        candidate's key, and outside every span resolved for the text."""
         bounds = self._bounds[position]
-        for match in candidate.pattern.finditer(self._texts[position]):
-            surface = match.group()
+        text = self._texts[position]
+        for start, end in _matches(candidate.pattern, text, self._forms[position]):
+            surface = _decoded_surface(text, start, end)
             if (
                 (candidate.lower or starts_upper(surface))
                 and normalize_key(surface) == candidate.key
-                and not bounds.overlaps(match.start(), match.end())
+                and not bounds.overlaps(start, end)
             ):
-                return match.start(), surface
+                return start, surface
         return None
 
     def _families(self, entity_type: str, surface: str) -> set[_Family]:

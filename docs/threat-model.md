@@ -46,7 +46,11 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    arguments, tool inputs, input examples and metadata: a name that only that layer would find,
    written only in such a key, is sent as written. A name the ML layer finds in the text is
    still replaced in a key by propagation, and dictionary terms and rule-detected values are
-   found in keys too.
+   found in keys too. A value written with JSON string escapes inside a text (a tool result
+   written by `json.dumps`, `Jos\u00e9 P\u00e9rez`, or an IBAN right after a `\n`) is found,
+   since every text is also read with its escapes decoded; still sent as written are other
+   encodings (percent-encoding, HTML entities, base64, escapes that JSON does not define such
+   as `\x41`, `\U0001F600` or `\N{...}`) and a value nested more than eight levels deep.
 2. **Identification by context.** Job titles, rare events, small-town references or combinations
    of facts can identify a person without any detectable entity. No mitigation in the gateway.
 3. **Content the gateway cannot read.** Images, audio and file attachments are rejected by
@@ -92,7 +96,8 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    as they are ([usage](usage.md#fields-forwarded-unchanged)): tool and function names,
    property names, ids, the keys of objects that are not data, and numbers outside the objects
    that hold data. A value detected elsewhere in the request that also appears in one of them,
-   as a value, a key or a number, makes the leak audit reject the request; a value that appears
+   as a value, a key or a number, written plainly or with JSON escapes, makes the leak audit
+   reject the request; a value that appears
    only there is sent unchanged. The audit compares `model` as a whole value, so a detected
    word inside the model id (`claude` in `claude-sonnet-5-5`) is sent; the id does not depend
    on the text. A tool name written with an underscore that only the ML layer finds in the text

@@ -188,6 +188,54 @@ Other findings:
   2,000 records written with escapes decodes in 12.7 ms; 194,000 characters without escapes are
   checked in 1.5 ms.
 
+## Decisions made while implementing
+
+- **Ranges stored per escape sequence.** The prototype kept two integers per character of the
+  decoded form, which for a 10 MB request would take hundreds of megabytes. `Decoded` keeps,
+  per level, only the sequences it decoded: each one's index in the decoded form and its range
+  in the level before. A copied character's range follows from the last sequence before it, by
+  bisection, and `original` and `inside_escape` walk the levels. Memory grows with the number of
+  escapes, not with the text.
+- **One expression, read left to right.** A surrogate pair, then any `\u` with four hex digits,
+  then a one-letter escape, so `\\u00e9` reads as an escaped backslash followed by `u00e9`, as
+  a JSON parser reads it. The letters are matched case-sensitively (`\N` and `\U` are not JSON
+  escapes). A lone surrogate is skipped by the scan and copied with the text that follows it.
+- **Filters after moving.** `_run` returns each span with whether its detector is contextual;
+  the contextual filter and the allow list run after the decoded form's spans are moved, both
+  on `_surface` of the text as written, so the two forms are filtered the same way.
+- **The artefact check** compares a span that cuts an escape with every moved span. Moved spans
+  may overlap each other (two detectors), so `_Bounds`, which assumes disjoint spans, does not
+  fit; the check runs only for spans that cut an escape, which are few.
+- **Helpers.** `engine._surface` (decoded, or as written for a `LITERAL`),
+  `engine._decoded_surface`, `engine._matches` (both forms, moved, in order), `engine._overlap`
+  and `audit._forms`.
+- **Proxy tests in one new file.** `tests/proxy/test_app_escapes.py` runs every row of the
+  reproduction on both routes, as a tool result and pasted, against an upstream that echoes the
+  placeholders it receives, and judges what reached it with its own decoder of JSON escapes. The
+  ML rows are an `ml`-marked test in the same file.
+- **Tests added beyond the list**, mostly to kill mutants that survived the listed ones: a span
+  that ends inside an escape; the contextual filter (`us\u0065r` is not a person) and the allow
+  list read the decoded surface; a capitalised name word written with an escaped capital
+  (`\u0042rown` after `Rose Brown`) is replaced; the audit still finds a value that decoding
+  hides (`C:\Users\bob`); an escaped key, and escapes without an entity, in the audit; a chain
+  of 3,000 levels decodes eight.
+- **Measured** (2026-12-02, the reproduction of this file run against the implementation):
+  0 of 60 requests forward a value without ML, 0 of 72 with ML, none rejected. The engine
+  outputs of the second table match the prototype. The six evaluation reports are identical to
+  `main`'s. `main`'s 2843 tests pass against the new code. The suite has 2972 tests (not `ml`)
+  at 100% coverage, and the 14 `ml` tests pass offline.
+- **Mutation:** 24 mutants, 24 killed: each item of the Tests section (with "skip the text as
+  written" applied only to texts with escapes), plus decoded spans left unmoved, the contextual
+  filter, the allow list and the propagation case check reading the text as written, the audit
+  searching only the decoded form, one-letter escapes matched in any case, and three off-by-one
+  or never-true mutants in the level arithmetic. Five needed the extra tests above.
+- **Stress:** at 20,000 examples each, the two new properties of `test_escapes.py`, the new
+  engine property and the existing round-trip, audit, restoration and invariant properties pass
+  (56 tests).
+- **Cost:** a 268,000-character tool result with escapes decodes in 7.2 ms, 194,000 characters
+  without escapes are checked in 0.3 ms, and a `\u005c` chain of 1,000,001 characters (200,000
+  levels) stops after eight in 3.2 ms.
+
 ## Dependencies to add
 
 None.

@@ -16,6 +16,7 @@ from aliasgate.engine import (
     count_unresolved,
     restore,
 )
+from aliasgate.escapes import decode
 from aliasgate.eval.metrics import expected_restoration
 from aliasgate.mapping import normalize_key
 from aliasgate.names import is_person, name_parts, name_words
@@ -1996,3 +1997,228 @@ def test_an_identifier_name_word_on_its_own_is_replaced_only_where_capitalised(
             assert written == token
         else:
             assert re.fullmatch(r"\[PERSON_1_[B-Z]\]", written), (token, written)
+
+
+# Values written with JSON escapes (slice 28) -------------------------------------------------
+
+_ESCAPE_TERMS = [Term("José Pérez", "PERSON"), Term("Ana Ruiz", "PERSON"), Term("Bob", "PERSON")]
+
+
+def _escape_engine(**kwargs: object) -> Pseudonymizer:
+    detectors = [DictionaryDetector(_ESCAPE_TERMS), RuleDetector()]
+    return Pseudonymizer(detectors, person_tokens=True, org_tokens=True, **kwargs)  # type: ignore[arg-type]
+
+
+def test_a_dictionary_term_written_with_escapes_is_replaced_and_restored_decoded() -> None:
+    batch = _escape_engine().pseudonymize(['{"customer": "Jos\\u00e9 P\\u00e9rez"}'])
+    assert batch.texts == ('{"customer": "[PERSON_1]"}',)
+    assert _restored(batch) == ['{"customer": "José Pérez"}']
+
+
+def test_a_value_written_plainly_and_with_escapes_is_one_entity() -> None:
+    batch = _escape_engine().pseudonymize(
+        ["Customer José Pérez asked.", '{"customer": "Jos\\u00e9 P\\u00e9rez"}']
+    )
+    assert batch.texts == ("Customer [PERSON_1] asked.", '{"customer": "[PERSON_1]"}')
+    assert len(batch.mapping) == 1
+
+
+def test_values_after_an_escaped_line_break_or_tab_are_replaced_without_the_escape() -> None:
+    text = (
+        '{"note": "Hello,\\nAna Ruiz will call. IBAN:\\nES91 2100 0418 4502 0005 1332",'
+        ' "row": "dni\\t12345678Z", "mail": "Mail:\\nana.ruiz@example.com"}'
+    )
+    batch = _escape_engine().pseudonymize([text])
+    assert batch.texts == (
+        '{"note": "Hello,\\n[PERSON_1] will call. IBAN:\\n[IBAN_1]",'
+        ' "row": "dni\\t[NATIONAL_ID_1]", "mail": "Mail:\\n[EMAIL_1]"}',
+    )
+    assert _restored(batch) == [text]
+
+
+def test_an_email_with_escaped_letters_is_replaced_whole() -> None:
+    batch = _escape_engine().pseudonymize(
+        ['{"email": "mar\\u00eda.n\\u00fa\\u00f1ez@example.com"}']
+    )
+    assert batch.texts == ('{"email": "[EMAIL_1]"}',)
+    assert _restored(batch) == ['{"email": "maría.núñez@example.com"}']
+
+
+def test_a_nested_document_is_decoded_level_after_level() -> None:
+    texts = [
+        '{"payload": "{\\"customer\\": \\"Jos\\\\u00e9 P\\\\u00e9rez\\"}"}',
+        '{"payload": "{\\"note\\": \\"Hi\\\\nAna Ruiz\\"}"}',
+    ]
+    batch = _escape_engine().pseudonymize(texts)
+    assert batch.texts == (
+        '{"payload": "{\\"customer\\": \\"[PERSON_1]\\"}"}',
+        '{"payload": "{\\"note\\": \\"Hi\\\\n[PERSON_2]\\"}"}',
+    )
+    assert _restored(batch)[0] == '{"payload": "{\\"customer\\": \\"José Pérez\\"}"}'
+
+
+def test_a_shorter_form_written_with_escapes_is_a_variant_of_the_person() -> None:
+    batch = _escape_engine().pseudonymize(
+        ["Customer José Pérez asked.", '{"contact": "Sr. P\\u00e9rez"}']
+    )
+    assert batch.texts[1] == '{"contact": "Sr. [PERSON_1_B]"}'
+    assert _restored(batch)[1] == '{"contact": "Sr. Pérez"}'
+
+
+class _OnlyIn:
+    """Test detector: the words of a WordListDetector, reported in one text only."""
+
+    def __init__(self, text: str, words: dict[str, str]) -> None:
+        self.name = "only-in"
+        self._text = text
+        self._words = WordListDetector(words, name=self.name)
+
+    def detect(self, text: str) -> list[Span]:
+        return self._words.detect(text) if text == self._text else []
+
+
+def test_propagation_replaces_a_value_written_with_escapes() -> None:
+    first = "Customer Lucía Núñez asked."
+    engine = Pseudonymizer([_OnlyIn(first, {"Lucía Núñez": "PERSON"})])
+    texts = [first, '{"customer": "Luc\\u00eda N\\u00fa\\u00f1ez"}']
+    analysis = engine.analyze(texts)
+    escaped = "Luc\\u00eda N\\u00fa\\u00f1ez"
+    start = texts[1].index(escaped)
+    assert [(span.start, span.end, span.source) for span in analysis[1]] == [
+        (start, start + len(escaped), "propagation")
+    ]
+    assert engine.pseudonymize(texts).texts[1] == '{"customer": "[PERSON_1]"}'
+
+
+def test_a_placeholder_written_with_escapes_becomes_a_literal_restored_as_written() -> None:
+    text = '{"note": "ask [PERSON\\u005f1]"}'
+    batch = _escape_engine().pseudonymize(["José Pérez called.", text])
+    assert batch.texts[1] == '{"note": "ask [LITERAL_1]"}'
+    assert _restored(batch)[1] == text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("C:\\Users\\bob\\notes", "C:\\Users\\[PERSON_1]\\notes"),
+        ("Bob\\bob", "[PERSON_1]\\[PERSON_1]"),
+        ('{"path": "C:\\\\Users\\\\bob"}', '{"path": "C:\\\\Users\\\\[PERSON_1]"}'),
+    ],
+)
+def test_a_value_after_a_backslash_is_still_found_in_the_text_as_written(
+    text: str, expected: str
+) -> None:
+    assert _escape_engine().pseudonymize([text]).texts == (expected,)
+
+
+def test_a_text_without_escapes_is_detected_once_as_written() -> None:
+    log: list[tuple[str, str]] = []
+    words = _Recording(WordListDetector(WORDS, name="words"), log)
+    rules = _Recording(RuleDetector(), log)
+    engine = Pseudonymizer([words, rules], contextual=[_contextual(log)])
+    text = "Alice wrote to ana@example.com\nfrom C:/Users/Bob."
+    batch = engine.pseudonymize([text])
+    assert log == [("words", text), ("rules", text), ("context", text)]
+    assert batch.texts == ("[PERSON_1] wrote to [EMAIL_1]\nfrom C:/Users/[PERSON_2].",)
+
+
+def test_a_text_with_escapes_is_detected_as_written_and_decoded_but_labels_skip_contextual() -> (
+    None
+):
+    log: list[tuple[str, str]] = []
+    words = _Recording(WordListDetector(WORDS, name="words"), log)
+    engine = Pseudonymizer([words], contextual=[_contextual(log)])
+    text, label = '{"a": "Alice\\nBob"}', "Bob\\tAlice"
+    engine.pseudonymize([text, label], labels={1})
+    assert log == [
+        ("words", text),
+        ("context", text),
+        ("words", '{"a": "Alice\nBob"}'),
+        ("context", '{"a": "Alice\nBob"}'),
+        ("words", label),
+        ("words", "Bob\tAlice"),
+    ]
+
+
+def test_analyze_returns_ranges_of_the_text_as_written() -> None:
+    text = '{"c": "Jos\\u00e9 P\\u00e9rez", "d": "x\\nAna Ruiz"}'
+    spans = _escape_engine().analyze([text])[0]
+    assert [text[span.start : span.end] for span in spans] == [
+        "Jos\\u00e9 P\\u00e9rez",
+        "Ana Ruiz",
+    ]
+
+
+def test_an_artefact_of_reading_an_escape_as_characters_loses_to_the_decoded_span() -> None:
+    # As written, the rule reads "nana.ruiz@example.com" and "u00f1ez@example.com"; both start
+    # inside an escape sequence and overlap the decoded form's spans, so they are dropped.
+    texts = ["Mail:\\nana.ruiz@example.com", "mu\\u00f1ez@example.com"]
+    batch = _escape_engine().pseudonymize(texts)
+    assert batch.texts == ("Mail:\\n[EMAIL_1]", "[EMAIL_2]")
+    keys = sorted(entity.key for entity in batch.mapping.entities())
+    assert keys == ["ana.ruiz@example.com", "muñez@example.com"]
+
+
+class _PerText:
+    """Test detector: fixed spans for each text it is given, none for any other."""
+
+    def __init__(self, spans: dict[str, list[Span]]) -> None:
+        self.name = "per-text"
+        self._spans = spans
+
+    def detect(self, text: str) -> list[Span]:
+        return self._spans.get(text, [])
+
+
+def test_a_span_that_ends_inside_an_escape_loses_to_the_decoded_span() -> None:
+    raw, decoded = "ab\\u00e9cd", "abécd"
+    detector = _PerText(
+        {
+            raw: [Span(0, 4, "PERSON", 0.99, "per-text", PRIORITY_ML)],  # ends inside the escape
+            decoded: [Span(0, 5, "PERSON", 0.5, "per-text", PRIORITY_ML)],
+        }
+    )
+    batch = Pseudonymizer([detector]).pseudonymize([raw])
+    assert batch.texts == ("[PERSON_1]",)
+    assert _restored(batch) == ["abécd"]
+
+
+def test_the_contextual_filter_reads_the_decoded_surface() -> None:
+    contextual = WordListDetector({"user": "PERSON"}, name="context")
+    engine = Pseudonymizer([], contextual=[contextual])
+    assert engine.pseudonymize(["Creates a us\\u0065r."]).texts == ("Creates a us\\u0065r.",)
+
+
+def test_the_allow_list_reads_the_decoded_surface() -> None:
+    engine = Pseudonymizer(
+        [DictionaryDetector([Term("José Pérez", "PERSON")])], allow_list=["José Pérez"]
+    )
+    text = '{"customer": "Jos\\u00e9 P\\u00e9rez"}'
+    assert engine.pseudonymize([text]).texts == (text,)
+
+
+def test_a_capitalised_name_word_written_with_an_escaped_capital_is_replaced() -> None:
+    engine = Pseudonymizer([DictionaryDetector([Term("Rose Brown", "PERSON")])], person_tokens=True)
+    batch = engine.pseudonymize(["Rose Brown called.", "\\u0042rown called back."])
+    assert batch.texts == ("[PERSON_1] called.", "[PERSON_1_B] called back.")
+    assert _restored(batch)[1] == "Brown called back."
+
+
+_ESCAPED_TOKENS = st.sampled_from(
+    [
+        "Alice", "Bob", "ACME", "bob", "acme", "\\", "n", "t", "b", "u00e9", "u0041", '"',
+        " ", "\n", "x", "[", "]", "PERSON_1",
+    ]
+)  # fmt: skip
+
+
+@_PROPERTY
+@given(st.lists(st.lists(_ESCAPED_TOKENS, max_size=14).map("".join), max_size=4))
+def test_no_detected_surface_remains_in_the_output_or_its_decoded_form(texts: list[str]) -> None:
+    batch = _engine().pseudonymize(texts)
+    for entity in batch.mapping.entities():
+        if entity.entity_type != "LITERAL" and len(entity.key) >= 3:
+            pattern = build_term_pattern(entity.surface)
+            for text in batch.texts:
+                assert not pattern.search(text)
+                assert not pattern.search(decode(text).text)

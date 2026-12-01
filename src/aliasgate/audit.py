@@ -6,6 +6,7 @@ import unicodedata
 from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass
 
+from aliasgate.escapes import decode
 from aliasgate.mapping import Entity, Mapping, normalize_key
 from aliasgate.terms import TERM_END, TERM_START, build_term_pattern, starts_upper, term_body
 from aliasgate.types import LITERAL
@@ -33,7 +34,8 @@ def audit_outbound(
     the entities of the mapping.
 
     Every string value, every key and every number (as JSON writes it, booleans excepted) is
-    searched, wherever it is, so a field or key no dialect processes is caught too. `LITERAL`
+    searched, wherever it is, so a field or key no dialect processes is caught too, and so is
+    the decoded form of each one that holds JSON escapes (architecture §4.6). `LITERAL`
     entities and entities whose key is shorter than `min_length` are skipped. An entity is
     found when its whole-term pattern matches (case-insensitive, flexible whitespace, as
     propagation searches), or when its key matches the string after NFKC normalisation and
@@ -54,7 +56,7 @@ def audit_outbound(
         return AuditResult(0, ())
     payload, whole_keys = _split_whole(payload, whole_fields)
     whole = {entity.key for entity in entities} & whole_keys
-    strings = list(_strings(payload))
+    strings = [view for value in _strings(payload) for view in _forms(value)]
     folded = [_fold(text) for text in strings]
     # One alternation per side finds whether any entity may occur, in one pass per string.
     # Only when one may is each entity searched on its own, to decide and count. Capitalised
@@ -90,6 +92,12 @@ def _split_whole(payload: object, whole_fields: Collection[str]) -> tuple[object
         else:
             kept[name] = value
     return kept, keys
+
+
+def _forms(text: str) -> tuple[str, ...]:
+    """A string, and its decoded form when it holds JSON escapes."""
+    decoded = decode(text)
+    return (text, decoded.text) if decoded.changed else (text,)
 
 
 def _found(entity: Entity, strings: list[str], folded: list[str]) -> bool:
