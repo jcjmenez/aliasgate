@@ -31,6 +31,29 @@ class Policy:
     tool_definitions: bool = True
 
 
+@dataclass(frozen=True, slots=True)
+class ToolRestore:
+    """Which tool calls of an answer receive real values in their arguments.
+
+    Every tool gets `default` (True: restore, False: keep the placeholders), and the tools
+    named exactly in `exceptions` get the other. A call whose name is not a string restores
+    only when nothing restricts restoration.
+    """
+
+    default: bool = True
+    exceptions: frozenset[str] = frozenset()
+
+    def restores(self, name: object) -> bool:
+        """Whether a call to the tool `name` gets real values; for a name that is not a string,
+        True only when `default` is True and there are no exceptions."""
+        if not isinstance(name, str):
+            return self.default and not self.exceptions
+        return (name in self.exceptions) != self.default
+
+
+RESTORE_ALL: Final = ToolRestore()
+
+
 @dataclass(slots=True)
 class Slot:
     """One string inside a payload: `get` reads its current value, `set` replaces it.
@@ -115,10 +138,13 @@ class MalformedRequestError(Exception):
 class StreamTransformer(Protocol):
     """Restores one streamed response, event by event, never emitting text it still holds.
 
-    `unresolved` is the running count of placeholders left unrestored in emitted text.
+    `unresolved` is the running count of placeholders left unrestored in emitted text, and
+    `unrestored_tool_calls` the running count of tool calls whose arguments the tool restore
+    policy left as received.
     """
 
     unresolved: int
+    unrestored_tool_calls: int
 
     def feed(self, event: SSEEvent) -> list[SSEEvent]:
         """The events to send in place of `event`, in order."""
@@ -136,9 +162,11 @@ class Dialect(Protocol):
 
     def prepare_request(self, body: dict[str, Any], policy: Policy) -> PreparedRequest: ...
 
-    def restore_response(self, body: dict[str, Any], mapping: Mapping) -> None: ...
+    def restore_response(
+        self, body: dict[str, Any], mapping: Mapping, tools: ToolRestore
+    ) -> int: ...
 
-    def stream_transformer(self, mapping: Mapping) -> StreamTransformer: ...
+    def stream_transformer(self, mapping: Mapping, tools: ToolRestore) -> StreamTransformer: ...
 
     def error_body(self, status: int, code: str, message: str) -> dict[str, Any]: ...
 

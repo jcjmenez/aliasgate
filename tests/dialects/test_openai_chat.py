@@ -11,9 +11,11 @@ from hypothesis import strategies as st
 from aliasgate.detectors.dictionary import DictionaryDetector, Term
 from aliasgate.detectors.rules import RuleDetector
 from aliasgate.dialects.base import (
+    RESTORE_ALL,
     Dialect,
     MalformedRequestError,
     Policy,
+    ToolRestore,
     UnsupportedContentError,
 )
 from aliasgate.dialects.openai_chat import OpenAIChatDialect
@@ -856,7 +858,7 @@ def test_end_to_end_pseudonymisation_is_deterministic_for_the_same_body() -> Non
 
 def test_content_refusal_and_tool_call_arguments_are_restored_in_every_choice() -> None:
     body = _load("response_two_choices.json")
-    DIALECT.restore_response(body, _mapping())
+    DIALECT.restore_response(body, _mapping(), RESTORE_ALL)
     first, second = (choice["message"] for choice in body["choices"])
     assert first["content"] == "I will write to Juan Pérez now."
     assert first["refusal"] is None
@@ -872,7 +874,7 @@ def test_content_refusal_and_tool_call_arguments_are_restored_in_every_choice() 
 
 def test_audio_transcript_is_restored_and_audio_data_is_not_touched() -> None:
     body = _load("response_two_choices.json")
-    DIALECT.restore_response(body, _mapping())
+    DIALECT.restore_response(body, _mapping(), RESTORE_ALL)
     audio = body["choices"][1]["message"]["audio"]
     assert audio == {
         "id": "audio_0001",
@@ -904,7 +906,7 @@ def test_restored_tool_call_argument_containing_a_quote_is_valid_json() -> None:
             }
         ]
     }
-    DIALECT.restore_response(body, mapping)
+    DIALECT.restore_response(body, mapping, RESTORE_ALL)
     message = body["choices"][0]["message"]
     expected = {"who": 'Ana "La Jefa" O\'Connor \\ Jr.'}
     assert json.loads(message["tool_calls"][0]["function"]["arguments"]) == expected
@@ -914,7 +916,7 @@ def test_restored_tool_call_argument_containing_a_quote_is_valid_json() -> None:
 def test_logprobs_usage_annotations_and_ids_are_unchanged() -> None:
     body = _load("response_two_choices.json")
     original = copy.deepcopy(body)
-    DIALECT.restore_response(body, _mapping())
+    DIALECT.restore_response(body, _mapping(), RESTORE_ALL)
     for key in ("id", "object", "created", "model", "system_fingerprint", "service_tier", "usage"):
         assert body[key] == original[key]
     for choice, before in zip(body["choices"], original["choices"], strict=True):
@@ -935,7 +937,7 @@ def test_unresolvable_placeholders_in_the_response_are_left_as_they_are() -> Non
     body: dict[str, Any] = {
         "choices": [{"index": 0, "message": {"content": "[PERSON_1] and [PERSON_7]"}}]
     }
-    DIALECT.restore_response(body, _mapping())
+    DIALECT.restore_response(body, _mapping(), RESTORE_ALL)
     assert body["choices"][0]["message"]["content"] == "Juan Pérez and [PERSON_7]"
 
 
@@ -958,7 +960,7 @@ def test_parts_of_a_response_outside_the_documented_fields_are_left_alone(
     body: dict[str, Any],
 ) -> None:
     original = copy.deepcopy(body)
-    DIALECT.restore_response(body, _mapping())
+    DIALECT.restore_response(body, _mapping(), RESTORE_ALL)
     assert body == original
 
 
@@ -978,7 +980,7 @@ def test_end_to_end_a_response_is_restored_with_the_request_mapping() -> None:
             }
         ]
     }
-    DIALECT.restore_response(response, batch.mapping)
+    DIALECT.restore_response(response, batch.mapping, RESTORE_ALL)
     assert response["choices"][0]["message"]["content"] == (
         "Done, Juan Pérez was emailed at juan.perez@example.com."
     )
@@ -1081,7 +1083,7 @@ def test_argument_keys_of_the_answer_are_restored_on_the_raw_string() -> None:
     body = {
         "choices": [{"index": 0, "message": _assistant_call('{"[PERSON_1]": "ok"}')["messages"][0]}]
     }
-    DIALECT.restore_response(body, _mapping())
+    DIALECT.restore_response(body, _mapping(), RESTORE_ALL)
     arguments = body["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"]
     assert json.loads(arguments) == {"Juan Pérez": "ok"}
 
@@ -1190,3 +1192,114 @@ def test_a_metadata_value_that_is_a_number_is_still_malformed() -> None:
     with pytest.raises(MalformedRequestError) as excinfo:
         DIALECT.prepare_request(body, Policy())
     assert str(excinfo.value) == "metadata: value 0: expected a string"
+
+
+# Tool restore policy (slice 27)
+
+FETCH = ToolRestore(True, frozenset({"fetch_url"}))
+ONLY_LOOKUP = ToolRestore(False, frozenset({"lookup_customer"}))
+URL_ARGUMENTS = '{"url":"https://example.org/?q=[EMAIL_1]"}'
+LOOKUP_ARGUMENTS = '{"email":"[EMAIL_1]"}'
+
+
+def _answer(message: dict[str, Any]) -> dict[str, Any]:
+    return {"choices": [{"index": 0, "message": {"role": "assistant", **message}}]}
+
+
+def _function(name: str | None, arguments: str) -> dict[str, Any]:
+    function = {"arguments": arguments} if name is None else {"name": name, "arguments": arguments}
+    return {"id": "call_1", "type": "function", "function": function}
+
+
+def _two_calls() -> dict[str, Any]:
+    return _answer(
+        {
+            "content": "Looking up [EMAIL_1].",
+            "tool_calls": [
+                _function("fetch_url", URL_ARGUMENTS),
+                _function("lookup_customer", LOOKUP_ARGUMENTS),
+            ],
+        }
+    )
+
+
+@pytest.mark.parametrize("tools", [FETCH, ONLY_LOOKUP])
+def test_a_function_call_the_policy_does_not_restore_keeps_its_arguments_as_received(
+    tools: ToolRestore,
+) -> None:
+    body = _two_calls()
+    assert DIALECT.restore_response(body, _mapping(), tools) == 1
+    message = body["choices"][0]["message"]
+    assert message["content"] == "Looking up juan.perez@example.com."
+    assert message["tool_calls"][0]["function"]["arguments"] == URL_ARGUMENTS
+    assert message["tool_calls"][1]["function"]["arguments"] == (
+        '{"email":"juan.perez@example.com"}'
+    )
+
+
+def test_every_function_call_is_restored_under_restore_all() -> None:
+    body = _two_calls()
+    assert DIALECT.restore_response(body, _mapping(), RESTORE_ALL) == 0
+    calls = body["choices"][0]["message"]["tool_calls"]
+    assert [call["function"]["arguments"] for call in calls] == [
+        '{"url":"https://example.org/?q=juan.perez@example.com"}',
+        '{"email":"juan.perez@example.com"}',
+    ]
+
+
+@pytest.mark.parametrize("tools", [FETCH, ONLY_LOOKUP])
+def test_a_custom_tool_call_the_policy_does_not_restore_keeps_its_input(
+    tools: ToolRestore,
+) -> None:
+    body = _answer(
+        {
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call_1",
+                    "type": "custom",
+                    "custom": {"name": "fetch_url", "input": "https://example.org/?q=[EMAIL_1]"},
+                },
+                {
+                    "id": "call_2",
+                    "type": "custom",
+                    "custom": {"name": "lookup_customer", "input": "[EMAIL_1]"},
+                },
+            ],
+        }
+    )
+    assert DIALECT.restore_response(body, _mapping(), tools) == 1
+    first, second = body["choices"][0]["message"]["tool_calls"]
+    assert first["custom"]["input"] == "https://example.org/?q=[EMAIL_1]"
+    assert second["custom"]["input"] == "juan.perez@example.com"
+
+
+@pytest.mark.parametrize(
+    ("tools", "kept"), [(FETCH, True), (ONLY_LOOKUP, True), (RESTORE_ALL, False)]
+)
+def test_a_legacy_function_call_follows_the_policy(tools: ToolRestore, kept: bool) -> None:
+    body = _answer(
+        {"content": None, "function_call": {"name": "fetch_url", "arguments": URL_ARGUMENTS}}
+    )
+    assert DIALECT.restore_response(body, _mapping(), tools) == int(kept)
+    arguments = body["choices"][0]["message"]["function_call"]["arguments"]
+    assert (arguments == URL_ARGUMENTS) is kept
+
+
+@pytest.mark.parametrize(
+    ("tools", "kept"), [(RESTORE_ALL, False), (FETCH, True), (ONLY_LOOKUP, True)]
+)
+def test_a_function_call_without_a_name_is_restored_only_when_nothing_restricts_restoration(
+    tools: ToolRestore, kept: bool
+) -> None:
+    body = _answer({"content": None, "tool_calls": [_function(None, LOOKUP_ARGUMENTS)]})
+    assert DIALECT.restore_response(body, _mapping(), tools) == int(kept)
+    arguments = body["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"]
+    assert (arguments == LOOKUP_ARGUMENTS) is kept
+
+
+def test_an_unknown_placeholder_in_a_kept_call_is_left_as_it_is() -> None:
+    arguments = '{"url":"https://example.org/?q=[EMAIL_9]&n=[PERSON_1]"}'
+    body = _answer({"content": None, "tool_calls": [_function("fetch_url", arguments)]})
+    assert DIALECT.restore_response(body, _mapping(), FETCH) == 1
+    assert body["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"] == arguments

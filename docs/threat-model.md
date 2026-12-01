@@ -55,8 +55,11 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    values into the arguments, because the client-side tool needs them. A malicious document in
    the prompt (prompt injection) could make the model call a tool that sends data elsewhere, for
    example a URL fetcher. The gateway does not create this risk, but restoring makes the real
-   values available to it. Mitigation: restrict the tools the application exposes; per-tool
-   restore policies are in the backlog.
+   values available to it. Mitigation: restrict the tools the application exposes, and keep
+   real values out of the tools that do not need them with `policy.tool_arguments`, whose calls
+   then reach the client with placeholders. Where the tool set changes often, prefer
+   `default: placeholders` with the tools that need real values as exceptions, so that a new
+   tool starts protected. A tool that does get real values can still send them elsewhere.
 5. **Provider-side tools.** Tools executed by the provider (hosted web search, code execution)
    only ever see placeholders, so they cannot use the real values. This is safe but reduces
    usefulness.

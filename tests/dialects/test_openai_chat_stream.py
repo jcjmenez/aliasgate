@@ -3,10 +3,11 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from aliasgate.dialects.base import StreamTransformer
+from aliasgate.dialects.base import RESTORE_ALL, StreamTransformer, ToolRestore
 from aliasgate.dialects.openai_chat import OpenAIChatDialect, OpenAIChatStreamTransformer
 from aliasgate.dialects.sse import SSEEvent
 from aliasgate.engine import restore
@@ -40,7 +41,7 @@ def _event(item: Any) -> SSEEvent:
 
 
 def _transformer(mapping: Mapping | None = None) -> StreamTransformer:
-    return OpenAIChatDialect().stream_transformer(mapping or _mapping())
+    return OpenAIChatDialect().stream_transformer(mapping or _mapping(), RESTORE_ALL)
 
 
 def _run(items: list[Any], *, end: bool = True) -> list[SSEEvent]:
@@ -311,3 +312,150 @@ def test_any_chunking_of_content_deltas_gives_restore_of_the_whole_text(
     items.append({**ENVELOPE, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
     items.append("[DONE]")
     assert _content(_decoded(_run(items))) == restore(text, _mapping())
+
+
+# Tool restore policy (slice 27)
+
+FETCH = ToolRestore(True, frozenset({"fetch_url"}))
+URL_ARGUMENTS = '{"url":"https://example.org/?q=[EMAIL_1]"}'
+LOOKUP_ARGUMENTS = '{"email":"[EMAIL_1]"}'
+
+
+def _delta_chunk(delta: dict[str, Any], finish: str | None = None) -> dict[str, Any]:
+    return {**ENVELOPE, "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+
+
+def _call(tool: int, **function: str) -> dict[str, Any]:
+    return _delta_chunk({"tool_calls": [{"index": tool, "function": function}]})
+
+
+def _first(tool: int, name: str) -> dict[str, Any]:
+    call = {"index": tool, "id": f"call_{tool}", "type": "function"}
+    return _delta_chunk({"tool_calls": [{**call, "function": {"name": name, "arguments": ""}}]})
+
+
+def _policy_run(items: list[Any], tools: ToolRestore) -> tuple[list[Any], StreamTransformer]:
+    transformer = OpenAIChatDialect().stream_transformer(_mapping(), tools)
+    out = [result for item in items for result in transformer.feed(_event(item))]
+    return _decoded(out + transformer.end()), transformer
+
+
+def _reproduction(url_parts: list[str], lookup_parts: list[str]) -> list[Any]:
+    return [
+        _delta_chunk({"role": "assistant", "content": "Looking up [EM"}),
+        _delta_chunk({"content": "AIL_1]."}),
+        _first(0, "fetch_url"),
+        *[_call(0, arguments=part) for part in url_parts],
+        _first(1, "lookup_customer"),
+        *[_call(1, arguments=part) for part in lookup_parts],
+        _delta_chunk({}, "tool_calls"),
+        "[DONE]",
+    ]
+
+
+def test_a_streamed_call_the_policy_does_not_restore_reaches_the_client_as_received() -> None:
+    items = _reproduction([URL_ARGUMENTS[:30], URL_ARGUMENTS[30:]], [LOOKUP_ARGUMENTS])
+    chunks, transformer = _policy_run(items, FETCH)
+    assert _content(chunks) == "Looking up juan.perez@example.com."
+    assert _arguments(chunks, 0) == URL_ARGUMENTS
+    assert _arguments(chunks, 1) == '{"email":"juan.perez@example.com"}'
+    assert transformer.unrestored_tool_calls == 1
+
+
+def test_every_streamed_call_is_restored_under_restore_all() -> None:
+    chunks, transformer = _policy_run(
+        _reproduction([URL_ARGUMENTS], [LOOKUP_ARGUMENTS]), RESTORE_ALL
+    )
+    assert _arguments(chunks, 0) == '{"url":"https://example.org/?q=juan.perez@example.com"}'
+    assert transformer.unrestored_tool_calls == 0
+
+
+def test_a_name_split_across_deltas_before_the_arguments_is_matched() -> None:
+    items = [
+        _first(0, "fetch_"),
+        _call(0, name="url"),
+        _call(0, arguments=URL_ARGUMENTS),
+        _delta_chunk({}, "tool_calls"),
+        "[DONE]",
+    ]
+    chunks, transformer = _policy_run(items, FETCH)
+    assert _arguments(chunks, 0) == URL_ARGUMENTS
+    assert transformer.unrestored_tool_calls == 1
+
+
+@pytest.mark.parametrize(("tools", "kept"), [(FETCH, True), (RESTORE_ALL, False)])
+def test_a_call_whose_arguments_start_before_any_name_keeps_that_decision(
+    tools: ToolRestore, kept: bool
+) -> None:
+    items = [
+        _call(0, arguments=LOOKUP_ARGUMENTS[:10]),
+        _call(0, name="lookup_customer", arguments=LOOKUP_ARGUMENTS[10:]),
+        _delta_chunk({}, "tool_calls"),
+        "[DONE]",
+    ]
+    chunks, transformer = _policy_run(items, tools)
+    assert (_arguments(chunks, 0) == LOOKUP_ARGUMENTS) is kept
+    assert transformer.unrestored_tool_calls == int(kept)
+
+
+def test_a_name_and_arguments_in_one_delta_are_read_name_first() -> None:
+    only_lookup = ToolRestore(False, frozenset({"lookup_customer"}))
+    call = {"index": 0, "function": {"name": "lookup_customer", "arguments": LOOKUP_ARGUMENTS}}
+    items = [_delta_chunk({"tool_calls": [call]}), _delta_chunk({}, "tool_calls"), "[DONE]"]
+    chunks, transformer = _policy_run(items, only_lookup)
+    assert _arguments(chunks, 0) == '{"email":"juan.perez@example.com"}'
+    assert transformer.unrestored_tool_calls == 0
+
+
+def test_a_kept_call_holds_nothing_back() -> None:
+    parts = ['{"url":"https://example.org/?q=[EMA', 'IL_1]"}']
+    items = [_first(0, "fetch_url"), *[_call(0, arguments=part) for part in parts]]
+    transformer = OpenAIChatDialect().stream_transformer(_mapping(), FETCH)
+    emitted = [_decoded(transformer.feed(_event(item))) for item in items]
+    assert [_arguments(chunks, 0) for chunks in emitted] == ["", *parts]
+    assert transformer.end() == []
+
+
+def test_streamed_legacy_function_calls_and_custom_calls_follow_the_policy() -> None:
+    items = [
+        _delta_chunk({"function_call": {"name": "fetch_url", "arguments": ""}}),
+        _delta_chunk({"function_call": {"arguments": URL_ARGUMENTS}}),
+        _delta_chunk({"tool_calls": [{"index": 0, "custom": {"name": "fetch_url", "input": ""}}]}),
+        _delta_chunk({"tool_calls": [{"index": 0, "custom": {"input": "[EMAIL_1]"}}]}),
+        _delta_chunk({"tool_calls": [{"index": 1, "custom": {"name": "lookup", "input": ""}}]}),
+        _delta_chunk({"tool_calls": [{"index": 1, "custom": {"input": "[EMAIL_1]"}}]}),
+        _delta_chunk({}, "tool_calls"),
+        "[DONE]",
+    ]
+    chunks, transformer = _policy_run(items, FETCH)
+    deltas = [choice["delta"] for choice in _choices(chunks, 0)]
+    legacy = "".join(delta.get("function_call", {}).get("arguments") or "" for delta in deltas)
+    custom = {
+        tool: "".join(
+            call["custom"].get("input") or ""
+            for delta in deltas
+            for call in delta.get("tool_calls") or []
+            if call["index"] == tool and "custom" in call
+        )
+        for tool in (0, 1)
+    }
+    assert legacy == URL_ARGUMENTS
+    assert custom == {0: "[EMAIL_1]", 1: "juan.perez@example.com"}
+    assert transformer.unrestored_tool_calls == 2
+
+
+@st.composite
+def _cut(draw: st.DrawFn, text: str) -> list[str]:
+    cuts = sorted(set(draw(st.lists(st.integers(0, len(text)), max_size=8))))
+    bounds = [0, *cuts, len(text)]
+    return [text[start:end] for start, end in itertools.pairwise(bounds)]
+
+
+@settings(max_examples=300)
+@given(_cut(URL_ARGUMENTS), _cut(LOOKUP_ARGUMENTS))
+def test_any_cutting_keeps_a_kept_call_whole_and_restores_the_other(
+    url_parts: list[str], lookup_parts: list[str]
+) -> None:
+    chunks, _ = _policy_run(_reproduction(url_parts, lookup_parts), FETCH)
+    assert _arguments(chunks, 0) == URL_ARGUMENTS
+    assert _arguments(chunks, 1) == restore(LOOKUP_ARGUMENTS, _mapping(), json_escape=True)

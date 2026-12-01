@@ -28,7 +28,7 @@ from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
 from aliasgate.audit import AuditResult, audit_outbound
-from aliasgate.config import PolicySettings, Settings
+from aliasgate.config import PolicySettings, Settings, ToolArgumentsSettings
 from aliasgate.detectors.cache import CachedDetector
 from aliasgate.dialects.anthropic_messages import AnthropicMessagesDialect
 from aliasgate.dialects.base import (
@@ -36,6 +36,7 @@ from aliasgate.dialects.base import (
     MalformedRequestError,
     Policy,
     StreamTransformer,
+    ToolRestore,
     UnsupportedContentError,
     restore_all_strings,
     slots_for_keys_and_strings,
@@ -123,6 +124,7 @@ class _RequestLog:
     entities: dict[str, int] = field(default_factory=dict)
     entity_count: int = 0
     unresolved_placeholders: int = 0
+    unrestored_tool_calls: int = 0
     outcome: Outcome = "ok"  # an error answered by the upstream becomes upstream_error at emit
     code: str | None = None  # the code of an error response the gateway produced
     stats: BatchStats | None = None
@@ -139,6 +141,7 @@ class _RequestLog:
             "slots": self.slots,
             "entities": self.entities,
             "unresolved_placeholders": self.unresolved_placeholders,
+            "unrestored_tool_calls": self.unrestored_tool_calls,
         }
         _logger.info("request", extra={"fields": fields})
         if self.metrics is not None:
@@ -203,6 +206,12 @@ def _policy(settings: PolicySettings) -> Policy:
         strip_user_identifiers=settings.strip_user_identifiers,
         strip_user_location=settings.strip_user_location,
         tool_definitions=settings.tool_definitions,
+    )
+
+
+def _tool_restore(settings: ToolArgumentsSettings) -> ToolRestore:
+    return ToolRestore(
+        default=settings.default == "restore", exceptions=frozenset(settings.exceptions)
     )
 
 
@@ -305,6 +314,7 @@ class _RelayResponse(StreamingResponse):
                 await self._events.aclose()
                 await self._upstream.aclose()
             self._log.unresolved_placeholders = self._transformer.unresolved
+            self._log.unrestored_tool_calls = self._transformer.unrestored_tool_calls
             self._log.overhead["restore"] = self._restoring
             self._log.emit(self.status_code)
 
@@ -350,6 +360,7 @@ class _Gateway:
         self._pseudonymizer = pseudonymizer
         self._metrics = metrics
         self._policy = _policy(settings.policy)
+        self._tools = _tool_restore(settings.policy.tool_arguments)
         self._openai = OpenAIChatDialect()
         self._anthropic = AnthropicMessagesDialect()
         upstreams = settings.upstreams
@@ -462,7 +473,7 @@ class _Gateway:
             and _media_type(upstream.headers.get("content-type")) == _EVENT_STREAM
         ):
             try:
-                transformer = route.dialect.stream_transformer(batch.mapping)
+                transformer = route.dialect.stream_transformer(batch.mapping, self._tools)
                 return _RelayResponse(upstream, transformer, log)
             except Exception:
                 await upstream.aclose()
@@ -570,7 +581,9 @@ class _Gateway:
                     count_unresolved(text, mapping) for text in _strings(parsed)
                 )
                 if upstream.status_code < 400 and isinstance(parsed, dict):
-                    dialect.restore_response(parsed, mapping)
+                    log.unrestored_tool_calls = dialect.restore_response(
+                        parsed, mapping, self._tools
+                    )
                 else:
                     parsed = restore_all_strings(parsed, mapping)
                 content = json.dumps(parsed, ensure_ascii=False).encode("utf-8")

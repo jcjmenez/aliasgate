@@ -80,6 +80,14 @@ policy:
   # values and reject the request (500 leak_audit_failed) if one is still there, for example in
   # a field the gateway forwards unchanged (tool names, schema property names).
   leak_audit: true
+  # Which tool calls of an answer get real values in their arguments. Every tool gets the
+  # default; the tools named exactly in exceptions get the other. Calls that do not restore
+  # reach the client with placeholders such as [EMAIL_1]. For example, to keep real values
+  # out of a URL fetcher: exceptions: [fetch_url]. Or allow only some tools:
+  # default: placeholders, exceptions: [lookup_customer].
+  tool_arguments:
+    default: restore # restore | placeholders
+    exceptions: []
 
 logging:
   level: INFO                # logs never contain request or response text

@@ -112,7 +112,7 @@ regulation. Read the [threat model](https://github.com/jcjmenez/aliasgate/blob/m
 | 24 | Parameter, tool and model names not taken for names | done |
 | 25 | URL overlaps, bare SSNs in a text, joined PEM keys | done |
 | 26 | JSON numbers in tool calls, tool inputs, examples and schema values | done |
-| 27 | Per-tool restore policy | planned |
+| 27 | Per-tool restore policy | done |
 
 ## Development
 

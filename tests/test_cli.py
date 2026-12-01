@@ -200,6 +200,33 @@ def test_check_prints_whether_user_location_is_stripped_after_user_identifiers(
     assert expected in out
 
 
+@pytest.mark.parametrize(
+    ("tool_arguments", "shown"),
+    [
+        ({}, "leak_audit=on, tool_arguments=restore\n"),
+        ({"exceptions": ["fetch_url"]}, "tool_arguments=restore (1 exception)\n"),
+        (
+            {"default": "placeholders", "exceptions": ["lookup_customer", "mcp__crm__search"]},
+            "tool_arguments=placeholders (2 exceptions)\n",
+        ),
+        ({"default": "placeholders"}, "tool_arguments=placeholders\n"),
+        ({"exceptions": ["fetch_url", "fetch_url"]}, "tool_arguments=restore (1 exception)\n"),
+    ],
+)
+def test_check_prints_the_tool_argument_policy_last_and_never_the_tool_names(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    tool_arguments: dict[str, object],
+    shown: str,
+) -> None:
+    config = _config(tmp_path, policy={"tool_arguments": tool_arguments})
+    code, out, _ = _run(capsys, "check", "--config", str(config))
+    assert code == 0
+    assert shown in out
+    for name in ("fetch_url", "lookup_customer", "mcp__crm__search"):
+        assert name not in out
+
+
 def test_check_summary_lists_passthrough_entries_and_the_ml_model(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

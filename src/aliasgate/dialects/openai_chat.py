@@ -33,6 +33,11 @@ the top-level `function_call.name`), and as further identifiers the property nam
 `required` entries of each tool's `function.parameters`, each legacy function's `parameters`
 and `response_format.json_schema.schema`. Values that are not strings are ignored.
 
+Answers are restored by `restore_response` and `OpenAIChatStreamTransformer`. The arguments of
+a tool call (`function.arguments`, `custom.input` and the legacy `function_call.arguments`) are
+restored only when the tool restore policy restores the tool named by `function.name`,
+`custom.name` or `function_call.name` (architecture §6); otherwise they are left as received.
+
 Where the dialect expects a shape and finds another, it raises MalformedRequestError naming the
 position (for example `messages[2].content`), never the content. It validates nothing else;
 the provider does that.
@@ -49,6 +54,7 @@ from aliasgate.dialects.base import (
     PreparedRequest,
     Slot,
     StreamTransformer,
+    ToolRestore,
     UnsupportedContentError,
     key_slot,
     restore_all_strings,
@@ -274,17 +280,33 @@ def _restore_key(obj: object, key: str, mapping: Mapping, *, json_escape: bool =
         obj[key] = restore(value, mapping, json_escape=json_escape)
 
 
-def _restore_message(message: dict[str, Any], mapping: Mapping) -> None:
+def _restore_call(
+    call: object, key: str, mapping: Mapping, tools: ToolRestore, *, json_escape: bool = False
+) -> int:
+    """Restore `call[key]` if the policy restores the call's tool; 1 if it does not, else 0."""
+    if not isinstance(call, dict):
+        return 0
+    if not tools.restores(call.get("name")):
+        return 1
+    _restore_key(call, key, mapping, json_escape=json_escape)
+    return 0
+
+
+def _restore_message(message: dict[str, Any], mapping: Mapping, tools: ToolRestore) -> int:
     _restore_key(message, "content", mapping)
     _restore_key(message, "refusal", mapping)
+    kept = 0
     tool_calls = message.get("tool_calls")
     if isinstance(tool_calls, list):
         for call in tool_calls:
             if isinstance(call, dict):
-                _restore_key(call.get("function"), "arguments", mapping, json_escape=True)
-                _restore_key(call.get("custom"), "input", mapping)
-    _restore_key(message.get("function_call"), "arguments", mapping, json_escape=True)
+                function = call.get("function")
+                kept += _restore_call(function, "arguments", mapping, tools, json_escape=True)
+                kept += _restore_call(call.get("custom"), "input", mapping, tools)
+    function_call = message.get("function_call")
+    kept += _restore_call(function_call, "arguments", mapping, tools, json_escape=True)
     _restore_key(message.get("audio"), "transcript", mapping)
+    return kept
 
 
 class OpenAIChatDialect:
@@ -328,23 +350,26 @@ class OpenAIChatDialect:
             tool_names=_tool_names(body),
         )
 
-    def restore_response(self, body: dict[str, Any], mapping: Mapping) -> None:
-        """Restore, in place, the model text of every choice: content, refusal, tool-call
-        arguments and inputs, legacy function-call arguments and the audio transcript.
+    def restore_response(self, body: dict[str, Any], mapping: Mapping, tools: ToolRestore) -> int:
+        """Restore, in place, the model text of every choice: content, refusal, the arguments
+        and inputs of the tool calls that `tools` restores, legacy function-call arguments under
+        the same rule, and the audio transcript; return the number of calls left as received.
 
         Everything else (annotations, logprobs, usage, ids) is left untouched, and so is a body
         without `choices`; use `restore_all_strings` for error bodies.
         """
         choices = body.get("choices")
         if not isinstance(choices, list):
-            return
+            return 0
+        kept = 0
         for choice in choices:
             if isinstance(choice, dict) and isinstance(message := choice.get("message"), dict):
-                _restore_message(message, mapping)
+                kept += _restore_message(message, mapping, tools)
+        return kept
 
-    def stream_transformer(self, mapping: Mapping) -> StreamTransformer:
-        """A transformer that restores one streamed completion with `mapping`."""
-        return OpenAIChatStreamTransformer(mapping)
+    def stream_transformer(self, mapping: Mapping, tools: ToolRestore) -> StreamTransformer:
+        """A transformer that restores one streamed completion with `mapping`, under `tools`."""
+        return OpenAIChatStreamTransformer(mapping, tools)
 
     def error_body(self, status: int, code: str, message: str) -> dict[str, Any]:
         """A gateway error in the OpenAI error shape."""
@@ -384,14 +409,22 @@ class OpenAIChatStreamTransformer:
     chunks are restored and choices or tool calls never mix. Text still held when a choice
     finishes, at `[DONE]` or at `end()` is sent in a synthetic chunk before it; nothing held
     is emitted any other way.
+
+    A tool call is decided once, at its first non-empty argument text, with the name its
+    deltas carried until then: a call `tools` does not restore gets no restorer, and its
+    fragments are sent as received.
     """
 
-    def __init__(self, mapping: Mapping) -> None:
+    def __init__(self, mapping: Mapping, tools: ToolRestore) -> None:
         self._mapping = mapping
+        self._tools = tools
+        self._names: dict[tuple[int, _Channel], str] = {}  # names of undecided calls
+        self._kept: set[tuple[int, _Channel]] = set()  # calls left as received
         self._restorers: dict[tuple[int, _Channel], StreamRestorer] = {}
         self._envelope: dict[str, Any] = {}
         self._event_name: str | None = None
         self.unresolved = 0
+        self.unrestored_tool_calls = 0
 
     def feed(self, event: SSEEvent) -> list[SSEEvent]:
         """The events to send in place of `event`: synthetic flushes first, then the chunk."""
@@ -439,22 +472,38 @@ class OpenAIChatStreamTransformer:
                 if not isinstance(call, dict) or not isinstance(tool := call.get("index"), int):
                     continue
                 if isinstance(function := call.get("function"), dict):
+                    self._name(function, (index, ("tool", tool)))
                     changed |= self._feed(function, "arguments", (index, ("tool", tool)))
                 if isinstance(custom := call.get("custom"), dict):
+                    self._name(custom, (index, ("custom", tool)))
                     changed |= self._feed(custom, "input", (index, ("custom", tool)))
         if isinstance(function_call := delta.get("function_call"), dict):
+            self._name(function_call, (index, "function_call"))
             changed |= self._feed(function_call, "arguments", (index, "function_call"))
         if isinstance(audio := delta.get("audio"), dict):
             changed |= self._feed(audio, "transcript", (index, "audio"))
         return changed
 
+    def _name(self, holder: dict[str, Any], where: tuple[int, _Channel]) -> None:
+        """Add to the name of an undecided call; a decided call ignores later names."""
+        name = holder.get("name")
+        if isinstance(name, str) and where not in self._restorers and where not in self._kept:
+            self._names[where] = self._names.get(where, "") + name
+
     def _feed(self, holder: dict[str, Any], key: str, where: tuple[int, _Channel]) -> bool:
         value = holder.get(key)
-        if not isinstance(value, str):
+        if not isinstance(value, str) or where in self._kept:
             return False
         restorer = self._restorers.get(where)
         if restorer is None:
             channel = where[1]
+            if channel == "function_call" or isinstance(channel, tuple):  # a tool call
+                if not value:
+                    return False  # an empty fragment decides nothing
+                if not self._tools.restores(self._names.pop(where, None)):
+                    self._kept.add(where)
+                    self.unrestored_tool_calls += 1
+                    return False
             json_escape = channel in _JSON_CHANNELS or (
                 isinstance(channel, tuple) and channel[0] == "tool"
             )

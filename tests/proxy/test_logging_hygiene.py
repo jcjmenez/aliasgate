@@ -25,6 +25,7 @@ INFO_KEYS = {
     "slots",
     "entities",
     "unresolved_placeholders",
+    "unrestored_tool_calls",
 }
 
 

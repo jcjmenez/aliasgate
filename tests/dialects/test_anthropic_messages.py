@@ -9,9 +9,11 @@ from aliasgate.detectors.dictionary import DictionaryDetector, Term
 from aliasgate.detectors.rules import RuleDetector
 from aliasgate.dialects.anthropic_messages import AnthropicMessagesDialect
 from aliasgate.dialects.base import (
+    RESTORE_ALL,
     Dialect,
     MalformedRequestError,
     Policy,
+    ToolRestore,
     UnsupportedContentError,
 )
 from aliasgate.engine import Pseudonymizer
@@ -751,21 +753,21 @@ def test_an_enum_value_repeated_in_input_examples_gets_one_placeholder_in_both()
 
 def test_the_stop_sequence_of_the_answer_is_restored() -> None:
     body: dict[str, Any] = {"content": [], "stop_sequence": "[PERSON_1]:"}
-    DIALECT.restore_response(body, _mapping())
+    DIALECT.restore_response(body, _mapping(), RESTORE_ALL)
     assert body["stop_sequence"] == "Juan P\u00e9rez:"
 
 
 def test_a_stop_sequence_that_is_null_or_not_a_string_is_left_as_it_is() -> None:
     for value in (None, 3):
         body: dict[str, Any] = {"content": [], "stop_sequence": value}
-        DIALECT.restore_response(body, _mapping())
+        DIALECT.restore_response(body, _mapping(), RESTORE_ALL)
         assert body["stop_sequence"] == value
 
 
 def test_text_blocks_are_restored_and_citations_left_unchanged() -> None:
     body = _load("response_mixed.json")
     citations = copy.deepcopy(body["content"][2]["citations"])
-    DIALECT.restore_response(body, _mapping())
+    DIALECT.restore_response(body, _mapping(), RESTORE_ALL)
     text = body["content"][2]
     assert text["text"] == "I will write to Juan Pérez at juan.perez@example.com."
     assert text["citations"] == citations
@@ -773,7 +775,7 @@ def test_text_blocks_are_restored_and_citations_left_unchanged() -> None:
 
 def test_tool_use_input_is_restored_at_every_depth() -> None:
     body = _load("response_mixed.json")
-    DIALECT.restore_response(body, _mapping())
+    DIALECT.restore_response(body, _mapping(), RESTORE_ALL)
     assert body["content"][3]["input"] == {
         "to": "juan.perez@example.com",
         "body": {"greeting": "Dear Juan Pérez", "lines": ["Juan Pérez", 7, None, True]},
@@ -785,7 +787,7 @@ def test_tool_use_input_is_restored_at_every_depth() -> None:
 def test_thinking_server_tool_blocks_usage_and_stop_reason_are_unchanged() -> None:
     body = _load("response_mixed.json")
     original = copy.deepcopy(body)
-    DIALECT.restore_response(body, _mapping())
+    DIALECT.restore_response(body, _mapping(), RESTORE_ALL)
     for index in (0, 1, 4):
         assert json.dumps(body["content"][index]) == json.dumps(original["content"][index])
     for key in ("id", "type", "role", "model", "stop_reason", "stop_sequence", "usage"):
@@ -794,7 +796,7 @@ def test_thinking_server_tool_blocks_usage_and_stop_reason_are_unchanged() -> No
 
 def test_unresolvable_placeholders_in_the_response_are_left_as_they_are() -> None:
     body: dict[str, Any] = {"content": [{"type": "text", "text": "[PERSON_1] and [PERSON_7]"}]}
-    DIALECT.restore_response(body, _mapping())
+    DIALECT.restore_response(body, _mapping(), RESTORE_ALL)
     assert body["content"][0]["text"] == "Juan Pérez and [PERSON_7]"
 
 
@@ -813,7 +815,7 @@ def test_parts_of_a_response_outside_the_documented_fields_are_left_alone(
     body: dict[str, Any],
 ) -> None:
     original = copy.deepcopy(body)
-    DIALECT.restore_response(body, _mapping())
+    DIALECT.restore_response(body, _mapping(), RESTORE_ALL)
     assert body == original
 
 
@@ -833,7 +835,7 @@ def test_conversation_round_trip_keeps_the_placeholders_of_the_first_turn() -> N
             {"type": "text", "text": "Done: [PERSON_1] got a mail at [EMAIL_1]."},
         ]
     }
-    DIALECT.restore_response(response, mapping_1)
+    DIALECT.restore_response(response, mapping_1, RESTORE_ALL)
     assert (
         response["content"][1]["text"] == "Done: Juan Pérez got a mail at juan.perez@example.com."
     )
@@ -975,7 +977,7 @@ def test_a_tool_use_input_key_of_the_answer_is_restored() -> None:
             }
         ]
     }
-    DIALECT.restore_response(body, _mapping())
+    DIALECT.restore_response(body, _mapping(), RESTORE_ALL)
     assert body["content"][0]["input"] == {
         "attendees": {"Juan Pérez": "accepted", "juan.perez@example.com": "Juan Pérez"}
     }
@@ -1089,5 +1091,52 @@ def test_a_tool_use_answer_with_the_placeholder_of_a_number_gives_a_string_back(
     body: dict[str, Any] = {
         "content": [{"type": "tool_use", "id": "t", "name": "f", "input": {"phone": "[PHONE_1]"}}]
     }
-    DIALECT.restore_response(body, mapping)
+    DIALECT.restore_response(body, mapping, RESTORE_ALL)
     assert body["content"][0]["input"] == {"phone": "612345678"}
+
+
+# Tool restore policy (slice 27)
+
+FETCH = ToolRestore(True, frozenset({"fetch_url"}))
+ONLY_LOOKUP = ToolRestore(False, frozenset({"lookup_customer"}))
+
+
+def _message_with_two_calls() -> dict[str, Any]:
+    return {
+        "type": "message",
+        "content": [
+            {"type": "text", "text": "Looking up [EMAIL_1]."},
+            {
+                "type": "tool_use",
+                "id": "toolu_1",
+                "name": "fetch_url",
+                "input": {"url": "https://example.org/?q=[EMAIL_1]"},
+            },
+            {
+                "type": "tool_use",
+                "id": "toolu_2",
+                "name": "lookup_customer",
+                "input": {"email": "[EMAIL_1]"},
+            },
+        ],
+    }
+
+
+@pytest.mark.parametrize("tools", [FETCH, ONLY_LOOKUP])
+def test_a_tool_use_block_the_policy_does_not_restore_keeps_its_input(tools: ToolRestore) -> None:
+    body = _message_with_two_calls()
+    assert DIALECT.restore_response(body, _mapping(), tools) == 1
+    text, fetch, lookup = body["content"]
+    assert text["text"] == "Looking up juan.perez@example.com."
+    assert fetch["input"] == {"url": "https://example.org/?q=[EMAIL_1]"}
+    assert lookup["input"] == {"email": "juan.perez@example.com"}
+
+
+@pytest.mark.parametrize(("tools", "kept"), [(RESTORE_ALL, 0), (FETCH, 1), (ONLY_LOOKUP, 1)])
+def test_a_tool_use_block_without_a_name_is_restored_only_when_nothing_restricts_restoration(
+    tools: ToolRestore, kept: int
+) -> None:
+    body = {"content": [{"type": "tool_use", "id": "toolu_1", "input": {"email": "[EMAIL_1]"}}]}
+    assert DIALECT.restore_response(body, _mapping(), tools) == kept
+    restored = body["content"][0]["input"] == {"email": "juan.perez@example.com"}
+    assert restored is not bool(kept)

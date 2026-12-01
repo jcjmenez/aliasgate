@@ -76,6 +76,10 @@ logging:
 `strip_user_location: true`, after `strip_user_identifiers`, and `tool_definitions` also
 covers output schemas and Anthropic tool input examples.
 
+**Changed in [slice 27](slice-27-tool-restore-policy.md).** `policy` gains `tool_arguments`,
+after `leak_audit`: `default: restore` (or `placeholders`) and `exceptions: []`, a list of
+non-empty tool names that get the other treatment.
+
 ```python
 class Settings(BaseModel): ...      # root model with the sections above as nested models
 

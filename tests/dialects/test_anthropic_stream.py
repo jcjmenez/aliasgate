@@ -10,7 +10,7 @@ from aliasgate.dialects.anthropic_messages import (
     AnthropicMessagesDialect,
     AnthropicStreamTransformer,
 )
-from aliasgate.dialects.base import StreamTransformer
+from aliasgate.dialects.base import RESTORE_ALL, StreamTransformer, ToolRestore
 from aliasgate.dialects.sse import SSEEvent
 from aliasgate.engine import restore
 from aliasgate.mapping import Mapping
@@ -36,7 +36,7 @@ def _event(data: dict[str, Any], *, name: str | None = None) -> SSEEvent:
 
 
 def _transformer(mapping: Mapping | None = None) -> StreamTransformer:
-    return AnthropicMessagesDialect().stream_transformer(mapping or _mapping())
+    return AnthropicMessagesDialect().stream_transformer(mapping or _mapping(), RESTORE_ALL)
 
 
 def _run(events: list[SSEEvent], *, end: bool = True) -> list[SSEEvent]:
@@ -465,3 +465,70 @@ def test_a_tool_use_start_has_its_input_keys_restored_and_unknown_ones_counted()
         "attendees": {'Juan "JP" Pérez': "accepted", "[PERSON_9]": "pending"}
     }
     assert transformer.unresolved == 1
+
+
+# Tool restore policy (slice 27)
+
+FETCH = ToolRestore(True, frozenset({"fetch_url"}))
+
+
+def _tool_block(name: str, tool_input: dict[str, Any] | None = None) -> dict[str, Any]:
+    return {"type": "tool_use", "id": f"toolu_{name}", "name": name, "input": tool_input or {}}
+
+
+def test_a_streamed_tool_use_block_the_policy_does_not_restore_passes_unchanged() -> None:
+    url = '{"url": "https://example.org/?q=[EMAIL_1]&n=[PERSON_9]"}'
+    fetch_events = [
+        _start(1, _tool_block("fetch_url")),
+        *[_delta(1, part, "input_json_delta") for part in ("", url[:25], url[25:])],
+        _stop(1),
+    ]
+    events = [
+        _start(0, TEXT_BLOCK),
+        _delta(0, "Looking up [EMA"),
+        _delta(0, "IL_1]."),
+        _stop(0),
+        *fetch_events,
+        _start(2, _tool_block("lookup_customer")),
+        _delta(2, '{"email": "[EMA', "input_json_delta"),
+        _delta(2, 'IL_1]"}', "input_json_delta"),
+        _stop(2),
+    ]
+    transformer = AnthropicMessagesDialect().stream_transformer(_mapping(), FETCH)
+    out = [result for event in events for result in transformer.feed(event)]
+    out += transformer.end()
+    assert [event.data for event in out if json.loads(event.data).get("index") == 1] == [
+        event.data for event in fetch_events
+    ]
+    assert _text(out, 0) == "Looking up juan.perez@example.com."
+    assert _text(out, 2, "partial_json") == '{"email": "juan.perez@example.com"}'
+    assert transformer.unrestored_tool_calls == 1
+    assert transformer.unresolved == 0
+
+
+def test_every_streamed_tool_use_block_is_restored_under_restore_all() -> None:
+    events = [
+        _start(1, _tool_block("fetch_url")),
+        _delta(1, '{"q": "[EMAIL_1]"}', "input_json_delta"),
+        _stop(1),
+    ]
+    transformer = _transformer()
+    out = [result for event in events for result in transformer.feed(event)]
+    assert _text(out, 1, "partial_json") == '{"q": "juan.perez@example.com"}'
+    assert transformer.unrestored_tool_calls == 0
+
+
+def test_a_kept_tool_use_start_with_a_non_empty_input_passes_unchanged() -> None:
+    start = _start(1, _tool_block("fetch_url", {"url": "https://example.org/?q=[EMAIL_1]"}))
+    transformer = AnthropicMessagesDialect().stream_transformer(_mapping(), FETCH)
+    assert transformer.feed(start) == [start]
+    assert transformer.unrestored_tool_calls == 1
+
+
+def test_a_streamed_tool_use_block_without_a_name_is_kept_under_a_restricting_policy() -> None:
+    block = {"type": "tool_use", "id": "toolu_x", "input": {}}
+    events = [_start(1, block), _delta(1, '{"q": "[EMAIL_1]"}', "input_json_delta"), _stop(1)]
+    transformer = AnthropicMessagesDialect().stream_transformer(_mapping(), FETCH)
+    out = [result for event in events for result in transformer.feed(event)]
+    assert [event.data for event in out] == [event.data for event in events]
+    assert transformer.unrestored_tool_calls == 1
