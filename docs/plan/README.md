@@ -39,6 +39,7 @@ Read [AGENTS.md](../../AGENTS.md) first. Its rules apply to every slice.
 | 25 | [slice-25-rule-leftovers.md](slice-25-rule-leftovers.md) | URL overlaps, bare SSNs in a text, joined PEM keys | 24 | done |
 | 26 | [slice-26-json-numbers.md](slice-26-json-numbers.md) | JSON numbers in tool calls, tool inputs, examples and schema values | 25 | done |
 | 27 | [slice-27-tool-restore-policy.md](slice-27-tool-restore-policy.md) | Per-tool restore policy | 26 | done |
+| 28 | [slice-28-json-escapes.md](slice-28-json-escapes.md) | Values written with JSON escapes | 27 | planned |
 
 Slices 02 and 03 can be done in either order. Slices 09 and 11 can be done any time after 04.
 The first usable end-to-end product exists after slice 06; the first one worth deploying, after
