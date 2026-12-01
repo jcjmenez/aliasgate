@@ -236,6 +236,17 @@ composes across characters, so this cannot be done one character at a time. The 
 cannot see a value that is JSON-escaped inside a string (`P\u00e9rez` in a tool result that
 is itself a JSON document).
 
+**JSON escapes cut into [slice 28](slice-28-json-escapes.md)** (2026-12-01). A reproduction
+through the gateway found the gap wider than the audit: a value written with JSON escapes inside
+a text is not detected either. With a dictionary and the default rules, 44 of 60 requests
+forwarded a value whole or in part (dictionary terms with `\uXXXX`, an IBAN, a DNI or a name
+right after a `\n` or `\t` written as two characters, emails with escaped letters, nested
+documents), and 18 of 72 with the ML layer. Slice 28 reads every text as written and with its
+JSON escapes decoded, up to eight levels, replaces a value found in either form in the text as
+written, and has the audit search decoded forms too: the prototype forwards none. Still open
+after it: fold-aware propagation (above), and other encodings (percent-encoding, HTML entities,
+base64, escapes JSON does not define such as `\x41`).
+
 ## 17. ML false positives on fields forwarded unchanged
 
 **Problem** (found while implementing slice 22). With the ML layer on, a tool described as
