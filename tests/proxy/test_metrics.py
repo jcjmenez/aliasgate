@@ -13,7 +13,7 @@ from prometheus_client.parser import text_string_to_metric_families
 
 from aliasgate.config import Settings
 from aliasgate.detectors.cache import CachedDetector
-from aliasgate.dialects.base import StreamTransformer
+from aliasgate.dialects.base import StreamTransformer, ToolRestore
 from aliasgate.dialects.openai_chat import OpenAIChatDialect
 from aliasgate.dialects.sse import SSEEvent
 from aliasgate.engine import Pseudonymizer
@@ -296,6 +296,7 @@ async def test_an_upstream_read_error_mid_stream_is_an_upstream_error(
 
 class _BrokenTransformer:
     unresolved = 0
+    unrestored_tool_calls = 0
 
     def feed(self, event: SSEEvent) -> list[SSEEvent]:
         raise RuntimeError("Juan Pérez")
@@ -307,7 +308,7 @@ class _BrokenTransformer:
 async def test_a_gateway_failure_mid_stream_is_a_gateway_error(
     client: httpx.AsyncClient, upstream: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def broken(self: OpenAIChatDialect, mapping: Mapping) -> StreamTransformer:
+    def broken(self: OpenAIChatDialect, mapping: Mapping, tools: ToolRestore) -> StreamTransformer:
         return _BrokenTransformer()
 
     monkeypatch.setattr(OpenAIChatDialect, "stream_transformer", broken)

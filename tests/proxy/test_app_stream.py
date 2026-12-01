@@ -13,7 +13,7 @@ from starlette.applications import Starlette
 from starlette.types import Message
 
 from aliasgate.config import Settings
-from aliasgate.dialects.base import StreamTransformer
+from aliasgate.dialects.base import StreamTransformer, ToolRestore
 from aliasgate.dialects.openai_chat import OpenAIChatDialect
 from aliasgate.dialects.sse import SSEEvent, SSEParser
 from aliasgate.mapping import Mapping
@@ -225,6 +225,7 @@ class _FaultyTransformer:
         self._fail_at = fail_at
         self._seen = 0
         self.unresolved = 0
+        self.unrestored_tool_calls = 0
 
     def feed(self, event: SSEEvent) -> list[SSEEvent]:
         self._seen += 1
@@ -244,8 +245,8 @@ async def test_a_failure_mid_stream_ends_the_stream_without_emitting_held_text(
 ) -> None:
     real = OpenAIChatDialect.stream_transformer
 
-    def faulty(self: OpenAIChatDialect, mapping: Mapping) -> StreamTransformer:
-        return _FaultyTransformer(real(self, mapping), fail_at=3)
+    def faulty(self: OpenAIChatDialect, mapping: Mapping, tools: ToolRestore) -> StreamTransformer:
+        return _FaultyTransformer(real(self, mapping, tools), fail_at=3)
 
     monkeypatch.setattr(OpenAIChatDialect, "stream_transformer", faulty)
     # "x" joins the held "[PERS", so nothing after "Dear " may reach the client.

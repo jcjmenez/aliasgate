@@ -7,6 +7,16 @@ change the configuration or the command line.
 
 ## [Unreleased]
 
+### Added
+
+- `policy.tool_arguments` keeps real values out of the arguments of chosen tools: every tool
+  gets `default` (`restore`, the default, or `placeholders`), and the tools named exactly in
+  `exceptions` get the other. A call that does not restore reaches the client with its
+  placeholders; the text and the other calls are restored as before. With `placeholders` and
+  the tools that need real values as exceptions, a tool added later starts protected.
+- The request log line counts the tool calls left with their placeholders
+  (`unrestored_tool_calls`), and `aliasgate check` prints the tool argument policy.
+
 ## [0.12.0] - 2026-12-01
 
 JSON numbers. An integer, or a float with an integral value, that holds a detected value in

@@ -19,7 +19,13 @@ import yaml
 from pydantic import ValidationError
 
 from aliasgate import __version__
-from aliasgate.config import ListenSettings, Settings, load_settings, load_terms
+from aliasgate.config import (
+    ListenSettings,
+    Settings,
+    ToolArgumentsSettings,
+    load_settings,
+    load_terms,
+)
 from aliasgate.detectors.dictionary import Term
 from aliasgate.engine import DetectionError, Pseudonymizer
 from aliasgate.factory import build_pseudonymizer
@@ -275,7 +281,8 @@ def _summary(
             f"strip_user_identifiers={_on(policy.strip_user_identifiers)}, "
             f"strip_user_location={_on(policy.strip_user_location)}, "
             f"tool_definitions={_on(policy.tool_definitions)}, "
-            f"leak_audit={_on(policy.leak_audit)}",
+            f"leak_audit={_on(policy.leak_audit)}, "
+            f"tool_arguments={_tool_arguments(policy.tool_arguments)}",
             f"propagation: {_on(detection.propagate)}",
             f"person tokens: {_on(detection.person_tokens)}",
             f"org tokens: {_on(detection.org_tokens)}",
@@ -314,6 +321,15 @@ def _is_loopback(host: str) -> bool:
 
 def _plural(count: int, word: str) -> str:
     return f"{count} {word}" if count == 1 else f"{count} {word}s"
+
+
+def _tool_arguments(settings: ToolArgumentsSettings) -> str:
+    """The tool restore policy as `check` prints it: the default and how many tools are
+    exceptions, never their names."""
+    count = len(set(settings.exceptions))
+    if not count:
+        return settings.default
+    return f"{settings.default} ({count} exception{'' if count == 1 else 's'})"
 
 
 def _on(flag: bool) -> str:

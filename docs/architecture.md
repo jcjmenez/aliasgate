@@ -566,8 +566,9 @@ A dialect translates one provider API into slots and back. It contains no HTTP.
 class Dialect(Protocol):
     name: str
     def prepare_request(self, body: dict[str, Any], policy: Policy) -> PreparedRequest: ...
-    def restore_response(self, body: dict[str, Any], mapping: Mapping) -> None: ...
-    def stream_transformer(self, mapping: Mapping) -> StreamTransformer: ...
+    def restore_response(self, body: dict[str, Any], mapping: Mapping,
+                         tools: ToolRestore) -> int: ...   # tool calls left as received
+    def stream_transformer(self, mapping: Mapping, tools: ToolRestore) -> StreamTransformer: ...
     def error_body(self, status: int, code: str, message: str) -> dict[str, Any]: ...
 ```
 
@@ -636,13 +637,42 @@ depth-first, keys in insertion order. A key or a number that holds no detected v
 nothing, so the numbering of a request changes only when a key or a number holds a detected
 value.
 
+The **tool restore policy** decides which tool calls of an answer receive real values in their
+arguments (slice 27). It comes from `policy.tool_arguments` and is passed to every
+`restore_response` and `stream_transformer` call; the argument is required, so no caller
+restores every call by forgetting it.
+
+```python
+@dataclass(frozen=True, slots=True)
+class ToolRestore:
+    default: bool = True                      # True: restore; False: keep placeholders
+    exceptions: frozenset[str] = frozenset()  # exact tool names that get the other
+    def restores(self, name: object) -> bool: ...
+```
+
+A call to the tool `name` restores when `(name in exceptions) != default`. A call whose name is
+missing or not a string restores only when nothing restricts restoration (`default` True, no
+exceptions), so under any other policy it keeps its placeholders, which never leaks. A call the
+policy does not restore reaches the client exactly as the provider sent it: OpenAI
+`function.arguments`, `custom.input` and the legacy `function_call.arguments`, Anthropic
+`tool_use` `input`. The text, refusals, the audio transcript, the `stop_sequence` and the other
+calls are restored as usual. In an OpenAI stream a call is decided once, at its first non-empty
+argument text, with the concatenation of the `name` strings its deltas carried until then (a
+delta's name is read before its arguments); a name arriving later is ignored, and an undecided
+call's empty fragments pass unchanged. In an Anthropic stream the name comes in
+`content_block_start`. An unrestored call gets no `StreamRestorer`, so nothing of it is held
+and its events pass as received. `restore_response` returns the number of calls it left as
+received, and a stream transformer exposes the running number as `unrestored_tool_calls`; the
+proxy logs it. The client sends such placeholders back in the next request, where they become
+`LITERAL` entities (§4.4): the gateway keeps no state to recognise them.
+
 ### 6.1 What is processed
 
 | Content | Request (pseudonymise) | Response (restore) |
 |---|---|---|
 | System prompt and message text | yes | yes |
 | Tool results | yes | n/a |
-| Tool-call arguments (OpenAI `arguments`, Anthropic `tool_use` input) | yes: parse the JSON, process every key, string value and number (keys and numbers as label slots, §6), serialise with `json.dumps(obj, ensure_ascii=False, separators=(",", ":"))`; if parsing fails treat the raw string as text | yes: `restore(..., json_escape=True)` on the raw JSON string, or plain `restore` on every key and string value when the API delivers a parsed object, never merging two keys; a number replaced in the request comes back as a string |
+| Tool-call arguments (OpenAI `arguments`, Anthropic `tool_use` input) | yes: parse the JSON, process every key, string value and number (keys and numbers as label slots, §6), serialise with `json.dumps(obj, ensure_ascii=False, separators=(",", ":"))`; if parsing fails treat the raw string as text | for a call the tool restore policy restores (§6): `restore(..., json_escape=True)` on the raw JSON string, or plain `restore` on every key and string value when the API delivers a parsed object, never merging two keys; a number replaced in the request comes back as a string; a call it does not restore is passed through with its placeholders |
 | Message names (OpenAI `messages[].name`, except for the `function` role, where it names the function) | yes | n/a |
 | Tool definitions | with policy `tool_definitions` (default on): the strings under a `description` key, and in each tool's schema (OpenAI `function.parameters` and legacy `functions[].parameters`, Anthropic `input_schema`) the `title` and `$comment` strings, and as label slots the `enum`, `const`, `default` and `examples` strings and numbers, following only the keywords that hold subschemas; names, property names and every other keyword are never changed | n/a (a placeholder the model emits from an `enum` is restored with the tool call or the text holding it) |
 | Tool input examples (Anthropic `input_examples`) and output schemas (OpenAI `response_format`, Anthropic `output_config`) | with policy `tool_definitions`: every key, string and number of the examples (keys and numbers as label slots, pseudonymised); in the output schemas, the strings under a `description` key, the `title` and `$comment` strings, and as label slots the `enum`, `const`, `default` and `examples` strings and numbers | n/a |
@@ -696,7 +726,8 @@ Foundry serves the Messages API under `/anthropic/v1/`, so its `base_url` is
   `labels=prepared.labels()`, `identifiers=prepared.identifiers()` and
   `tool_names=prepared.tool_names()`) → write slots → leak audit (in a worker thread, §8, with
   `model` compared whole) → forward →
-  restore (whole body, or stream transformer) → respond. A `MalformedRequestError` from
+  restore (whole body, or stream transformer, under the tool restore policy, §6) → respond. The
+  request log line counts the tool calls the policy left as received (`unrestored_tool_calls`). A `MalformedRequestError` from
   `apply`, two keys of one object that would become the same, gives 400 `malformed_request`
   like one from `prepare_request`; any other exception while pseudonymising gives 500
   `pseudonymization_failed`. Nothing is forwarded in either case.
@@ -814,6 +845,7 @@ base URLs may carry a base path (§7).
 | A request's identifiers are never lower-case forms of a name, contextual detectors never report a tool name written with an underscore, and the audit compares `model` as a whole value (slice 24) | Renaming property names and `required` entries; dropping every span equal to an identifier (backlog §17, option C); dropping any tool name; a contextual detector never reporting a word of the model's name; leaving each word to the allow list | Anthropic refuses schema property keys outside `^[a-zA-Z0-9_.-]{1,64}$`, so a property cannot become a placeholder. Each kept rule forwards only words the request already sends unchanged: a lower-case identifier word, a tool name that no person's name can be, a model id that does not depend on the text. Dropping spans equal to identifiers would forward a name found only by the ML layer that is also a property name; any tool name would forward a tool called like a person; skipping the model's name would forward a person called Claude. |
 | A URL absorbs every span that overlaps it, of any detector, directly or through other spans (slice 25) | Bringing back the spans inside a URL that loses an overlap; merging every partial overlap of every type | With `URL` enabled the operator asked for URLs to be replaced, and since slice 14 the rule detector does not report the values inside a URL, so a URL that loses forwards them. Bringing them back still forwards the rest of the URL, and part of a value the URL beats (`612 345 678` after `/call/+34`). Merging everything would change the ML and dictionary results in every text. |
 | A number holding a detected value in tool-call arguments, tool inputs, input examples and schema values becomes the placeholder string; integers and integral floats are read; the audit searches every number of the body (slice 26) | Rejecting such requests; reading floats with a fraction; restoring the number's type in the answer | Rejecting would block every later turn of a conversation whose history holds an id the rules take for a phone number or a card (about four in ten random 9- or 10-digit integers, one in ten 13- to 19-digit ones). The digits after a decimal point pass the Luhn check one time in ten, so reading them would replace vector and coordinate values. Restoring the type needs per-entity provenance in the mapping and quote handling in the stream restorers, and string values come back as strings today. |
+| A per-tool restore policy: a default (`restore` or `placeholders`) and exact-name exceptions; a call the policy does not restore keeps its placeholders (slice 27) | A deny list only; glob patterns for tool names; rejecting the answer or dropping the call | An allow list makes a tool added later start protected; a pattern can cover tools nobody meant; placeholders already keep the values from the tool without ending the conversation, while a dropped call leaves the model waiting for a result. |
 | Python | Go or Rust | The detection ecosystem (GLiNER, Presidio, transformers) is Python. Detection dominates latency, not the proxy. |
 | Starlette + httpx | LiteLLM plugin only | Independent correctness; adapter possible later. |
 | Reject unknown endpoints and uninspectable content | Forward unchanged | Fail closed is the only safe default for this product. |

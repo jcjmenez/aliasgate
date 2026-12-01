@@ -100,6 +100,7 @@ EntityType = Annotated[str, AfterValidator(validate_entity_type)]
 PhoneRegion = Annotated[str, StringConstraints(pattern=r"^[A-Z]{2}$")]
 PassthroughPath = Annotated[str, AfterValidator(_passthrough_entry)]
 ModelLabel = Annotated[str, StringConstraints(min_length=1)]
+ToolName = Annotated[str, StringConstraints(min_length=1)]
 
 
 class _Section(BaseModel):
@@ -222,8 +223,17 @@ class DetectionSettings(_Section):
     org_tokens: bool = True
 
 
+class ToolArgumentsSettings(_Section):
+    """Which tool calls of an answer get real values in their arguments: every tool gets
+    `default`, the tools named exactly in `exceptions` get the other (architecture §6)."""
+
+    default: Literal["restore", "placeholders"] = "restore"
+    exceptions: tuple[ToolName, ...] = ()
+
+
 class PolicySettings(_Section):
-    """What happens to content the gateway cannot pseudonymise or should not forward.
+    """What happens to content the gateway cannot pseudonymise or should not forward, and
+    which tool calls of an answer get real values.
 
     With `leak_audit`, a request whose outbound body still holds a detected value is rejected
     instead of forwarded (architecture §8).
@@ -234,6 +244,7 @@ class PolicySettings(_Section):
     strip_user_location: bool = True
     tool_definitions: bool = True
     leak_audit: bool = True
+    tool_arguments: ToolArgumentsSettings = ToolArgumentsSettings()
 
 
 class LoggingSettings(_Section):

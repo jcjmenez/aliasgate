@@ -84,7 +84,7 @@ upstreams:
   anthropic: https://api.anthropic.com
 passthrough: none
 listen: 127.0.0.1 port 8080
-policy: unsupported_content=block, strip_user_identifiers=on, strip_user_location=on, tool_definitions=on, leak_audit=on
+policy: unsupported_content=block, strip_user_identifiers=on, strip_user_location=on, tool_definitions=on, leak_audit=on, tool_arguments=restore
 propagation: on
 person tokens: on
 org tokens: on
@@ -544,17 +544,45 @@ Set `detection.org_tokens: false` (or `ALIASGATE_DETECTION__ORG_TOKENS=false`) t
   `policy.unsupported_content: block` (the default) rejects them with `422 unsupported_content`.
   `pass` forwards them unprotected.
 - **Real values in tool calls.** Tool-call arguments are restored, because your tools need the
-  real values. A prompt injection could make the model call a tool that sends them elsewhere:
-  expose only tools you trust ([threat model](threat-model.md), risk 4).
+  real values. A prompt injection could make the model call a tool that sends them elsewhere
+  ([threat model](threat-model.md), risk 4). Expose only tools you trust, and keep real values
+  out of the tools that do not need them with `policy.tool_arguments`: every tool gets
+  `default`, and the tools named in `exceptions` get the other.
+
+  ```yaml
+  policy:
+    tool_arguments:            # deny list: every tool but fetch_url gets real values
+      default: restore
+      exceptions: [fetch_url]
+  ```
+
+  ```yaml
+  policy:
+    tool_arguments:            # allow list: only lookup_customer gets real values
+      default: placeholders
+      exceptions: [lookup_customer]
+  ```
+
+  With an allow list, a tool you add later starts protected. A tool that does not restore
+  receives its arguments as the model wrote them, such as `https://example.org/?q=[EMAIL_1]`,
+  and must cope with placeholders; the text of the answer and the other calls are restored as
+  usual. Names match exactly, case included, so list MCP tools (`mcp__crm__search`) one by
+  one. A call that carries no name keeps its placeholders under any setting other than the
+  default. When your client sends such a call back in the history, its placeholders reach the
+  model as `[LITERAL_1]`, since the gateway keeps nothing between requests: the model no longer
+  sees which value the argument held. The request log line counts these calls
+  (`unrestored_tool_calls`).
 - **Preserved thinking.** Current Claude models reject a replayed thinking block when anything
-  before it changed. Earlier turns are pseudonymised identically on every turn, with three
+  before it changed. Earlier turns are pseudonymised identically on every turn, with four
   exceptions, each of which changes an earlier message on the next turn: propagation, when a
   later turn reveals an entity an earlier text contained undetected (this includes a later
   turn that names a person whose surname or first name an earlier message held alone); a
   placeholder variant the
-  model wrote (`[person_1]`), which is restored and then sent again as `[PERSON_1]`; and an
+  model wrote (`[person_1]`), which is restored and then sent again as `[PERSON_1]`; an
   unresolved placeholder in an assistant message (`[PERSON_9]`), which is sent again as
-  `[LITERAL_1]`. The provider then rejects the thinking blocks after the change.
+  `[LITERAL_1]`; and the placeholders of a tool call that `policy.tool_arguments` did not
+  restore (section 7), which are sent again as `[LITERAL_1]`. The provider then rejects the
+  thinking blocks after the change.
 
 ### Fields forwarded unchanged
 
@@ -672,8 +700,9 @@ they are and counted as unresolved.
 
 **Logs.** The gateway writes JSON lines to standard error, one per request when it ends:
 `request_id`, `route`, `status`, `duration_ms`, `slots` (strings processed), `entities` (unique
-entities by type) and `unresolved_placeholders`. Failures add a `request failed` line with the
-`stage` and the exception class, and a leak a `leak audit failed` line with counts and types.
+entities by type), `unresolved_placeholders` and `unrestored_tool_calls` (tool calls left with
+their placeholders, section 7). Failures add a `request failed` line with the `stage` and the
+exception class, and a leak a `leak audit failed` line with counts and types.
 Logs never contain request or response text, detected values or mappings. Uvicorn's access log
 is off, and the `httpx` and `httpcore` loggers stay at `WARNING`, because they would log the
 forwarded query string and headers: lowering them breaks the logging rule.

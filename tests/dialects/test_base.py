@@ -10,10 +10,12 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from aliasgate.dialects.base import (
+    RESTORE_ALL,
     MalformedRequestError,
     Policy,
     PreparedRequest,
     Slot,
+    ToolRestore,
     UnsupportedContentError,
     index_slot,
     key_slot,
@@ -1216,3 +1218,37 @@ def test_every_tool_name_of_a_prepared_request_is_an_identifier() -> None:
     )
     assert prepared.identifiers() == frozenset({"customer", "status", "create_user"})
     assert prepared.tool_names() == frozenset({"create_user", "status"})
+
+
+# Tool restore policy (slice 27)
+
+
+@pytest.mark.parametrize(
+    ("tools", "name", "restores"),
+    [
+        (RESTORE_ALL, "fetch_url", True),
+        (RESTORE_ALL, "", True),
+        (RESTORE_ALL, None, True),
+        (ToolRestore(), 3, True),
+        (ToolRestore(True, frozenset({"fetch_url"})), "fetch_url", False),
+        (ToolRestore(True, frozenset({"fetch_url"})), None, False),
+        (ToolRestore(True, frozenset({"fetch_url"})), 3, False),
+        (ToolRestore(True, frozenset({"fetch_url"})), "lookup_customer", True),
+        (ToolRestore(True, frozenset({"fetch_url"})), "Fetch_URL", True),
+        (ToolRestore(True, frozenset({"fetch_url"})), "", True),
+        (ToolRestore(False, frozenset({"lookup_customer"})), "lookup_customer", True),
+        (ToolRestore(False, frozenset({"lookup_customer"})), "fetch_url", False),
+        (ToolRestore(False, frozenset({"lookup_customer"})), "Lookup_Customer", False),
+        (ToolRestore(False, frozenset({"lookup_customer"})), None, False),
+        (ToolRestore(False), "lookup_customer", False),
+        (ToolRestore(False), None, False),
+    ],
+)
+def test_a_tool_restores_when_its_exact_name_flips_the_default_and_an_unknown_name_only_by_default(
+    tools: ToolRestore, name: object, restores: bool
+) -> None:
+    assert tools.restores(name) is restores
+
+
+def test_restore_all_is_the_default_policy_with_no_exceptions() -> None:
+    assert ToolRestore(default=True, exceptions=frozenset()) == RESTORE_ALL

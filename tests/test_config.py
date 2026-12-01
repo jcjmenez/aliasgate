@@ -67,6 +67,7 @@ DEFAULTS = {
         "strip_user_location": True,
         "tool_definitions": True,
         "leak_audit": True,
+        "tool_arguments": {"default": "restore", "exceptions": ()},
     },
     "logging": {"level": "INFO"},
     "metrics": {"enabled": True},
@@ -192,6 +193,30 @@ def test_user_location_stripping_is_on_by_default_and_can_be_set_in_the_file_and
     assert load_settings(None, env=env).policy.strip_user_location is False
 
 
+def test_tool_arguments_come_from_the_file_and_the_environment(tmp_path: Path) -> None:
+    content = "policy:\n  tool_arguments:\n    default: placeholders\n"
+    content += "    exceptions: [lookup_customer, lookup_customer, mcp__crm__search]\n"
+    settings = load_settings(_config(tmp_path, content), env={})
+    assert settings.policy.tool_arguments.default == "placeholders"
+    assert settings.policy.tool_arguments.exceptions == (
+        "lookup_customer",
+        "lookup_customer",
+        "mcp__crm__search",
+    )
+    env = {"ALIASGATE_POLICY__TOOL_ARGUMENTS__EXCEPTIONS": '["fetch_url"]'}
+    settings = load_settings(None, env=env)
+    assert settings.policy.tool_arguments.default == "restore"
+    assert settings.policy.tool_arguments.exceptions == ("fetch_url",)
+
+
+def test_a_rejected_tool_argument_default_is_not_repeated_in_the_error(tmp_path: Path) -> None:
+    content = "policy:\n  tool_arguments:\n    default: restore-everything-for-acme\n"
+    with pytest.raises(ValidationError) as excinfo:
+        load_settings(_config(tmp_path, content), env={})
+    assert "acme" not in str(excinfo.value)
+    assert "tool_arguments" in str(excinfo.value)
+
+
 def test_unrelated_environment_variables_are_ignored() -> None:
     assert load_settings(None, env={"HOME": "/home/example", "PORT": "1"}).model_dump() == DEFAULTS
 
@@ -260,6 +285,10 @@ def test_unknown_aliasgate_environment_variable_is_rejected(name: str) -> None:
         "detection:\n  ml:\n    cache_entries: -1\n",
         "detection:\n  min_propagation_length: 0\n",
         "policy:\n  unsupported_content: maybe\n",
+        "policy:\n  tool_arguments:\n    default: maybe\n",
+        "policy:\n  tool_arguments:\n    exceptions: ['']\n",
+        "policy:\n  tool_arguments:\n    exceptions: fetch_url\n",
+        "policy:\n  tool_arguments:\n    restore: [fetch_url]\n",
         "logging:\n  level: LOUD\n",
     ],
     ids=[
@@ -294,6 +323,10 @@ def test_unknown_aliasgate_environment_variable_is_rejected(name: str) -> None:
         "cache-entries-negative",
         "min-propagation-zero",
         "unsupported-content-maybe",
+        "tool-arguments-default-maybe",
+        "tool-arguments-empty-name",
+        "tool-arguments-name-not-a-list",
+        "tool-arguments-unknown-key",
         "log-level",
     ],
 )

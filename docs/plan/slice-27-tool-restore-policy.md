@@ -115,7 +115,46 @@ the old signature.
 
 ## Decisions made while implementing
 
-(Filled in by the implementer.)
+- **An empty argument fragment decides nothing.** In OpenAI streams a call's first delta usually
+  carries its name with `arguments: ""`. Deciding on that empty fragment would let a name split
+  across deltas (`fetch_`, then `url`) decide on its prefix, which restores under a deny list. A
+  call is decided at its first non-empty argument text; until then its empty fragments pass
+  unchanged and its name keeps growing. Architecture §6 says so.
+- **What is counted.** Every call object the policy does not restore counts one, whether or not
+  its arguments hold a placeholder: each OpenAI `function` or `custom` object of `tool_calls`,
+  the legacy `function_call`, each Anthropic `tool_use` block, an Anthropic block without
+  `input` included.
+- **Helpers.** `ToolRestore` and `RESTORE_ALL` live in `dialects/base.py` next to `Policy`.
+  `openai_chat._restore_call` restores one call object and returns 1 when it is kept;
+  `proxy.app._tool_restore` builds the policy from the settings; `config.ToolName` is the
+  non-empty string type of an exception; `cli._tool_arguments` formats the `check` line, counting
+  distinct names.
+- **Proxy tests in one new file.** The proxy cases run on both routes, streamed and not, from one
+  parametrised table in `tests/proxy/test_app_tool_restore.py`, with the next-turn test and the
+  logging check, instead of being spread over `test_app.py`, `test_app_anthropic.py` and
+  `test_app_stream.py`. Those three files changed only where the Tests section says.
+- **Tests added beyond the list.** A delta carrying both the name and the whole arguments, under
+  an allow list (the name is read first); `check` with a name listed twice (`1 exception`); the
+  configuration cases `exceptions` that is not a list and an unknown key under `tool_arguments`;
+  a rejected `default` not echoed in the error.
+- **Measured** (2026-12-01, the reproduction of this file run against the implementation): the
+  defaults restore every call; `exceptions: [fetch_url]` and `default: placeholders` with
+  `exceptions: [lookup_customer]` each keep `fetch_url`'s placeholders in all six answers and
+  restore `lookup_customer` and the text, as the prototype columns say. `main`'s tests against
+  the new code fail 89: 81 dialect tests with `missing 1 required positional argument: 'tools'`
+  (13 + 20 OpenAI, 15 + 33 Anthropic), the 4 configuration defaults, the 2 log line checks and
+  the 2 fake transformers, exactly the changes listed under Tests.
+- **Mutation:** 23 mutants, 23 killed: each list item of the Tests section, split per dialect
+  and per streamed or not, plus an empty fragment that decides, the arguments read before the
+  name, a kept call held in a restorer, no count logged for a body or a stream, and `check`
+  counting a duplicate name twice.
+- **Stress:** the new property (any cutting of the reproduction's arguments) and the existing
+  content-chunking property of the OpenAI stream pass at 20,000 examples each.
+- **External facts** (checked 2026-12-01): the streaming section of OpenAI's function-calling
+  guide (developers.openai.com) covers the Responses API only, and the Chat Completions chunk
+  reference states no order between a call's name and its argument fragments; Anthropic's
+  streaming guide (platform.claude.com) shows the `tool_use` name in `content_block_start`, before
+  any `input_json_delta`.
 
 ## Dependencies to add
 

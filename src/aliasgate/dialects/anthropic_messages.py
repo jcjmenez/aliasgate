@@ -34,6 +34,10 @@ are ignored.
 `thinking` and `redacted_thinking` blocks carry a provider signature over their exact content
 and are never slots, in either direction. Every other block type is uninspectable content.
 
+Answers are restored by `restore_response` and `AnthropicStreamTransformer`. The `input` of a
+`tool_use` block is restored only when the tool restore policy restores the tool named by the
+block's `name` (architecture §6); otherwise it is left as received.
+
 Where the dialect expects a shape and finds another, it raises MalformedRequestError naming the
 position (for example `messages[2].content[0].input`), never the content.
 """
@@ -48,6 +52,7 @@ from aliasgate.dialects.base import (
     PreparedRequest,
     Slot,
     StreamTransformer,
+    ToolRestore,
     UnsupportedContentError,
     key_slot,
     restore_all_strings,
@@ -287,9 +292,10 @@ class AnthropicMessagesDialect:
             tool_names=_tool_names(body),
         )
 
-    def restore_response(self, body: dict[str, Any], mapping: Mapping) -> None:
-        """Restore, in place, the `text` of text blocks, every key and string of `tool_use`
-        inputs and the `stop_sequence` the model met.
+    def restore_response(self, body: dict[str, Any], mapping: Mapping, tools: ToolRestore) -> int:
+        """Restore, in place, the `text` of text blocks, every key and string of the inputs of
+        the `tool_use` blocks that `tools` restores, and the `stop_sequence` the model met;
+        return the number of `tool_use` blocks left as received.
 
         Everything else (thinking blocks, citations, server tool blocks, usage, ids) is left
         untouched, and so is a body without `content`; use `restore_all_strings` for errors.
@@ -298,19 +304,24 @@ class AnthropicMessagesDialect:
             body["stop_sequence"] = restore(stop_sequence, mapping)
         content = body.get("content")
         if not isinstance(content, list):
-            return
+            return 0
+        kept = 0
         for block in content:
             if not isinstance(block, dict):
                 continue
             kind = block.get("type")
             if kind == "text" and isinstance(text := block.get("text"), str):
                 block["text"] = restore(text, mapping)
-            elif kind == "tool_use" and "input" in block:
-                block["input"] = restore_all_strings(block["input"], mapping)
+            elif kind == "tool_use":
+                if not tools.restores(block.get("name")):
+                    kept += 1
+                elif "input" in block:
+                    block["input"] = restore_all_strings(block["input"], mapping)
+        return kept
 
-    def stream_transformer(self, mapping: Mapping) -> StreamTransformer:
-        """A transformer that restores one streamed message with `mapping`."""
-        return AnthropicStreamTransformer(mapping)
+    def stream_transformer(self, mapping: Mapping, tools: ToolRestore) -> StreamTransformer:
+        """A transformer that restores one streamed message with `mapping`, under `tools`."""
+        return AnthropicStreamTransformer(mapping, tools)
 
     def error_body(self, status: int, code: str, message: str) -> dict[str, Any]:
         """A gateway error in the Anthropic error shape, the gateway code in parentheses."""
@@ -340,14 +351,17 @@ class AnthropicStreamTransformer:
     `content_block_delta` just before; nothing held is emitted any other way. The
     `stop_sequence` of a `message_delta` is restored whole, since it never arrives in parts.
     Thinking deltas, signatures, citations and every other event pass unchanged, as the
-    original object.
+    original object. So does every event of a `tool_use` block that `tools` does not restore,
+    its start included: such a block gets no restorer.
     """
 
-    def __init__(self, mapping: Mapping) -> None:
+    def __init__(self, mapping: Mapping, tools: ToolRestore) -> None:
         self._mapping = mapping
+        self._tools = tools
         self._blocks: dict[int, tuple[str, StreamRestorer]] = {}  # index → (delta type, restorer)
         self._settled = 0  # unresolved placeholders of discarded restorers and block starts
         self.unresolved = 0
+        self.unrestored_tool_calls = 0
 
     def feed(self, event: SSEEvent) -> list[SSEEvent]:
         """The events to send in place of `event`: synthetic flushes first, then the event."""
@@ -391,6 +405,8 @@ class AnthropicStreamTransformer:
             if isinstance(text, str) and text:
                 block["text"] = restorer.feed(text)
                 changed = block["text"] != text
+        elif kind == "tool_use" and not self._tools.restores(block.get("name")):
+            self.unrestored_tool_calls += 1
         elif kind == "tool_use":
             self._blocks[index] = (
                 "input_json_delta",
