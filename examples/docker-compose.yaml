@@ -7,7 +7,7 @@
 # authentication (docs/deployment.md).
 services:
   aliasgate:
-    image: ghcr.io/jcjmenez/aliasgate:0.12.0 # or 0.12.0-ml, with detection.ml.enabled: true
+    image: ghcr.io/jcjmenez/aliasgate:0.13.0 # or 0.13.0-ml, with detection.ml.enabled: true
     ports:
       - "127.0.0.1:8080:8080"
     volumes:
