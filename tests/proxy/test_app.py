@@ -1093,3 +1093,90 @@ async def test_a_joined_pem_key_and_a_bare_ssn_in_a_table_are_replaced(
     raw = route.calls.last.request.content.decode()
     assert "078051120" not in raw
     assert all(chunk[:16] not in raw for chunk in CHUNKS_64)
+
+
+# JSON numbers (slice 26)
+
+_NUMBERS = {
+    "card": 4111111111111111,
+    "phone": 34612345678,
+    "customer": 612345678,
+    "ssn": 219099999,
+    "qty": 2,
+}
+_REPLACED_DIGITS = ("4111111111111111", "34612345678", "612345678")
+
+
+def _number_history(arguments: dict[str, Any]) -> dict[str, Any]:
+    call = {
+        "id": "call_1",
+        "type": "function",
+        "function": {"name": "update_customer", "arguments": json.dumps(arguments)},
+    }
+    return {
+        "model": "gpt-example",
+        "messages": [
+            {"role": "user", "content": "Update it."},
+            {"role": "assistant", "content": None, "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
+        ],
+    }
+
+
+async def test_numbers_holding_detected_values_in_tool_call_arguments_are_sent_as_placeholders(
+    client: httpx.AsyncClient, upstream: respx.MockRouter
+) -> None:
+    route = upstream.post(CHAT).respond(json=chat_response("Done."))
+    response = await client.post(CHAT, json=_number_history(_NUMBERS))
+    assert response.status_code == 200
+    raw = route.calls.last.request.content.decode()
+    for digits in _REPLACED_DIGITS:
+        assert digits not in raw
+    arguments = json.loads(_sent(route)["messages"][1]["tool_calls"][0]["function"]["arguments"])
+    assert arguments == {
+        "card": "[CREDIT_CARD_1]",
+        "phone": "[PHONE_1]",
+        "customer": "[PHONE_2]",
+        "ssn": 219099999,
+        "qty": 2,
+    }
+
+
+async def test_a_number_holding_a_card_in_a_tool_schema_default_is_sent_as_a_placeholder(
+    client: httpx.AsyncClient, upstream: respx.MockRouter
+) -> None:
+    route = upstream.post(CHAT).respond(json=chat_response("Done."))
+    parameters = {
+        "type": "object",
+        "properties": {"card": {"type": "integer", "default": 4111111111111111}},
+    }
+    tool = {"type": "function", "function": {"name": "pay", "parameters": parameters}}
+    response = await client.post(CHAT, json=chat_request("Pay it.", tools=[tool]))
+    assert response.status_code == 200
+    sent = _sent(route)["tools"][0]["function"]["parameters"]["properties"]["card"]
+    assert sent == {"type": "integer", "default": "[CREDIT_CARD_1]"}
+
+
+async def test_a_number_equal_to_a_detected_value_in_an_unread_field_gets_leak_audit_failed(
+    client: httpx.AsyncClient, upstream: respx.MockRouter
+) -> None:
+    route = upstream.post(CHAT).respond(json=chat_response("Done."))
+    response = await client.post(CHAT, json=chat_request("Call 612345678 now.", x_note=612345678))
+    assert response.status_code == 500
+    assert _error(response)["code"] == "leak_audit_failed"
+    assert not route.called
+
+
+async def test_a_tool_call_of_the_answer_gives_a_number_placeholder_back_as_a_string(
+    client: httpx.AsyncClient, upstream: respx.MockRouter
+) -> None:
+    call = {
+        "id": "call_2",
+        "type": "function",
+        "function": {"name": "update_customer", "arguments": '{"customer":"[PHONE_2]"}'},
+    }
+    upstream.post(CHAT).respond(json=chat_response(None, tool_calls=[call]))
+    response = await client.post(CHAT, json=_number_history(_NUMBERS))
+    assert response.status_code == 200
+    restored = response.json()["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"]
+    assert json.loads(restored) == {"customer": "612345678"}

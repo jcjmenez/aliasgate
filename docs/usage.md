@@ -558,14 +558,15 @@ Set `detection.org_tokens: false` (or `ALIASGATE_DETECTION__ORG_TOKENS=false`) t
 
 ### Fields forwarded unchanged
 
-The gateway pseudonymises message text, system prompts, tool results and tool-call arguments.
-It also pseudonymises the participant name of an OpenAI message (`messages[].name`), the stop
-sequences (OpenAI `stop`, Anthropic `stop_sequences`), the keys and values of OpenAI `metadata`
-and `prompt_cache_key`. With `policy.tool_definitions` (on by default) it pseudonymises the
-`description` values of tool definitions and of output schemas (OpenAI `response_format`,
-Anthropic `output_config`), the schema values of both (`title`, `$comment`, `enum`, `const`,
-`default` and `examples`), and every key and string of an Anthropic tool's `input_examples`.
-When an Anthropic answer stops at a stop sequence, the `stop_sequence` it repeats is restored.
+The gateway pseudonymises message text, system prompts, tool results and tool-call arguments,
+their numbers included. It also pseudonymises the participant name of an OpenAI message
+(`messages[].name`), the stop sequences (OpenAI `stop`, Anthropic `stop_sequences`), the keys
+and values of OpenAI `metadata` and `prompt_cache_key`. With `policy.tool_definitions` (on by
+default) it pseudonymises the `description` values of tool definitions and of output schemas
+(OpenAI `response_format`, Anthropic `output_config`), the schema values of both (`title`,
+`$comment`, `enum`, `const`, `default` and `examples`, numbers included), and every key, string
+and number of an Anthropic tool's `input_examples`. When an Anthropic answer stops at a stop
+sequence, the `stop_sequence` it repeats is restored.
 
 Schema values are read like keys (below): `enum`, `const`, `default` and `examples` values are
 replaced when the dictionary or the rules detect them, or when the same value is detected
@@ -585,6 +586,18 @@ a name in a key is replaced when it is also written in the text or in the dictio
 email or a rule-detected value in a key is always replaced. Keys keep their order. A key that
 holds no detected value is forwarded as written.
 
+Numbers in tool-call arguments, tool inputs, input examples and schema values are read like
+keys: an integer, or a float with an integral value (`612345678.0` reads as `612345678`). A
+number holding a detected value leaves as the placeholder string, so `{"customer": 612345678}`
+becomes `{"customer": "[PHONE_1]"}`, and a tool call of the answer gives the value back as a
+string (`"612345678"`), also where your request held the number. Floats with a fraction and every
+other number are forwarded as written. The rules read a number as they read the same digits in
+a string, so about four in ten random 9- or 10-digit ids are taken for phone numbers, and one in
+ten 13- to 19-digit numbers (millisecond timestamps, long ids) for cards, which pass the Luhn
+check by chance: such an id reaches the model as a placeholder and comes back as a string. A
+provider that checks a schema or the history against `"type": "integer"` may then reject the
+request.
+
 These fields are forwarded as they are:
 
 - tool and function names, parameter names (schema property names) and `$defs` names; a
@@ -593,6 +606,7 @@ These fields are forwarded as they are:
 - every schema keyword other than those above, such as `type`, `pattern`, `format`, `required`
   and `$ref`;
 - the keys of every other object: message fields, schema keywords, provider options;
+- numbers outside the objects above, such as `max_tokens` or `seed`;
 - the `name` of a message with the `function` role, which names the function;
 - ids such as `tool_call_id`, `container` or `user_profile_id`;
 - under `strip_user_location: false`, the end user's location;
@@ -603,10 +617,10 @@ default (`policy.strip_user_identifiers`). So is the end user's approximate loca
 hosted web search (`user_location` in OpenAI `web_search_options` and in Anthropic's web search
 tools), with `policy.strip_user_location`; search results are then not localised.
 `web_search_options` itself is kept, since it turns web search on. A detected value inside any
-forwarded field, or in any key, makes the leak audit reject the request, with one exception:
-`model` is compared as a whole value, so `claude` inside `claude-sonnet-5-5` does not count
-(the model id is the same whatever the text says), while a `model` equal to a detected value
-does.
+forwarded field, in any key or in any number, makes the leak audit reject the request, with one
+exception: `model` is compared as a whole value, so `claude` inside `claude-sonnet-5-5` does not
+count (the model id is the same whatever the text says), while a `model` equal to a detected
+value does.
 
 A placeholder can be longer than what it replaces (`Ana` becomes `[PERSON_1]`), so a metadata
 value close to OpenAI's 512-character limit may go over it, and the provider then rejects the
@@ -629,7 +643,7 @@ of the request also holds.
 | `unknown_endpoint` | 404 | `rejected` | The method and path are neither a route nor a passthrough entry. `GET /metrics` answers this when metrics are off. | Use a supported route (section 4), or add a passthrough entry for an endpoint without customer data. |
 | `request_too_large` | 413 | `rejected` | The body is larger than `listen.max_request_bytes` (10 MiB). | Raise the limit, or send less. |
 | `unsupported_content` | 422 | `rejected` | Content the gateway cannot inspect (image, audio, document, file, an unknown block type) under `policy.unsupported_content: block`; the message names the kind. | Remove it, or set `pass` knowing it is forwarded unprotected. |
-| `leak_audit_failed` | 500 | `rejected` | A detected value was still somewhere in the outbound body. Typical causes: a field or key forwarded unchanged (tool names, a schema property name holding a detected value, such as a property called `Juan Pérez` when the text names him, or a `model` equal to a detected value); with the ML layer, an extra detection equal to such a string (a property name the model takes on its own, a tool name without an underscore, section 6.2); `propagate: false`; a variant with the same key that propagation does not replace (`STRASSE` for `Straße`, decomposed accents, full-width letters). | Move the value out of that field, turn propagation on, or write the value consistently. Put an extra detection on the allow list. `policy.leak_audit: false` turns the audit off, which removes the last check before data leaves. |
+| `leak_audit_failed` | 500 | `rejected` | A detected value was still somewhere in the outbound body. Typical causes: a field or key forwarded unchanged (tool names, a schema property name holding a detected value, such as a property called `Juan Pérez` when the text names him, a number equal to a detected value in a field forwarded unchanged, such as a `seed` equal to a phone number of the text, or a `model` equal to a detected value); with the ML layer, an extra detection equal to such a string (a property name the model takes on its own, a tool name without an underscore, section 6.2); `propagate: false`; a variant with the same key that propagation does not replace (`STRASSE` for `Straße`, decomposed accents, full-width letters). | Move the value out of that field, turn propagation on, or write the value consistently. Put an extra detection on the allow list. `policy.leak_audit: false` turns the audit off, which removes the last check before data leaves. |
 | `pseudonymization_failed` | 500 | `gateway_error` | A detector raised; the log line names it. | Check the `request failed` log line (`detector`); for the ML detector, its installation and memory. |
 | `internal_error` | 500 | `gateway_error` | An unexpected failure in the gateway, the leak audit itself included. Nothing was forwarded. | Look up the log lines by request id, and report the exception class. |
 | `restoration_failed` | 502 | `gateway_error` | The provider's answer could not be restored; it is never returned un-restored. | Look up the log lines by request id, and report the exception class. |
@@ -641,10 +655,10 @@ and text the gateway still held back is never sent.
 
 ## 9. Safety checks
 
-Before forwarding, the **leak audit** searches every string value and every key of the outbound
-body, not only the fields the gateway pseudonymised, for every detected value of at least
-`min_propagation_length` characters: as a whole term ignoring case, and after Unicode NFKC
-normalisation and case folding. A word of a person's name that nobody detected (section 6.3)
+Before forwarding, the **leak audit** searches every string value, every key and every number of
+the outbound body, not only the fields the gateway pseudonymised, for every detected value of
+at least `min_propagation_length` characters: as a whole term ignoring case, and after Unicode
+NFKC normalisation and case folding. A word of a person's name that nobody detected (section 6.3)
 and that is a common word is searched only where it starts with an upper-case letter, as it is
 replaced, so `la mesa` next to `Pedro Mesa` is not reported. Any other word of a person's name
 is searched in every case. A term is never found in front of `'t` that ends a word, so `Don't`

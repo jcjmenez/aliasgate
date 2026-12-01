@@ -37,7 +37,7 @@ Read [AGENTS.md](../../AGENTS.md) first. Its rules apply to every slice.
 | 23 | [slice-23-role-words.md](slice-23-role-words.md) | Role words never replaced on their own | 22 | done |
 | 24 | [slice-24-identifiers.md](slice-24-identifiers.md) | Parameter, tool and model names not taken for names | 23 | done |
 | 25 | [slice-25-rule-leftovers.md](slice-25-rule-leftovers.md) | URL overlaps, bare SSNs in a text, joined PEM keys | 24 | done |
-| 26 | [slice-26-json-numbers.md](slice-26-json-numbers.md) | JSON numbers in tool calls, tool inputs, examples and schema values | 25 | planned |
+| 26 | [slice-26-json-numbers.md](slice-26-json-numbers.md) | JSON numbers in tool calls, tool inputs, examples and schema values | 25 | done |
 
 Slices 02 and 03 can be done in either order. Slices 09 and 11 can be done any time after 04.
 The first usable end-to-end product exists after slice 06; the first one worth deploying, after

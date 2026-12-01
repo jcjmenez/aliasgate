@@ -83,19 +83,20 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    failure, not a leak; it is counted in metrics.
 9. **Fields forwarded unchanged.** The gateway pseudonymises the request fields that carry
    text for the model, message names, stop sequences and metadata included, the keys of the
-   objects that hold data (tool-call arguments, tool inputs, input examples and metadata), and
-   the schema values of tool and output schemas (`title`, `$comment`, `enum`, `const`,
-   `default`, `examples`). Some fields are sent as they are
-   ([usage](usage.md#fields-forwarded-unchanged)): tool and function names, property names,
-   ids, and the keys of objects that are not data. A value detected elsewhere in the request
-   that also appears in one of them, as a value or as a key, makes the leak audit reject the
-   request; a value that appears only there is sent unchanged. The audit compares `model` as a
-   whole value, so a detected word inside the model id (`claude` in `claude-sonnet-5-5`) is
-   sent; the id does not depend on the text. A tool name written with an underscore that only
-   the ML layer finds in the text is sent as written there too, since the ML layer never reports
-   it; that leaks only a tool named like someone's user name (`juan_perez`), which the tool
-   definitions already send unchanged. The end user's approximate
-   location is removed by default (`policy.strip_user_location`).
+   objects that hold data (tool-call arguments, tool inputs, input examples and metadata), the
+   numbers of those objects, and the schema values of tool and output schemas (`title`,
+   `$comment`, `enum`, `const`, `default`, `examples`, numbers included). Some fields are sent
+   as they are ([usage](usage.md#fields-forwarded-unchanged)): tool and function names,
+   property names, ids, the keys of objects that are not data, and numbers outside the objects
+   that hold data. A value detected elsewhere in the request that also appears in one of them,
+   as a value, a key or a number, makes the leak audit reject the request; a value that appears
+   only there is sent unchanged. The audit compares `model` as a whole value, so a detected
+   word inside the model id (`claude` in `claude-sonnet-5-5`) is sent; the id does not depend
+   on the text. A tool name written with an underscore that only the ML layer finds in the text
+   is sent as written there too, since the ML layer never reports it; that leaks only a tool
+   named like someone's user name (`juan_perez`), which the tool definitions already send
+   unchanged. The end user's approximate location is removed by default
+   (`policy.strip_user_location`).
 
 ## Security invariants
 

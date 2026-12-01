@@ -241,7 +241,8 @@ def _is_json(content_type: str | None) -> bool:
 
 
 def _strings(value: object) -> list[str]:
-    """Every string value and every key of a JSON value."""
+    """Every string value and every key of a JSON value, and the text of every number, which
+    holds no placeholder."""
     if isinstance(value, str):
         return [value]
     if isinstance(value, dict | list):

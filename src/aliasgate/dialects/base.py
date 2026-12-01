@@ -168,20 +168,70 @@ def index_slot(arr: list[Any], index: int) -> Slot:
     return Slot(lambda: _string_value(arr[index]), set_value)
 
 
-type _Child = tuple[Any, Callable[[], Slot], str | None]
+def number_text(value: object) -> str | None:
+    """The decimal text of an integer, or of a float with an integral value, as a number slot
+    reads it; None for any other value, booleans, other floats, NaN and infinities included."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return None
+
+
+def _number_slot(read: Callable[[], Any], write: Callable[[str], None], text: str) -> Slot:
+    """A label slot on a number whose text is `text`. Setting that same text leaves the number
+    as it is, type included; any other text replaces the number with that string."""
+
+    def get() -> str:
+        value = read()
+        return value if isinstance(value, str) else text
+
+    def set_value(value: str) -> None:
+        if value != text:
+            write(value)
+
+    return Slot(get, set_value, label=True)
+
+
+def _key_number_slot(obj: dict[str, Any], key: str, text: str) -> Slot:
+    return _number_slot(partial(obj.__getitem__, key), partial(obj.__setitem__, key), text)
+
+
+def _index_number_slot(arr: list[Any], index: int, text: str) -> Slot:
+    return _number_slot(partial(arr.__getitem__, index), partial(arr.__setitem__, index), text)
+
+
+# A child of a container: its value, a string slot and a number slot on it, and its key.
+type _Child = tuple[Any, Callable[[], Slot], Callable[[str], Slot], str | None]
 
 
 def _children(container: dict[str, Any] | list[Any]) -> Iterator[_Child]:
     if isinstance(container, dict):
         for key in list(container):
-            yield container[key], partial(key_slot, container, key), key
+            yield (
+                container[key],
+                partial(key_slot, container, key),
+                partial(_key_number_slot, container, key),
+                key,
+            )
     else:
         for index, item in enumerate(container):
-            yield item, partial(index_slot, container, index), None
+            yield (
+                item,
+                partial(index_slot, container, index),
+                partial(_index_number_slot, container, index),
+                None,
+            )
 
 
-def _string_slots(container: dict[str, Any] | list[Any]) -> Iterator[tuple[Slot, str | None]]:
-    """Every string value as a slot, with the dict key holding it (None for a list item).
+def _value_slots(
+    container: dict[str, Any] | list[Any], *, numbers: bool = False
+) -> Iterator[tuple[Slot, str | None, bool]]:
+    """Every string value as a slot, with the dict key holding it (None for a list item) and
+    False; with `numbers`, every number that `number_text` reads too, as a number slot, with
+    True.
 
     Depth-first, dicts in insertion order, lists in index order. Iterative, so deeply nested
     input cannot exhaust the interpreter stack.
@@ -192,23 +242,25 @@ def _string_slots(container: dict[str, Any] | list[Any]) -> Iterator[tuple[Slot,
         if child is None:
             stack.pop()
             continue
-        value, make_slot, key = child
+        value, make_slot, make_number_slot, key = child
         if isinstance(value, str):
-            yield make_slot(), key
+            yield make_slot(), key, False
+        elif numbers and (text := number_text(value)) is not None:
+            yield make_number_slot(text), key, True
         elif isinstance(value, dict | list):
             stack.append(_children(value))
 
 
 def slots_for_json_strings(container: dict[str, Any] | list[Any]) -> list[Slot]:
     """A slot for every string VALUE reachable in the container, depth-first, dicts in insertion
-    order, lists in index order. Keys are never slots."""
-    return [slot for slot, _ in _string_slots(container)]
+    order, lists in index order. Keys and numbers are never slots."""
+    return [slot for slot, _, _ in _value_slots(container)]
 
 
 def slots_for_key_strings(container: dict[str, Any] | list[Any], key: str) -> list[Slot]:
     """A slot for every string stored directly under `key` in any dict reachable from the
     container, in the order of `slots_for_json_strings`. Other strings are never slots."""
-    return [slot for slot, holder in _string_slots(container) if holder == key]
+    return [slot for slot, holder, _ in _value_slots(container) if holder == key]
 
 
 def slots_for_string_list(items: list[Any], where: str) -> list[Slot]:
@@ -243,6 +295,15 @@ class _Keys:
 
         return Slot(lambda: _string_value(self.obj[self.stored[index]]), set_value)
 
+    def number_slot(self, index: int, text: str) -> Slot:
+        def read() -> Any:
+            return self.obj[self.stored[index]]
+
+        def write(value: str) -> None:
+            self.obj[self.stored[index]] = value
+
+        return _number_slot(read, write, text)
+
     def rename(self) -> None:
         """Rename the object's keys in place, in order; never merge two of them."""
         if self.names == self.stored:
@@ -272,6 +333,8 @@ def _object_steps(
         if isinstance(value, str):
             if key != skip_under:
                 yield keys.value_slot(index)
+        elif (text := number_text(value)) is not None:
+            yield keys.number_slot(index, text)
         elif isinstance(value, dict | list):
             yield value
 
@@ -280,6 +343,8 @@ def _list_steps(arr: list[Any]) -> Iterator[_Step]:
     for index, item in enumerate(arr):
         if isinstance(item, str):
             yield index_slot(arr, index)
+        elif (text := number_text(item)) is not None:
+            yield _index_number_slot(arr, index, text)
         elif isinstance(item, dict | list):
             yield item
 
@@ -291,14 +356,18 @@ def slots_for_keys_and_strings(
     *,
     skip_under: str | None = None,
 ) -> list[Slot]:
-    """A slot for every key and every string value reachable in the container, each key right
-    before its value, depth-first, dicts in insertion order, lists in index order.
+    """A slot for every key, every string value and every number reachable in the container,
+    each key right before its value, depth-first, dicts in insertion order, lists in index
+    order.
 
-    Key slots are labels. A string stored directly under the key `skip_under` is not a slot,
-    but its key is. For every object reached, a step that renames its keys in place, keeping
-    their order, is appended to `finalizers`; it raises MalformedRequestError naming `where`,
-    and no key, when two keys of the object would become the same, and then changes nothing
-    in that object. Iterative, so deeply nested input cannot exhaust the interpreter stack.
+    Key slots are labels. So are number slots: an integer, or a float with an integral value,
+    read as `number_text` gives it, and written back only when its text changes, then as a
+    string. A string stored directly under the key `skip_under` is not a slot, but its key is,
+    and so is a number stored there. For every object reached, a step that renames its keys in
+    place, keeping their order, is appended to `finalizers`; it raises MalformedRequestError
+    naming `where`, and no key, when two keys of the object would become the same, and then
+    changes nothing in that object. Iterative, so deeply nested input cannot exhaust the
+    interpreter stack.
     """
 
     def steps(value: dict[str, Any] | list[Any]) -> Iterator[_Step]:
@@ -382,10 +451,15 @@ def _schema_steps(schema: dict[str, Any]) -> Iterator[Slot | dict[str, Any]]:
         elif key in _SCHEMA_VALUES:
             if isinstance(value, str):
                 yield _label(key_slot(schema, key))
+            elif (text := number_text(value)) is not None:
+                yield _key_number_slot(schema, key, text)
             elif isinstance(value, dict | list):
-                # A string under `description` is already a slot as a tool description.
+                # A string under `description` is already a slot as a tool description; a
+                # number there is not.
                 yield from (
-                    _label(slot) for slot, at in _string_slots(value) if at != "description"
+                    _label(slot)
+                    for slot, at, number in _value_slots(value, numbers=True)
+                    if number or at != "description"
                 )
         else:
             yield from _subschemas(key, value)
@@ -417,12 +491,15 @@ def schema_names(schema: object) -> Iterator[str]:
 
 def slots_for_schema_values(schema: object) -> list[Slot]:
     """The slots of one JSON Schema: `title` and `$comment` strings as text slots, and the
-    strings of `enum`, `const`, `default` and `examples` as label slots, depth-first, each
-    schema object in key order.
+    strings and numbers of `enum`, `const`, `default` and `examples` as label slots,
+    depth-first, each schema object in key order.
 
-    Only the keywords that hold subschemas are followed, so a property named like a keyword is
-    a schema. Keys, structural keywords (`type`, `pattern`, `required`, `$ref`...), non-string
-    values and strings stored directly under `description` inside a value are never slots. A
+    Numbers are read as `number_text` gives them and written back only when their text
+    changes, then as a string. Only the keywords that hold subschemas are followed, so a
+    property named like a keyword is a schema. Keys, structural keywords (`type`, `pattern`,
+    `required`, `$ref`...), booleans, nulls, floats with a fraction, a `title` or `$comment`
+    that is not a string, and strings stored directly under `description` inside a value are
+    never slots. A
     schema or subschema that is not an object gives no slot and raises nothing. Iterative, so
     deeply nested input cannot exhaust the interpreter stack.
     """

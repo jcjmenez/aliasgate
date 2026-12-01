@@ -417,3 +417,50 @@ def test_the_key_of_a_whole_field_is_still_searched() -> None:
     mapping = _mapping(("PERSON", "Model"))
     result = audit_outbound({"model": "gpt-x"}, mapping, min_length=3, whole_fields=("model",))
     assert result == AuditResult(1, ("PERSON",))
+
+
+# Numbers (slice 26) -------------------------------------------------------------------------
+
+_PHONE = (("PHONE", "612345678"),)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"x_note": 612345678},
+        {"x_note": 612345678.0},
+        {"x_note": -612345678},
+        {"a": [{"b": [1, {"c": 612345678}]}]},
+        {"seed": 612345678, "x_note": 612345678},
+    ],
+    ids=["int", "integral float", "negative", "nested", "twice"],
+)
+def test_a_detected_value_in_a_number_is_found_once_anywhere(body: dict[str, Any]) -> None:
+    assert audit_outbound(body, _mapping(*_PHONE), min_length=3) == AuditResult(1, ("PHONE",))
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{"x_note": 34612345678}, {"x_note": 6123456789}, {"x_note": True}, {"x_note": 0.5}],
+    ids=["longer before", "longer after", "boolean", "fraction"],
+)
+def test_a_number_that_does_not_hold_the_value_is_not_reported(body: dict[str, Any]) -> None:
+    assert audit_outbound(body, _mapping(*_PHONE), min_length=3) == AuditResult(0, ())
+
+
+def test_a_boolean_is_never_read_as_a_number() -> None:
+    mapping = _mapping(("PERSON", "True"), ("PERSON", "False"))
+    result = audit_outbound({"flag": True, "off": False}, mapping, min_length=3)
+    assert result == AuditResult(0, ())
+
+
+def test_an_entity_shorter_than_the_minimum_is_not_searched_in_numbers() -> None:
+    result = audit_outbound({"x_note": 4242}, _mapping(("PHONE", "4242")), min_length=5)
+    assert result == AuditResult(0, ())
+
+
+def test_a_numeric_model_is_searched_as_a_number_not_compared_whole() -> None:
+    result = audit_outbound(
+        {"model": 612345678}, _mapping(*_PHONE), min_length=3, whole_fields=("model",)
+    )
+    assert result == AuditResult(1, ("PHONE",))

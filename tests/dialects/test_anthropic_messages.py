@@ -189,7 +189,7 @@ def test_tool_result_with_string_content_is_one_slot() -> None:
 
 def test_tool_result_with_a_list_of_text_blocks_gives_a_slot_per_block() -> None:
     body = _load("request_all_blocks.json")
-    assert _texts(body)[14:17] == [
+    assert _texts(body)[15:18] == [
         "Sent to juan.perez@example.com",
         "Delivered to Juan Pérez",
         "Receipt 42",
@@ -306,7 +306,7 @@ def test_with_tool_definitions_off_no_tool_slot_exists() -> None:
     body = _load("request_all_blocks.json")
     texts = _texts(body, Policy(tool_definitions=False))
     assert texts[-1] == "Thanks."
-    assert len(texts) == 18
+    assert len(texts) == 19
 
 
 def test_tool_definitions_are_not_inspected_when_the_policy_turns_them_off() -> None:
@@ -330,6 +330,7 @@ def test_slot_order_is_system_then_messages_then_tools() -> None:
         "Regards",
         "urgent",
         "copies",
+        "2",
         "Sent to juan.perez@example.com",
         "Delivered to Juan Pérez",
         "Receipt 42",
@@ -511,6 +512,7 @@ def test_examples_schema_descriptions_and_stop_sequences_follow_the_tool_descrip
         "to",
         "maria.lopez@example.org",
         "n",
+        "2",
         "cc",
         "a",
         "b",
@@ -518,11 +520,11 @@ def test_examples_schema_descriptions_and_stop_sequences_follow_the_tool_descrip
         "x",
         "y",
     ]
-    prepared.apply([f"[S_{number}]" for number in range(1, 13)])
+    prepared.apply([f"[S_{number}]" for number in range(1, 14)])
     example = body["tools"][0]["input_examples"][0]
-    assert example == {"[S_4]": "[S_5]", "[S_6]": 2, "[S_7]": ["[S_8]", "[S_9]"]}
-    assert list(example) == ["[S_4]", "[S_6]", "[S_7]"]
-    assert body["stop_sequences"] == ["[S_11]", "[S_12]"]
+    assert example == {"[S_4]": "[S_5]", "[S_6]": "[S_7]", "[S_8]": ["[S_9]", "[S_10]"]}
+    assert list(example) == ["[S_4]", "[S_6]", "[S_8]"]
+    assert body["stop_sequences"] == ["[S_12]", "[S_13]"]
     assert body["tools"][0]["input_schema"] == original["tools"][0]["input_schema"]
     assert body["output_config"]["format"]["type"] == "json_schema"
 
@@ -885,7 +887,7 @@ def test_error_body_example_from_the_specification() -> None:
 # Keys of data objects (slice 21)
 
 
-def test_tool_use_input_and_input_example_keys_are_the_only_label_slots() -> None:
+def test_tool_use_input_and_input_example_keys_and_numbers_are_the_only_label_slots() -> None:
     body = _fields_body()
     body["messages"].append(
         {
@@ -895,9 +897,9 @@ def test_tool_use_input_and_input_example_keys_are_the_only_label_slots() -> Non
     )
     prepared = DIALECT.prepare_request(body, Policy())
     texts = prepared.texts()
-    assert [texts[index] for index in sorted(prepared.labels())] == ["who", "to", "n", "cc"]
+    assert [texts[index] for index in sorted(prepared.labels())] == ["who", "to", "n", "2", "cc"]
     assert texts.index("who") == 2
-    assert prepared.labels() == {2, 5, 7, 8}
+    assert prepared.labels() == {2, 5, 7, 8, 9}
 
 
 def test_a_full_request_marks_exactly_the_tool_use_keys_and_schema_values_as_labels() -> None:
@@ -910,6 +912,7 @@ def test_a_full_request_marks_exactly_the_tool_use_keys_and_schema_values_as_lab
         "lines",
         "urgent",
         "copies",
+        "2",
         "Alice Johnson",
     ]
 
@@ -918,7 +921,7 @@ def test_two_tool_use_input_keys_that_become_the_same_raise_at_apply() -> None:
     body = _user([{"type": "tool_use", "id": "t", "name": "f", "input": {"ACME": 1, "Acme": 2}}])
     prepared = DIALECT.prepare_request(body, Policy())
     with pytest.raises(MalformedRequestError) as excinfo:
-        prepared.apply(["[ORG_1]", "[ORG_1]"])
+        prepared.apply(["[ORG_1]", "1", "[ORG_1]", "2"])
     assert str(excinfo.value) == (
         "messages[0].content[0].input: two keys of one object would become the same"
     )
@@ -932,7 +935,7 @@ def test_two_input_example_keys_that_become_the_same_raise_at_apply() -> None:
     }
     prepared = DIALECT.prepare_request(body, Policy())
     with pytest.raises(MalformedRequestError) as excinfo:
-        prepared.apply(["[ORG_1]", "[ORG_1]"])
+        prepared.apply(["[ORG_1]", "1", "[ORG_1]", "2"])
     assert (
         str(excinfo.value)
         == "tools[1].input_examples: two keys of one object would become the same"
@@ -1029,3 +1032,62 @@ def test_a_request_without_tools_reports_no_names() -> None:
     prepared = DIALECT.prepare_request(_user("hi"), Policy())
     assert prepared.identifiers() == frozenset()
     assert prepared.tool_names() == frozenset()
+
+
+# JSON numbers (slice 26)
+
+
+def _number_tool_use(tool_input: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "messages": [
+            {
+                "role": "assistant",
+                "content": [{"type": "tool_use", "id": "t", "name": "f", "input": tool_input}],
+            }
+        ]
+    }
+
+
+def test_numbers_of_a_tool_use_input_are_label_slots_and_only_replaced_ones_change_type() -> None:
+    body = _number_tool_use({"card": 4111111111111111, "qty": 2, "amount": 612345678.0})
+    prepared = DIALECT.prepare_request(body, Policy())
+    assert prepared.texts() == ["card", "4111111111111111", "qty", "2", "amount", "612345678"]
+    assert prepared.labels() == {0, 1, 2, 3, 4, 5}
+    prepared.apply(["card", "[CREDIT_CARD_1]", "qty", "2", "amount", "[PHONE_1]"])
+    tool_input = body["messages"][0]["content"][0]["input"]
+    assert json.dumps(tool_input) == json.dumps(
+        {"card": "[CREDIT_CARD_1]", "qty": 2, "amount": "[PHONE_1]"}
+    )
+
+
+def test_numbers_of_input_examples_and_schema_values_are_label_slots_under_the_policy() -> None:
+    body: dict[str, Any] = {
+        "messages": [],
+        "tools": [
+            {
+                "name": "f",
+                "input_schema": {
+                    "type": "object",
+                    "properties": {"p": {"type": "integer", "default": 612345678}},
+                },
+                "input_examples": [{"p": 912345678}],
+            }
+        ],
+        "output_config": {"format": {"type": "json_schema", "schema": {"const": 34612345678}}},
+    }
+    prepared = DIALECT.prepare_request(copy.deepcopy(body), Policy())
+    assert prepared.texts() == ["p", "912345678", "612345678", "34612345678"]
+    assert prepared.labels() == {0, 1, 2, 3}
+    assert (
+        DIALECT.prepare_request(copy.deepcopy(body), Policy(tool_definitions=False)).texts() == []
+    )
+
+
+def test_a_tool_use_answer_with_the_placeholder_of_a_number_gives_a_string_back() -> None:
+    mapping = Mapping()
+    mapping.assign("PHONE", "612345678")
+    body: dict[str, Any] = {
+        "content": [{"type": "tool_use", "id": "t", "name": "f", "input": {"phone": "[PHONE_1]"}}]
+    }
+    DIALECT.restore_response(body, mapping)
+    assert body["content"][0]["input"] == {"phone": "612345678"}

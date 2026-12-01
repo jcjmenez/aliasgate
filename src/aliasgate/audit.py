@@ -1,5 +1,6 @@
 """Outbound leak audit (architecture §8): the gateway checks its own work before forwarding."""
 
+import json
 import re
 import unicodedata
 from collections.abc import Collection, Iterable, Iterator
@@ -28,17 +29,17 @@ def audit_outbound(
     min_length: int,
     whole_fields: Collection[str] = (),
 ) -> AuditResult:
-    """Search every string value and every key of the outbound JSON payload for the entities
-    of the mapping.
+    """Search every string value, every key and every number of the outbound JSON payload for
+    the entities of the mapping.
 
-    Every string value and every key is searched, wherever it is, so a field or key no dialect
-    processes is caught too. `LITERAL` entities and entities whose key is shorter than
-    `min_length` are skipped. An entity is found when its whole-term pattern matches
-    (case-insensitive, flexible whitespace, as propagation searches), or when its key matches
-    the string after NFKC normalisation and case folding, which also catches variants with the
-    same key that the pattern misses, such as "STRASSE" for "Straße". A capitalised entity is
-    found only by a match of its pattern that starts with an upper-case or title-case letter,
-    as propagation replaces it.
+    Every string value, every key and every number (as JSON writes it, booleans excepted) is
+    searched, wherever it is, so a field or key no dialect processes is caught too. `LITERAL`
+    entities and entities whose key is shorter than `min_length` are skipped. An entity is
+    found when its whole-term pattern matches (case-insensitive, flexible whitespace, as
+    propagation searches), or when its key matches the string after NFKC normalisation and
+    case folding, which also catches variants with the same key that the pattern misses, such
+    as "STRASSE" for "Straße". A capitalised entity is found only by a match of its pattern
+    that starts with an upper-case or title-case letter, as propagation replaces it.
 
     When the payload is an object, the string value of each top-level field named in
     `whole_fields` is not searched: the field holds an entity only when the `normalize_key` of
@@ -116,13 +117,15 @@ def _fold(text: str) -> str:
 
 
 def _strings(payload: object) -> Iterator[str]:
-    """Every string value and every key of a JSON value, iteratively, so that nesting depth is
-    no limit."""
+    """Every string value and every key of a JSON value, and every number as JSON writes it
+    (never a boolean), iteratively, so that nesting depth is no limit."""
     stack = [payload]
     while stack:
         value = stack.pop()
         if isinstance(value, str):
             yield value
+        elif isinstance(value, int | float) and not isinstance(value, bool):
+            yield json.dumps(value)
         elif isinstance(value, dict):
             stack.extend(value)
             stack.extend(value.values())

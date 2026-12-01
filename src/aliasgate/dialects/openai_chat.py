@@ -7,8 +7,8 @@ Slot order, which placeholder numbering follows:
 
 1. each message in order: its `name` unless its role is `function`, then `content` (a string,
    or its `text` and `refusal` parts in order), then the assistant's `refusal`, then each of
-   its `tool_calls`, then the legacy `function_call`; the arguments of a call give every key
-   and every string value, each key right before its value;
+   its `tool_calls`, then the legacy `function_call`; the arguments of a call give every key,
+   every string value and every number, each key right before its value;
 2. `prediction.content`;
 3. if the policy says so, every `description` string inside `tools`, then inside the legacy
    `functions`, then inside `response_format`; then the schema values (`title`, `$comment`,
@@ -19,7 +19,9 @@ Slot order, which placeholder numbering follows:
 6. `prompt_cache_key`.
 
 Keys of tool-call arguments and of `metadata` are label slots, and are renamed in place. So are
-the `enum`, `const`, `default` and `examples` strings of schemas; schema keys never are.
+the numbers of tool-call arguments (integers and floats with an integral value, replaced by a
+string only when their text changes) and the `enum`, `const`, `default` and `examples` strings
+and numbers of schemas; schema keys never are.
 
 With the policy's `strip_user_location`, `web_search_options.user_location` is removed.
 

@@ -7,6 +7,23 @@ change the configuration or the command line.
 
 ## [Unreleased]
 
+### Changed
+
+- A number holding a detected value in tool-call arguments, a `tool_use` input, Anthropic
+  `input_examples` or the `enum`, `const`, `default` and `examples` values of a schema is sent
+  as the placeholder string (`{"customer": "[PHONE_1]"}`), and a tool call of the answer gives
+  the value back as a string. Integers and floats with an integral value are read; other
+  numbers are sent as written.
+- The leak audit searches every number of the body, so a number equal to a detected value in a
+  field forwarded unchanged (a `seed` equal to a phone number of the text) rejects the request
+  with `leak_audit_failed`.
+
+### Fixed
+
+- A card or a phone number written as a JSON number in tool-call arguments, a `tool_use` input,
+  Anthropic `input_examples` or the `enum`, `const`, `default` and `examples` values of a schema
+  was sent unchanged.
+
 ## [0.11.0] - 2026-11-30
 
 Rule leftovers that 0.10.0 forwarded in part. A URL is replaced together with every value that

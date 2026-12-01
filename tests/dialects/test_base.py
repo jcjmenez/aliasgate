@@ -1,5 +1,7 @@
 import ast
 import copy
+import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +17,7 @@ from aliasgate.dialects.base import (
     UnsupportedContentError,
     index_slot,
     key_slot,
+    number_text,
     restore_all_strings,
     schema_names,
     slots_for_json_strings,
@@ -45,6 +48,19 @@ def _strings_depth_first(value: Any) -> list[str]:
         return [s for item in value.values() for s in _strings_depth_first(item)]
     if isinstance(value, list):
         return [s for item in value for s in _strings_depth_first(item)]
+    return []
+
+
+def _texts_depth_first(value: Any) -> list[str]:
+    """Every string value and number text, depth-first; keys left out."""
+    if isinstance(value, str):
+        return [value]
+    if (text := _number(value)) is not None:
+        return [text]
+    if isinstance(value, dict):
+        return [s for item in value.values() for s in _texts_depth_first(item)]
+    if isinstance(value, list):
+        return [s for item in value for s in _texts_depth_first(item)]
     return []
 
 
@@ -339,13 +355,14 @@ def test_slots_for_keys_and_strings_gives_each_key_before_its_value_depth_first(
         "name",
         "Alice Johnson",
         "age",
+        "41",
         "flags",
         "empty",
         "last",
         "end",
     ]
     assert [slot.label for slot in slots] == [
-        True, False, True, False, True, False, True, True, True, True, False,
+        True, False, True, False, True, False, True, True, True, True, True, False,
     ]  # fmt: skip
 
 
@@ -356,6 +373,7 @@ def test_a_list_container_gives_its_strings_and_the_keys_of_its_objects() -> Non
         ("k", True),
         ("v", False),
         ("j", True),
+        ("1", True),
     ]
 
 
@@ -396,12 +414,12 @@ def test_renaming_keys_keeps_their_order_and_their_values() -> None:
     value: dict[str, Any] = {"Alice Johnson": "accepted", "b": inner, "c": 3}
     slots, finalizers = _key_and_string_slots(value)
     prepared = PreparedRequest(slots, finalizers)
-    assert prepared.texts() == ["Alice Johnson", "accepted", "b", "x", "1", "c"]
-    prepared.apply(["[PERSON_1]", "ok", "[B]", "x", "[ONE]", "c"])
+    assert prepared.texts() == ["Alice Johnson", "accepted", "b", "x", "1", "c", "3"]
+    prepared.apply(["[PERSON_1]", "ok", "[B]", "x", "[ONE]", "c", "3"])
     assert value == {"[PERSON_1]": "ok", "[B]": {"x": "[ONE]"}, "c": 3}
     assert list(value) == ["[PERSON_1]", "[B]", "c"]
     assert value["[B]"] is inner
-    assert prepared.texts() == ["[PERSON_1]", "ok", "[B]", "x", "[ONE]", "c"]
+    assert prepared.texts() == ["[PERSON_1]", "ok", "[B]", "x", "[ONE]", "c", "3"]
 
 
 class _Recording(dict[str, Any]):
@@ -494,7 +512,7 @@ def test_a_slot_is_a_text_slot_unless_it_says_it_is_a_label() -> None:
     assert Slot(get=lambda: "x", set=lambda value: None, label=True).label is True
 
 
-_KEYED_LEAVES = st.text() | st.integers() | st.booleans() | st.none()
+_KEYED_LEAVES = st.text() | st.integers() | st.floats(allow_nan=False) | st.booleans() | st.none()
 _LEVEL_1 = st.dictionaries(
     st.text(), _KEYED_LEAVES | st.lists(_KEYED_LEAVES, max_size=3), max_size=4
 )
@@ -504,9 +522,23 @@ _LEVEL_3 = st.dictionaries(
 )
 
 
+def _number(value: Any) -> str | None:
+    """The slot text of an integer or of a float with an integral value, as the spec says."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float) and math.isfinite(value) and value == int(value):
+        return str(int(value))
+    return None
+
+
 def _keys_and_strings_depth_first(value: Any) -> list[str]:
+    """Every key, string value and number text, depth-first, each key before its value."""
     if isinstance(value, str):
         return [value]
+    if (text := _number(value)) is not None:
+        return [text]
     if isinstance(value, dict):
         return [
             s for key, item in value.items() for s in [key, *_keys_and_strings_depth_first(item)]
@@ -516,14 +548,22 @@ def _keys_and_strings_depth_first(value: Any) -> list[str]:
     return []
 
 
-def _shape(value: Any) -> Any:
-    if isinstance(value, str):
+def _shape(value: Any, *, numbers_as_strings: bool = False) -> Any:
+    if isinstance(value, str) or (numbers_as_strings and _number(value) is not None):
         return str
     if isinstance(value, dict):
-        return ("object", [_shape(item) for item in value.values()])
+        return (
+            "object",
+            [_shape(item, numbers_as_strings=numbers_as_strings) for item in value.values()],
+        )
     if isinstance(value, list):
-        return ("array", [_shape(item) for item in value])
+        return ("array", [_shape(item, numbers_as_strings=numbers_as_strings) for item in value])
     return value
+
+
+def _same_json(a: Any, b: Any) -> bool:
+    """Equal values of the same JSON types: `1`, `1.0` and `True` all differ."""
+    return json.dumps(a) == json.dumps(b)
 
 
 @given(_LEVEL_3)
@@ -535,12 +575,12 @@ def test_property_key_and_string_slots_round_trip_and_rename_every_key_in_order(
     prepared = PreparedRequest(slots, finalizers)
     assert prepared.texts() == _keys_and_strings_depth_first(original)
     prepared.apply(prepared.texts())
-    assert value == original
+    assert _same_json(value, original)
     assert _keys_and_strings_depth_first(value) == _keys_and_strings_depth_first(original)
     new_texts = [f"[SLOT_{number}]" for number in range(1, len(slots) + 1)]
     prepared.apply(new_texts)
     assert _keys_and_strings_depth_first(value) == new_texts
-    assert _shape(value) == _shape(original)
+    assert _shape(value) == _shape(original, numbers_as_strings=True)
 
 
 # Schema values (slice 22)
@@ -594,6 +634,7 @@ def test_titles_and_comments_are_text_slots_and_schema_values_are_label_slots() 
         ("a title", False),
         ("a comment", False),
         ("first", True),
+        ("3", True),
         ("second", True),
         ("a const", True),
         ("a default", True),
@@ -601,7 +642,7 @@ def test_titles_and_comments_are_text_slots_and_schema_values_are_label_slots() 
     ]
 
 
-def test_numbers_booleans_nulls_and_a_title_that_is_not_a_string_are_never_slots() -> None:
+def test_integer_schema_values_are_slots_and_booleans_nulls_fractions_and_a_title_are_not() -> None:
     schema: dict[str, Any] = {
         "title": 5,
         "$comment": ["not a string"],
@@ -611,8 +652,8 @@ def test_numbers_booleans_nulls_and_a_title_that_is_not_a_string_are_never_slots
         "examples": True,
     }
     original = copy.deepcopy(schema)
-    assert slots_for_schema_values(schema) == []
-    assert schema == original
+    assert _schema_slots(schema) == [("1", True), ("7", True)]
+    assert _same_json(schema, original)
 
 
 def test_schema_value_slots_write_back_where_they_were_read() -> None:
@@ -791,6 +832,8 @@ def test_a_deep_value_inside_a_schema_value_does_not_exhaust_the_stack() -> None
 def _value_strings(value: Any) -> list[str]:
     if isinstance(value, str):
         return [value]
+    if (text := _number(value)) is not None:
+        return [text]
     if isinstance(value, dict):
         return [
             text
@@ -891,17 +934,190 @@ def test_property_schema_value_slots_are_the_titles_comments_and_values_and_noth
     assert [(slot.get(), slot.label) for slot in slots] == expected
     for slot in slots:
         slot.set(slot.get())
-    assert schema == original
+    assert _same_json(schema, original)
     markers = [f"[SLOT_{number}]" for number in range(1, len(slots) + 1)]
     for slot, marker in zip(slots, markers, strict=True):
         slot.set(marker)
-    before, after = _strings_depth_first(original), _strings_depth_first(schema)
+    before, after = _texts_depth_first(original), _texts_depth_first(schema)
     pairs = enumerate(zip(before, after, strict=True))
     changed = [index for index, (old, new) in pairs if old != new]
     assert [after[index] for index in changed] == markers
     assert [before[index] for index in changed] == [text for text, _ in expected]
     assert _keys(schema) == _keys(original)
-    assert _shape(schema) == _shape(original)
+    assert _shape(schema, numbers_as_strings=True) == _shape(original, numbers_as_strings=True)
+
+
+# Numbers (slice 26)
+
+
+@pytest.mark.parametrize(
+    ("value", "text"),
+    [
+        (612345678, "612345678"),
+        (-612345678, "-612345678"),
+        (0, "0"),
+        (612345678.0, "612345678"),
+        (-0.0, "0"),
+        (1e16, "10000000000000000"),
+    ],
+)
+def test_an_integer_or_an_integral_float_reads_as_its_integer_text(
+    value: object, text: str
+) -> None:
+    assert number_text(value) == text
+
+
+@pytest.mark.parametrize(
+    "value",
+    [True, False, 3.5, math.nan, math.inf, -math.inf, None, "612345678", [1], {"a": 1}],
+    ids=repr,
+)
+def test_booleans_fractions_nan_infinities_and_non_numbers_have_no_number_text(
+    value: object,
+) -> None:
+    assert number_text(value) is None
+
+
+def test_numbers_are_label_slots_right_after_their_key_or_in_their_list_position() -> None:
+    value: dict[str, Any] = {
+        "a": 1,
+        "b": [2, "x", True, None, 3.5, 4.0],
+        "c": {"d": 612345678},
+    }
+    slots, _ = _key_and_string_slots(value)
+    assert [(slot.get(), slot.label) for slot in slots] == [
+        ("a", True),
+        ("1", True),
+        ("b", True),
+        ("2", True),
+        ("x", False),
+        ("4", True),
+        ("c", True),
+        ("d", True),
+        ("612345678", True),
+    ]
+
+
+def test_a_number_is_rewritten_only_when_its_text_changes() -> None:
+    value: dict[str, Any] = {"a": 1, "b": [2, "x", True, None, 3.5, 4.0], "c": {"d": 612345678}}
+    original = copy.deepcopy(value)
+    slots, finalizers = _key_and_string_slots(value)
+    prepared = PreparedRequest(slots, finalizers)
+    prepared.apply(prepared.texts())
+    assert _same_json(value, original)
+    assert isinstance(value["b"][5], float)
+    texts = prepared.texts()
+    texts[texts.index("612345678")] = "[PHONE_1]"
+    prepared.apply(texts)
+    assert _same_json(value, {"a": 1, "b": [2, "x", True, None, 3.5, 4.0], "c": {"d": "[PHONE_1]"}})
+    assert slots[-1].get() == "[PHONE_1]"
+
+
+def test_a_negative_number_keeps_its_sign_in_the_text_it_is_replaced_by() -> None:
+    value: dict[str, Any] = {"phone": -612345678}
+    slots, finalizers = _key_and_string_slots(value)
+    assert slots[1].get() == "-612345678"
+    PreparedRequest(slots, finalizers).apply(["phone", "-[PHONE_1]"])
+    assert value == {"phone": "-[PHONE_1]"}
+
+
+def test_a_replaced_number_keeps_its_value_when_its_key_is_renamed_too() -> None:
+    value: dict[str, Any] = {"612345678": 612345678, "qty": 2}
+    slots, finalizers = _key_and_string_slots(value)
+    prepared = PreparedRequest(slots, finalizers)
+    assert prepared.texts() == ["612345678", "612345678", "qty", "2"]
+    prepared.apply(["[PHONE_1]", "[PHONE_1]", "qty", "2"])
+    assert _same_json(value, {"[PHONE_1]": "[PHONE_1]", "qty": 2})
+
+
+def test_skip_under_skips_strings_only_and_a_number_under_it_is_a_slot() -> None:
+    value: dict[str, Any] = {"description": 612345678, "other": {"description": "skipped"}}
+    slots, _ = _key_and_string_slots(value, skip_under="description")
+    assert [(slot.get(), slot.label) for slot in slots] == [
+        ("description", True),
+        ("612345678", True),
+        ("other", True),
+        ("description", True),
+    ]
+
+
+def test_schema_value_numbers_are_label_slots_in_walk_order() -> None:
+    schema: dict[str, Any] = {
+        "title": 5,
+        "const": 612345678,
+        "default": 4111111111111111.0,
+        "enum": ["a", 912345678, 3.5, False],
+        "examples": [{"phone": 34612345678, "description": 1, "note": "n"}, None],
+        "properties": {"p": {"enum": [7]}},
+    }
+    original = copy.deepcopy(schema)
+    assert _schema_slots(schema) == [
+        ("612345678", True),
+        ("4111111111111111", True),
+        ("a", True),
+        ("912345678", True),
+        ("34612345678", True),
+        ("1", True),
+        ("n", True),
+        ("7", True),
+    ]
+    slots = slots_for_schema_values(schema)
+    for slot in slots:
+        slot.set(slot.get())
+    assert _same_json(schema, original)
+    slots[0].set("[PHONE_1]")
+    slots[1].set("[CREDIT_CARD_1]")
+    assert schema["const"] == "[PHONE_1]"
+    assert schema["default"] == "[CREDIT_CARD_1]"
+
+
+def test_the_string_walkers_still_give_strings_only() -> None:
+    value: dict[str, Any] = {
+        "description": "d",
+        "n": 612345678,
+        "list": [1, {"description": 2}, "s"],
+    }
+    assert [slot.get() for slot in slots_for_json_strings(value)] == ["d", "s"]
+    assert [slot.get() for slot in slots_for_key_strings(value, "description")] == ["d"]
+
+
+def _slot_kinds(value: Any) -> list[tuple[str, str]]:
+    """(kind, text) of every slot `slots_for_keys_and_strings` must give, in order."""
+    if isinstance(value, str):
+        return [("string", value)]
+    if (text := _number(value)) is not None:
+        return [("number", text)]
+    if isinstance(value, dict):
+        return [pair for key, item in value.items() for pair in [("key", key), *_slot_kinds(item)]]
+    if isinstance(value, list):
+        return [pair for item in value for pair in _slot_kinds(item)]
+    return []
+
+
+def _replace_numbers(value: Any, marker: str) -> Any:
+    if _number(value) is not None:
+        return marker
+    if isinstance(value, dict):
+        return {key: _replace_numbers(item, marker) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_replace_numbers(item, marker) for item in value]
+    return value
+
+
+@given(_CONTAINERS)
+def test_property_number_slots_are_the_numbers_and_only_a_changed_text_is_written(
+    container: Any,
+) -> None:
+    original = copy.deepcopy(container)
+    slots, finalizers = _key_and_string_slots(container)
+    prepared = PreparedRequest(slots, finalizers)
+    kinds = _slot_kinds(original)
+    assert [(kind, slot.get()) for (kind, _), slot in zip(kinds, slots, strict=True)] == kinds
+    assert [slot.label for slot in slots] == [kind != "string" for kind, _ in kinds]
+    prepared.apply(prepared.texts())
+    assert _same_json(container, original)
+    prepared.apply(["[X]" if kind == "number" else text for kind, text in kinds])
+    assert _same_json(container, _replace_numbers(original, "[X]"))
 
 
 _FORBIDDEN_IMPORTS = ("aliasgate.proxy", "httpx", "starlette", "socket", "urllib", "os", "io")
