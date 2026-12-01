@@ -114,6 +114,16 @@ loads every file from one pinned revision would close that gap.
 Let the operator list tools whose arguments must not receive restored values (for example a URL
 fetcher), to limit the exfiltration path described in the threat model, risk 4.
 
+**Cut into [slice 27](slice-27-tool-restore-policy.md)** (2026-12-01). A reproduction through the
+gateway, six answers calling `fetch_url` and `lookup_customer` with `[EMAIL_1]` on both routes,
+streamed and not, found every call restored. Slice 27 adds `policy.tool_arguments`, a default
+(`restore` or `placeholders`) and exact-name exceptions; a call the policy does not restore
+reaches the client with its placeholders. Still open after it:
+
+- Glob patterns for tool names, per-argument and per-entity-type policies.
+- The next turn sends the kept placeholders back as `LITERAL` entities, so the model no longer
+  sees which value an argument held; recognising them would need state between requests.
+
 ## 9. More rule coverage
 
 National identifiers and tax numbers of other countries, passport numbers, licence plates,
