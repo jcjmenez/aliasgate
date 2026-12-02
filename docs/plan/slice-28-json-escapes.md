@@ -206,9 +206,18 @@ Other findings:
 - **The artefact check** compares a span that cuts an escape with every moved span. Moved spans
   may overlap each other (two detectors), so `_Bounds`, which assumes disjoint spans, does not
   fit; the check runs only for spans that cut an escape, which are few.
+- **Texts without escapes cost what they did.** The first push failed CI on Python 3.12: the
+  timing test `test_organisation_words_nobody_detected_are_searched_once_per_text` took 15.2 s
+  against its 15 s limit, because step 2b and propagation built and sorted a list of matches
+  and decoded a surface for each of the million entity and text pairs. A text without escapes
+  now has `None` as its decoded form; propagation keeps the original loop over `finditer` for
+  it, and name linking picks each text's search function once (`_occurrence` as before, or
+  `_decoded_occurrence`). Measured under coverage, the two timing tests take 3.07 s and 2.20 s,
+  against 3.04 s and 2.17 s on `main`.
 - **Helpers.** `engine._surface` (decoded, or as written for a `LITERAL`),
-  `engine._decoded_surface`, `engine._matches` (both forms, moved, in order), `engine._overlap`
-  and `audit._forms`.
+  `engine._decoded_surface`, `engine._decoded_or_none`, `engine._matches` (both forms, moved,
+  in order), `engine._overlap`, `engine._propagate` (one match of step 3), `engine._alone` (one
+  match of step 2b), `_NameLinker._decoded_occurrence` and `audit._forms`.
 - **Proxy tests in one new file.** `tests/proxy/test_app_escapes.py` runs every row of the
   reproduction on both routes, as a tool result and pasted, against an upstream that echoes the
   placeholders it receives, and judges what reached it with its own decoder of JSON escapes. The
