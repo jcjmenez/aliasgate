@@ -232,9 +232,7 @@ keys use NFKC and full case folding. Variants that share an entity's key but not
 are not replaced: `STRASSE` for `Straße`, a decomposed `é`, full-width letters. The leak audit
 catches them, so such a request is rejected rather than leaked. Replacing them instead needs
 matching on normalised, case-folded text and mapping the offsets back to the original. NFKC
-composes across characters, so this cannot be done one character at a time. The audit also
-cannot see a value that is JSON-escaped inside a string (`P\u00e9rez` in a tool result that
-is itself a JSON document).
+composes across characters, so this cannot be done one character at a time.
 
 **JSON escapes cut into [slice 28](slice-28-json-escapes.md)** (2026-12-01). A reproduction
 through the gateway found the gap wider than the audit: a value written with JSON escapes inside

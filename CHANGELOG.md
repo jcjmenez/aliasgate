@@ -7,6 +7,19 @@ change the configuration or the command line.
 
 ## [Unreleased]
 
+### Fixed
+
+- A value written with JSON string escapes inside a text was forwarded whole or in part: a
+  dictionary term or an email written with `\uXXXX` (`Jos\u00e9 P\u00e9rez`, as Python's
+  `json.dumps` writes tool results by default), and an IBAN, an identity number or a name right
+  after a `\n` or `\t` written as two characters. Every text is now also read with its escapes
+  decoded, up to eight levels for nested documents; a value found in either form is replaced
+  whole, escapes included, and restored in the answer as the characters they stand for.
+- The leak audit searches each string with its JSON escapes decoded too, so such a value in a
+  field forwarded unchanged rejects the request.
+- A placeholder written with escapes (`[PERSON\u005f1]`) is replaced as a literal, like one
+  written plainly, instead of being forwarded.
+
 ## [0.13.0] - 2026-12-01
 
 Per-tool restore policy. `policy.tool_arguments` chooses which tool calls of an answer get

@@ -464,3 +464,42 @@ def test_a_numeric_model_is_searched_as_a_number_not_compared_whole() -> None:
         {"model": 612345678}, _mapping(*_PHONE), min_length=3, whole_fields=("model",)
     )
     assert result == AuditResult(1, ("PHONE",))
+
+
+# Values written with JSON escapes (slice 28) -------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Jos\\u00e9 P\\u00e9rez",
+        "note:\\nJuan Ruiz",
+        "id\\tJuan Ruiz",
+        '{\\"customer\\": \\"Jos\\\\u00e9 P\\\\u00e9rez\\"}',
+    ],
+    ids=["unicode-escapes", "after-line-break", "after-tab", "nested-document"],
+)
+def test_an_entity_written_with_escapes_in_an_unread_field_is_reported(text: str) -> None:
+    mapping = _mapping(("PERSON", "José Pérez"), ("PERSON", "Juan Ruiz"))
+    body = {"messages": [{"role": "user", "content": "[PERSON_1]"}], "x_note": text}
+    assert audit_outbound(body, mapping, min_length=3).leaked_entities == 1
+
+
+def test_an_escaped_key_holding_an_entity_is_reported() -> None:
+    body = {"x_note": {"Jos\\u00e9 P\\u00e9rez": 1}}
+    result = audit_outbound(body, _mapping(("PERSON", "José Pérez")), min_length=3)
+    assert result == AuditResult(1, ("PERSON",))
+
+
+@pytest.mark.parametrize(
+    "text", ["Jos\\u00e9 Ruiz", "line one\\nline two", "C:\\\\Users\\\\[PERSON_1]", "\\u00e9"]
+)
+def test_escapes_without_an_entity_are_not_reported(text: str) -> None:
+    mapping = _mapping(("PERSON", "José Pérez"), ("PERSON", "Juan Ruiz"))
+    assert audit_outbound({"x_note": text}, mapping, min_length=3).leaked_entities == 0
+
+
+def test_a_value_that_decoding_would_hide_is_still_found_in_the_string_as_written() -> None:
+    # Decoded, \b is a backspace and `bob` disappears; the string as written still holds it.
+    body = {"x_note": "C:\\Users\\bob"}
+    assert audit_outbound(body, _mapping(("PERSON", "Bob")), min_length=3).leaked_entities == 1

@@ -318,6 +318,14 @@ Detection runs in layers, and where two results overlap, the higher layer wins: 
 literals already in the text, then dictionaries, then rules, then ML, then propagation. Measure
 the effect of a change with the [evaluation harness](evaluation.md) on samples of your own data.
 
+Every text is also read with its JSON escapes decoded, because tool results and pasted
+documents are often JSON written by a program: Python's `json.dumps` writes `José Pérez` as
+`Jos\u00e9 P\u00e9rez` and a line break as `\n`, which would otherwise hide a dictionary term,
+break the word boundary of an IBAN written right after `\n`, or cut an email in two. A value
+found in either form is replaced whole, escapes included (`{"customer": "[PERSON_1]"}`), and a
+document nested inside another is decoded up to eight levels. A text without escapes is read
+once, as before.
+
 ### 6.1 Entity types
 
 `detection.rules.enabled_types` selects the rules. The defaults are `EMAIL`, `PHONE`, `IBAN`,
@@ -405,6 +413,9 @@ gateway refuses to start and names the install command.
   so a `window_words` the model cannot take stops the gateway before it serves a request.
 - **`cache_entries`** (4096). Conversations resend their history, so results are cached per
   text, in memory only, holding spans and no text. 0 disables the cache.
+- **Texts with escapes are read twice.** A text that holds JSON escapes, such as pasted code or
+  a JSON document with line breaks, is read as written and decoded (section 6), so the model
+  runs twice on it. The cache serves both forms when the history is resent.
 
 Measured on an Apple M5 Pro CPU: about 1.5 GB of resident memory per process, about 7 s to
 start with the model cached, and about 140 ms for 200 words. One inference runs at a time per
@@ -506,6 +517,9 @@ Set `detection.org_tokens: false` (or `ALIASGATE_DETECTION__ORG_TOKENS=false`) t
   not a leak, and it is counted (`aliasgate_unresolved_placeholders_total`).
 - **Case variants merge.** `ACME` and `Acme` in one request are one entity, restored as the
   form seen first.
+- **Escaped values come back decoded.** A value that a tool result wrote with JSON escapes
+  (`Jos\u00e9 P\u00e9rez`) is restored in the answer as the characters they stand for
+  (`José Pérez`), and it is the same entity as the plain value elsewhere in the request.
 - **Aliases are linked.** A dictionary term and its aliases reach the model as one number with
   variant letters (`[ORG_1]`, `[ORG_1_B]`), and each is restored as written. A model may write
   the placeholder of another variant, such as `[ORG_1]` where the user wrote `Globex`; the user
@@ -690,7 +704,9 @@ NFKC normalisation and case folding. A word of a person's name that nobody detec
 and that is a common word is searched only where it starts with an upper-case letter, as it is
 replaced, so `la mesa` next to `Pedro Mesa` is not reported. Any other word of a person's name
 is searched in every case. A term is never found in front of `'t` that ends a word, so `Don't`
-is not reported for `Don`. If one is found, the request is rejected with
+is not reported for `Don`. Each string that holds JSON escapes is also searched with them
+decoded, so `mar\u00eda@example.com` in a field the gateway forwards unchanged is found for
+`maría@example.com`. If one is found, the request is rejected with
 `leak_audit_failed` and nothing is sent. It is on by default (`policy.leak_audit`).
 
 After restoring, placeholders in the answer that are not in the request's mapping are left as

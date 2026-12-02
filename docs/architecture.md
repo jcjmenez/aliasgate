@@ -21,7 +21,7 @@ Three layers, with dependencies pointing only downwards:
 
 | Layer | Package | Knows about | Must not know about |
 |---|---|---|---|
-| Core | `aliasgate.types`, `placeholders`, `mapping`, `names`, `common_words`, `terms`, `resolve`, `engine`, `stream`, `audit`, `detectors.*` | Strings and spans (`audit` walks any JSON value, without knowing its shape) | Provider JSON shapes, HTTP |
+| Core | `aliasgate.types`, `placeholders`, `mapping`, `names`, `common_words`, `terms`, `escapes`, `resolve`, `engine`, `stream`, `audit`, `detectors.*` | Strings and spans (`audit` walks any JSON value, without knowing its shape) | Provider JSON shapes, HTTP |
 | Dialects | `aliasgate.dialects.*` | The JSON shape of one provider API | HTTP, sockets |
 | Proxy | `aliasgate.proxy.*`, `config`, `cli`, `metrics` | HTTP, configuration, wiring | Detection internals |
 | Evaluation | `aliasgate.eval.*` | The core, plus configuration and wiring (`config`, `factory`) to build the engine as the gateway does | HTTP, dialects |
@@ -188,14 +188,17 @@ class BatchStats:                       # for metrics: counts and timings, never
 detector that found it, `"propagation"` for propagated ones.
 
 `analyze` returns, for each text, the spans `pseudonymize` replaces, sorted by `start`, without
-replacing them. Each span keeps its detector's score, source and priority but carries the type
-of the entity it is replaced as (that of the entity's first occurrence); propagated spans have
-source `"propagation"`. Both methods are views of one private analysis (detection, placeholder
+replacing them, as ranges of the text as given, also for a value found in its decoded form.
+Each span keeps its detector's score, source and priority but carries the type of the entity it
+is replaced as (that of the entity's first occurrence); propagated spans have source
+`"propagation"`. Both methods are views of one private analysis (detection, placeholder
 assignment, propagation), so they cannot disagree. The evaluation harness uses `analyze`. The mapping and its entities
 cannot be pickled or copied, and their state cannot be read (security invariant 3).
 
 Processing the request as one batch is what makes consistency and determinism possible: the
-numbering depends only on the content and order of the texts.
+numbering depends only on the content and order of the texts. Every text is analysed in two
+forms, as written and with its JSON escapes decoded (§4.6); a text without escapes is analysed
+once, as before.
 
 `contextual` detectors need the text around a value; today that is the ML detector, which the
 factory passes there. They run after `detectors`, on every text whose index is not in `labels`.
@@ -287,14 +290,15 @@ table and appear in no repr.
 
 Given `texts[0..n)`:
 
-1. **Detect.** For each text, run every detector, concatenate the spans, drop allow-listed
-   spans and the role-word and tool-name spans of contextual detectors (section 3.2), absorb
-   URL groups and resolve overlaps (section 3.3).
+1. **Detect.** For each text, run every detector, on the text and on its decoded form (§4.6),
+   concatenate the spans, drop allow-listed spans and the role-word and tool-name spans of
+   contextual detectors (section 3.2), absorb URL groups and resolve overlaps (section 3.3).
 2. **Collect entities and assign placeholders.** Walk the texts in order and the resolved spans
    by `start`. For each span compute the key; the first time a key is seen, record the entity
    `(key, entity_type, surface)` and assign it `[TYPE_N]`, where `N` is the next unused number
    for that type, or, for a span with a link, the placeholder the link's group gives it
-   (section 4.2). Numbers and variant letters therefore follow the order of first
+   (section 4.2). A span's surface is the decoded form of its range (§4.6). Numbers and variant
+   letters therefore follow the order of first
    **detection** or, for a name token, name part, distinctive word or bare name that nobody
    detected, the order of its first occurrence on its own once its person or organisation exists
    (step 2b). Propagation (step 3) never influences them.
@@ -338,9 +342,9 @@ Given `texts[0..n)`:
      (`common_words.COMMON_WORDS`, a fixed list of 639 English and Spanish keys such as `and`,
      `para`, `brown` and `rubio`, the six role words of §3.2 included), its key is not the key
      of an identifier of the batch (slice 24: `canal` of `Ana Canal` with a property `canal`),
-     and `word` starts with an upper-case or title-case letter. A candidate occurs on its own at a match of
-     `build_term_pattern(word)` in one of the texts
-     `0..i` whose `normalize_key` equals the candidate, that overlaps no span resolved for that
+     and `word` starts with an upper-case or title-case letter. A candidate occurs on its own
+     at a match of `build_term_pattern(word)` in one of the texts `0..i`, or in its decoded form
+     (§4.6), whose `normalize_key` equals the candidate, that overlaps no span resolved for that
      text in step 1, and that starts with an upper-case or title-case letter (`str.isupper` or
      `str.istitle` of its first character), unless the candidate is lower-case eligible, which
      occurs on its own in any case. The candidates that occur on their own are assigned in the
@@ -414,7 +418,8 @@ Given `texts[0..n)`:
    (`(?!\w|['’]t(?!\w))`), compile with `re.IGNORECASE`. A whole term is thus never followed by a
    word character, nor by `'t` or `’t` that ends a word, so `Don` does not match in `Don't` and
    `Can` not in `can't`, while `Don's` and `Don.` still match. The dictionary and both searches
-   of the leak audit (§8) use the same two boundaries. Search every text. Each match that
+   of the leak audit (§8) use the same two boundaries. Search every text and its decoded form
+   (§4.6). Each match that
    does not overlap an already resolved span is added as a span with `source="propagation"`,
    `priority=20`, `score=1.0`, the entity's type, and a direct reference to the entity (do not
    re-derive the key from the matched text). Process entities longest canonical surface
@@ -454,6 +459,59 @@ Conversations resend their whole history on every turn. `CachedDetector` (`detec
 wraps an expensive detector with a bounded, thread-safe LRU cache keyed by
 `sha256(fingerprint + text)`, where the fingerprint identifies the detector configuration. The
 cache stores spans, never text, and lives in process memory only.
+
+### 4.6 Text written with JSON escapes
+
+A tool result is often a JSON document serialised into one string, and Python's `json.dumps`
+writes `é` as `\u00e9` and a line break as `\n` by default. Read as plain characters, such a
+text hides its values: `Jos\u00e9 P\u00e9rez` does not match `José Pérez`, the `n` of a `\n`
+written right before a value breaks its word boundary (`IBAN:\nES91 …`), and an email with
+escaped letters is found only from inside its last escape on. The provider's model reads the
+escapes without effort. So the engine reads every text in two forms (`escapes.py`, slice 28):
+
+```python
+MAX_LEVELS: Final = 8
+
+@dataclass(frozen=True, slots=True)
+class Decoded:
+    text: str                                        # the decoded form; repr hides it
+    @property
+    def changed(self) -> bool: ...                   # whether anything decoded
+    def original(self, start: int, end: int) -> tuple[int, int]: ...
+    def inside_escape(self, position: int) -> bool: ...
+
+def decode(text: str) -> Decoded: ...
+```
+
+- **The decoded form.** One level replaces each JSON string escape (`\"`, `\\`, `\/`, `\b`,
+  `\f`, `\n`, `\r`, `\t`, `\uXXXX`, a surrogate pair as one character) by its character, and
+  leaves everything else as written: a backslash before any other character, an incomplete
+  `\u`, a trailing backslash, and a lone surrogate, which a JSON string cannot carry alone and
+  Python cannot encode. A document inside a string field of another document needs a second
+  level (`\\u00e9`), so levels repeat while one decodes anything, at most `MAX_LEVELS` (8):
+  `\u005c` decodes to a backslash, so a chain of `u005c` adds a level every five characters,
+  and without a cap decoding would cost the square of the text's length. Each character of the
+  decoded form comes from one range of the text (`original`), composed across levels. A text
+  without a decodable escape is its own decoded form, and nothing below changes for it.
+- **Detection** (step 1). Every detector the text gets runs on both forms; the spans of the
+  decoded form are moved to the ranges they came from. A span of the text as written that
+  starts or ends strictly inside a decoded escape sequence, and that a moved span overlaps, is
+  dropped: it read the escape as characters (`nana.ruiz@example.com` for
+  `\nana.ruiz@example.com`). Then allow list, contextual filter, URL absorption and overlap
+  resolution run on all spans together. Detecting on the decoded form only would lose what a
+  backslash in a path or in code hides (`C:\Users\bob`, where `\b` decodes to a backspace).
+- **Surfaces** (step 2). A span's surface is the decoded form of its range, and its key is
+  made from that, so a value written plainly and with escapes is one entity, and the answer
+  restores `José Pérez`. A `LITERAL` keeps its range as written, so that it restores byte for
+  byte: a placeholder written with escapes (`[PERSON\u005f1]`), found in the decoded form,
+  becomes `[LITERAL_1]` and restores as written.
+- **Name linking and propagation** (steps 2b and 3) search both forms; a match of the decoded
+  form is moved to its range, and its case and key are read on its decoded surface.
+- **Replacement** (step 4) replaces the range of the text as written, escape sequences
+  included, with the placeholder, which needs no escape inside any JSON string.
+- **Cost.** Detection runs twice on a text that holds an escape sequence, the ML layer
+  included. The detection cache keeps the decoded form under its own key. Decoding is linear
+  in the text's length per level, and a text without a backslash costs one search.
 
 ## 5. Placeholders and restoration
 
@@ -767,7 +825,7 @@ Exceptions are logged by class name only, and the JSON formatter never renders a
 
 | Check | When | On failure |
 |---|---|---|
-| **Outbound leak audit**: for every non-`LITERAL` entity in the mapping whose key length is ≥ `min_propagation_length`, no **string value, no key and no number anywhere in the outbound body** (not only the slots; a number as `json.dumps` writes it, never a boolean) contains it, either by the propagation pattern of §4.3 step 3 (whole-term boundaries, case-insensitive) or by its key, with the same boundaries, in the NFKC-normalised, case-folded string; a `capitalised` entity only by a match of the pattern that starts with an upper-case or title-case letter. The string value of the top-level `model` is compared as a whole value instead: it holds an entity only when its key equals the entity's key | after the slots are written, before forwarding | reject with 500 `leak_audit_failed`, nothing is forwarded, metric `aliasgate_leak_audit_failures_total` |
+| **Outbound leak audit**: for every non-`LITERAL` entity in the mapping whose key length is ≥ `min_propagation_length`, no **string value, no key and no number anywhere in the outbound body** (not only the slots; a number as `json.dumps` writes it, never a boolean), nor the decoded form of one that holds JSON escapes (§4.6), contains it, either by the propagation pattern of §4.3 step 3 (whole-term boundaries, case-insensitive) or by its key, with the same boundaries, in the NFKC-normalised, case-folded string; a `capitalised` entity only by a match of the pattern that starts with an upper-case or title-case letter. The string value of the top-level `model` is compared as a whole value instead: it holds an entity only when its key equals the entity's key | after the slots are written, before forwarding | reject with 500 `leak_audit_failed`, nothing is forwarded, metric `aliasgate_leak_audit_failures_total` |
 | **Unresolved placeholders**: tolerant matches in the response not present in the mapping | after restoring | pass through unchanged, metric `aliasgate_unresolved_placeholders_total` |
 
 The audit searches both ways because the two notions of "the same value" differ. The term
@@ -846,6 +904,7 @@ base URLs may carry a base path (§7).
 | A URL absorbs every span that overlaps it, of any detector, directly or through other spans (slice 25) | Bringing back the spans inside a URL that loses an overlap; merging every partial overlap of every type | With `URL` enabled the operator asked for URLs to be replaced, and since slice 14 the rule detector does not report the values inside a URL, so a URL that loses forwards them. Bringing them back still forwards the rest of the URL, and part of a value the URL beats (`612 345 678` after `/call/+34`). Merging everything would change the ML and dictionary results in every text. |
 | A number holding a detected value in tool-call arguments, tool inputs, input examples and schema values becomes the placeholder string; integers and integral floats are read; the audit searches every number of the body (slice 26) | Rejecting such requests; reading floats with a fraction; restoring the number's type in the answer | Rejecting would block every later turn of a conversation whose history holds an id the rules take for a phone number or a card (about four in ten random 9- or 10-digit integers, one in ten 13- to 19-digit ones). The digits after a decimal point pass the Luhn check one time in ten, so reading them would replace vector and coordinate values. Restoring the type needs per-entity provenance in the mapping and quote handling in the stream restorers, and string values come back as strings today. |
 | A per-tool restore policy: a default (`restore` or `placeholders`) and exact-name exceptions; a call the policy does not restore keeps its placeholders (slice 27) | A deny list only; glob patterns for tool names; rejecting the answer or dropping the call | An allow list makes a tool added later start protected; a pattern can cover tools nobody meant; placeholders already keep the values from the tool without ending the conversation, while a dropped call leaves the model waiting for a result. |
+| Every text is read as written and with its JSON escapes decoded, up to eight levels; a value found in either form is replaced in the text as written and gets the decoded surface; the audit searches decoded forms too (slice 28) | The decoded form only; one level; decoding only texts that parse as JSON; restoring the form as written | The decoded form only loses what a backslash in a path or in code hides (`C:\Users\bob`); nested documents need more than one level, and the cap keeps a chain of `\u005c` from costing the square of its length; a document cut into a string (a truncated tool result, JSON inside prose) does not parse; the decoded surface makes the plain and the escaped value one entity. |
 | Python | Go or Rust | The detection ecosystem (GLiNER, Presidio, transformers) is Python. Detection dominates latency, not the proxy. |
 | Starlette + httpx | LiteLLM plugin only | Independent correctness; adapter possible later. |
 | Reject unknown endpoints and uninspectable content | Forward unchanged | Fail closed is the only safe default for this product. |
