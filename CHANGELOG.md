@@ -7,6 +7,12 @@ change the configuration or the command line.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-03
+
+JSON escapes. A value written with JSON string escapes inside a text (`\uXXXX`, or a `\n`
+written as two characters) is found and replaced whole, and the leak audit searches every
+string with its escapes decoded too.
+
 ### Fixed
 
 - A value written with JSON string escapes inside a text was forwarded whole or in part: a
@@ -376,7 +382,8 @@ it has not run in production yet. Read the threat model before relying on it.
   offline), non-root, with no configuration inside.
 - Documentation: usage, deployment, architecture, threat model, evaluation.
 
-[Unreleased]: https://github.com/jcjmenez/aliasgate/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/jcjmenez/aliasgate/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/jcjmenez/aliasgate/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/jcjmenez/aliasgate/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/jcjmenez/aliasgate/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/jcjmenez/aliasgate/compare/v0.10.0...v0.11.0
