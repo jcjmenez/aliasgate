@@ -35,7 +35,8 @@ def audit_outbound(
 
     Every string value, every key and every number (as JSON writes it, booleans excepted) is
     searched, wherever it is, so a field or key no dialect processes is caught too, and so is
-    the decoded form of each one that holds JSON escapes (architecture §4.6). `LITERAL`
+    the decoded form of each one that holds JSON escapes, percent escapes or HTML character
+    references (architecture §4.6). `LITERAL`
     entities and entities whose key is shorter than `min_length` are skipped. An entity is
     found when its whole-term pattern matches (case-insensitive, flexible whitespace, as
     propagation searches), or when its key matches the string after NFKC normalisation and
@@ -95,7 +96,7 @@ def _split_whole(payload: object, whole_fields: Collection[str]) -> tuple[object
 
 
 def _forms(text: str) -> tuple[str, ...]:
-    """A string, and its decoded form when it holds JSON escapes."""
+    """A string, and its decoded form when it holds escapes or encodings."""
     decoded = decode(text)
     return (text, decoded.text) if decoded.changed else (text,)
 

@@ -503,3 +503,31 @@ def test_a_value_that_decoding_would_hide_is_still_found_in_the_string_as_writte
     # Decoded, \b is a backspace and `bob` disappears; the string as written still holds it.
     body = {"x_note": "C:\\Users\\bob"}
     assert audit_outbound(body, _mapping(("PERSON", "Bob")), min_length=3).leaked_entities == 1
+
+
+# Values written with percent-encoding or HTML character references (slice 29) ---------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://example.com/?who=Jos%C3%A9%20P%C3%A9rez",
+        "?who=Jos%C3%A9+P%C3%A9rez&x=1",
+        "<td>Jos&eacute;&nbsp;P&eacute;rez</td>",
+        "<td>Jos&#233; P&#xE9;rez</td>",
+        "Jos&amp;#233; P&amp;#233;rez",
+    ],
+    ids=["percent", "form", "named", "numeric", "escaped-twice"],
+)
+def test_an_entity_written_with_encodings_in_an_unread_field_is_reported(text: str) -> None:
+    mapping = _mapping(("PERSON", "José Pérez"), ("PERSON", "Juan Ruiz"))
+    body = {"messages": [{"role": "user", "content": "[PERSON_1]"}], "x_note": text}
+    assert audit_outbound(body, mapping, min_length=3).leaked_entities == 1
+
+
+@pytest.mark.parametrize(
+    "text", ["?who=Jos%C3%A9%20Ruiz", "R&amp;D 50%25", "Jos&eacute; Ruiz", "%5BPERSON_1%5D"]
+)
+def test_encodings_without_an_entity_are_not_reported(text: str) -> None:
+    mapping = _mapping(("PERSON", "José Pérez"), ("PERSON", "Juan Ruiz"))
+    assert audit_outbound({"x_note": text}, mapping, min_length=3).leaked_entities == 0

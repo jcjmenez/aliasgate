@@ -1,12 +1,14 @@
 import string
+import sys
 import time
+import unicodedata
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
 from aliasgate.detectors.checksums import es_cif_valid, es_dni_valid, luhn_valid, us_ssn_plausible
-from aliasgate.detectors.rules import DEFAULT_RULE_TYPES, RuleDetector
+from aliasgate.detectors.rules import _SPACES, DEFAULT_RULE_TYPES, RuleDetector
 from aliasgate.resolve import resolve_overlaps
 from aliasgate.types import PRIORITY_RULE, Span
 
@@ -839,3 +841,40 @@ def test_a_pem_key_with_an_end_line_and_joined_chunks_is_unchanged() -> None:
 def test_spaces_before_the_line_break_after_a_begin_line_do_not_end_the_key() -> None:
     key = f"{PEM_BEGIN}   \n{PEM_BODY}"
     assert _found(DETECTOR, f"{key}\n\nThanks", "SECRET") == [key]
+
+
+# Unicode spaces between groups (slice 29) ---------------------------------------------------
+
+_UNICODE_SPACES = ["\u00a0", "\u202f", "\u2009"]
+
+
+@pytest.mark.parametrize("space", _UNICODE_SPACES, ids=["no-break", "narrow-no-break", "thin"])
+@pytest.mark.parametrize(
+    ("value", "entity_type"),
+    [
+        ("ES91 2100 0418 4502 0005 1332", "IBAN"),
+        ("4111 1111 1111 1111", "CREDIT_CARD"),
+        ("+34 612 345 678", "PHONE"),
+        ("X 1234567 L", "NATIONAL_ID"),
+    ],
+)
+def test_groups_separated_by_a_unicode_space_are_found_as_with_a_plain_space(
+    space: str, value: str, entity_type: str
+) -> None:
+    plain = f"Ref: {value}, thanks."
+    spaced = plain.replace(value, value.replace(" ", space))
+    expected = [(span.start, span.end, span.entity_type) for span in DETECTOR.detect(plain)]
+    assert (plain.index(value), plain.index(value) + len(value), entity_type) in expected
+    assert [(span.start, span.end, span.entity_type) for span in DETECTOR.detect(spaced)] == (
+        expected
+    )
+
+
+def test_the_unicode_spaces_read_as_spaces_are_the_zs_category_but_the_space() -> None:
+    expected = {
+        code
+        for code in range(sys.maxunicode + 1)
+        if code != 0x20 and unicodedata.category(chr(code)) == "Zs"
+    }
+    assert set(_SPACES) == expected
+    assert set(_SPACES.values()) == {" "}

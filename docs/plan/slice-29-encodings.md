@@ -69,7 +69,7 @@ These follow from the decisions above or from the existing contracts. They are b
 - **One decoded form.** Each level of `escapes.decode` decodes JSON escapes, percent escapes
   and character references in one pass, left to right, so nested and mixed encodings decode
   level after level within the same `MAX_LEVELS` (8): `%2540` and `&amp;#64;` give `@` in two
-  levels, `%5Cu00e9` and `&eacute;` give `é` in two. Rejected: a decoded form per
+  levels, `%5Cu00e9` and `\u0026eacute;` give `é` in two. Rejected: a decoded form per
   encoding, which would run every detector, the ML layer included, up to four times on a text.
 - **What stays as written.** A `%` not followed by two hexadecimal digits (`50%`, `%G1`); a
   byte that is neither part of a valid UTF-8 sequence nor defined in Windows-1252 (`%81`,
@@ -107,7 +107,7 @@ These follow from the decisions above or from the existing contracts. They are b
   with Unicode's `Zs` category of the running Python.
 - **Placeholders written with encodings** (`%5BPERSON_1%5D`, `&#91;PERSON_1&#93;`), which the
   literal detector finds in the decoded form, become `LITERAL`s that restore byte for byte, as
-  slice 28 does for `[PERSON_1]`.
+  slice 28 does for `[PERSON\u005f1]`.
 - **Restoration** does not change. A restored value written into a URL or an HTML page that
   the model echoes is not re-encoded: `?who=[PERSON_1]` restores to `?who=José Pérez`.
 - **Cost.** Detection runs twice, the ML layer included, on a text that decodes: an HTML page or
@@ -171,6 +171,79 @@ Other findings:
   links decodes in 55 ms; 1 MB of prose with `&` and `%` and nothing to decode is checked in
   23 ms; a `%25` chain and an `&amp;` chain 10,000 levels deep stop after eight in 4 ms.
 
+## Decisions made while implementing
+
+- **One expression per kind of level.** `escapes.py` compiles three patterns with named groups:
+  JSON escapes only (`json_only`), JSON escapes and encodings, and the same with the `+` rule.
+  Each level picks one by whether it holds a percent escape, and `_characters` dispatches on
+  `match.lastgroup`. A match yields a list of characters, since a run of percent escapes holds
+  one per UTF-8 sequence; every character still comes from one range of the level, so
+  `_Level`, `original` and `inside_escape` are unchanged.
+- **Windows-1252 through the codec.** A byte outside a valid UTF-8 sequence, and a numeric
+  reference from 0x80 to 0x9F, are read with Python's `cp1252` codec; the five bytes it leaves
+  undefined stay as written for a percent escape and give their own code point for a numeric
+  reference, as HTML does.
+- **The `+` rule reads the level as written.** Its lookbehind sees the characters of the
+  level, so a `+` right after a percent escape whose last digit is a letter or digit is a space
+  too: `a%20+b` decodes to `a  b`, which is how forms read it. A `+` that follows a space or an
+  `=` (`+34`, `=+34`) stays.
+- **Found while implementing: a value glued to an encoded occurrence of it.** The 20,000-example
+  stress run of the new engine property failed on `Alice&#65;lice`. The first `Alice` is
+  detected in the text as written, where `&` ends its word; decoded, the text is `AliceAlice`
+  and neither occurrence has a boundary, so the second is found in no form, and once the first is
+  replaced the provider reads `[PERSON_1]Alice`. Through the gateway with the dictionary,
+  `José Pérez\u004aos\u00e9 Pérez` on v0.14.0, and `José Pérez&#74;os&eacute; Pérez` with this
+  slice before the fix, reached the provider as `[PERSON_1]José [PERSON_1_B]` once decoded: the
+  audit does not report `José`, which is no entity of its own. The engine now builds, after
+  detection, the decoded form of each text with its detected spans blanked out (`_masked`, a
+  NUL per character, so offsets hold) and gives it to name linking and propagation in place of
+  the decoded form; detection still reads the unmasked one. Blanking only adds word
+  boundaries, so it finds everything found before; all existing tests pass unchanged. Both
+  examples become `[PERSON_1][PERSON_1]`. This fixes a leak of slice 28 too; it is recorded in
+  the CHANGELOG and in architecture §4.6.
+- **Surfaces.** `_decoded_surface` calls `decode` on every range: `decode` checks for `\`, `%`
+  and `&` first, and the function runs only for texts that have a decoded form.
+- **The Unicode spaces** are written in `rules.py` as code points and ranges; the test that
+  compares them with `unicodedata` passes on Python 3.12 and 3.13.
+- **Test sources** write the no-break, narrow no-break and thin spaces, U+201A and U+0081 as
+  `\u` escapes, because Ruff rejects them as ambiguous characters (RUF001).
+- **Proxy tests in one new file.** `tests/proxy/test_app_encodings.py` runs every row of the
+  reproduction for every value on both routes, as a tool result and pasted, against an upstream
+  that echoes the placeholders it receives, and judges what reached it with the standard
+  library's decoders (`html.unescape`, `urllib.parse.unquote`, which are more lenient than the
+  gateway's: named references without `;`, every `+`), JSON escapes and Unicode spaces as
+  spaces. The two requests per route that decision 2 leaves are a test of their own that
+  asserts they are forwarded, so that a change to the rule shows. The ML rows are an
+  `ml`-marked test in the same file.
+- **Tests added beyond the list:** `+` before a percent escape (`Jos%C3%A9+%C3%81lvarez`) and in
+  `C++` after a percent escape; a JSON-escaped URL still decoded with `URL` enabled; `&lbrack;`
+  as a placeholder bracket; a text with encodings detected as written and decoded (detector
+  log); a shorter form written with references is a variant (step 2b); propagation into a
+  percent-encoded and a referenced text; a value glued to an occurrence of it written with JSON
+  escapes, references or percent escapes is replaced whole.
+- **Measured** (2026-12-03, the reproduction of this file run against the implementation): 8 of
+  336 requests forward a value, with and without ML (the IBAN and the card of the form-encoded
+  row, as decision 2 says), none rejected. A detected URL restores byte for byte. The six
+  evaluation reports are identical to `main`'s. `main`'s 2972 tests pass against the new code
+  (the changed property included: its generator did not reach a text holding `%41`). The suite
+  has 3260 tests (not `ml`) at 100% coverage, and the 38 `ml` tests pass offline.
+- **Mutation:** 26 mutants, 26 killed: each item of the Tests section, plus the `+` lookbehind
+  and lookahead, no four-byte UTF-8, the percent offsets off by one, a numeric reference to 0,
+  numeric references from 0x80 to 0x9F read as code points, named references of two
+  characters (first character kept), the decoding trigger ignoring `&` or `%`, `json_only`
+  ignored, a `URL` kept wholly as written, the rules ignoring Unicode spaces, and the masked
+  form missing or blanking nothing.
+- **Stress:** at 20,000 examples each, the 29 property tests of `test_escapes.py`,
+  `test_engine.py`, `test_audit.py`, `test_rules.py`, `test_stream.py` and the evaluation
+  metrics pass. The first run found the glued occurrence above and a generator of the new
+  `test_escapes.py` property that produced lone surrogates (`st.characters` now has
+  `codec="utf-8"`).
+- **Cost:** a 1 MB HTML table full of references and percent-encoded links decodes in 55 ms;
+  1 MB of prose with `&` and `%` and nothing to decode is checked in 17 ms; `%25` and `&amp;`
+  chains 10,000 levels deep stop after eight in 4 ms. Under coverage, the timing tests take what
+  they take on `main` (3.1 s and 2.3 s for the two name linking tests, 0.7 s for the slowest
+  adversarial rule input).
+
 ## Dependencies to add
 
 None. `html.entities.html5` is in the standard library.
@@ -180,7 +253,7 @@ None. `html.entities.html5` is in the standard library.
 | File | Action |
 |---|---|
 | `src/aliasgate/escapes.py` | change: percent escapes, character references, `+` rule, `json_only` |
-| `src/aliasgate/engine.py` | change: decoding trigger for surfaces, `URL` surface |
+| `src/aliasgate/engine.py` | change: decoding trigger for surfaces, `URL` surface; the masked decoded form for name linking and propagation (added while implementing) |
 | `src/aliasgate/detectors/rules.py` | change: Unicode spaces read as U+0020 |
 | `tests/test_escapes.py`, `tests/test_engine.py`, `tests/test_audit.py`, `tests/detectors/test_rules.py` | change: new tests, one changed property |
 | `tests/proxy/test_app_encodings.py` | create: the reproduction through the gateway, both routes |
@@ -234,7 +307,8 @@ their offsets are those of that text, which has the same length.
   its range as written, as today; any other span's is `decode(text[start:end]).text`.
 
 Nothing else changes: the engine already detects, links and propagates on the decoded form of
-`escapes.decode`.
+`escapes.decode`. (While implementing, name linking and propagation were given the decoded form
+with the detected values blanked out; see "Decisions made while implementing".)
 
 ### Leak audit (`audit.py`)
 
@@ -275,7 +349,7 @@ module docstring and the one of `audit_outbound` name them.
   quoted-printable, `\x41`, and the `+` of a text without percent escapes.
 - `CHANGELOG.md`, under `Unreleased`, `Fixed`: values written with percent-encoding, HTML
   character references or Unicode spaces between groups were forwarded; they are found now, and
-  the audit decodes them too. A detected URL restores as written.
+  the audit decodes them too. A placeholder written with these encodings becomes a literal.
 
 ## Tests
 
@@ -308,9 +382,9 @@ expectation to edit.
 - `+`: `Jos%C3%A9+P%C3%A9rez` gives `José Pérez`; `Ana+Ruiz` and `C++` stay; in
   `+34%20612%20345%20678` the first `+` stays; `%2B34+612` gives `+34 612`; `ana+news@x` stays in a
   level without percent escapes.
-- Mixed levels: `%2540`, `&amp;#64;`, `%5Cu00e9` and `&eacute;` decode in two levels; a
+- Mixed levels: `%2540`, `&amp;#64;`, `%5Cu00e9` and `\u0026eacute;` decode in two levels; a
   chain mixing `%25` and `&amp;` nine levels deep stops after eight.
-- `json_only=True` leaves `%40` and `&amp;` as written and still decodes `é`.
+- `json_only=True` leaves `%40` and `&amp;` as written and still decodes `\u00e9`.
 - A text with `&` and `%` and nothing to decode (`R&D 50% AT&T`) is its own decoded form.
 - `original` of each character of `a%C3%A9&amp;` gives `(0, 1)`, `(1, 7)`, `(7, 12)`;
   `inside_escape` is True strictly inside `%C3%A9` and `&amp;`.

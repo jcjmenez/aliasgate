@@ -7,6 +7,28 @@ change the configuration or the command line.
 
 ## [Unreleased]
 
+### Fixed
+
+- A value written with percent-encoding or HTML character references was forwarded: an email
+  in a link (`?email=ana.lopez%40example.org`), a name in a form value
+  (`?who=Jos%C3%A9+P%C3%A9rez`), a dictionary term, an IBAN or a phone number in a web page
+  that a tool returned (`Jos&eacute; P&eacute;rez`, `&#64;`, `&nbsp;` between groups), also
+  when encoded twice. Every text is now also read with percent escapes and character references
+  decoded, together with JSON escapes, and a `+` between letters or digits is read as a space in
+  a text that holds a percent escape. Such a value is replaced whole and restored decoded.
+- An IBAN, a card or a phone number whose groups are separated by a no-break space, a narrow
+  no-break space or a thin space was forwarded, even unencoded: the rules now read every
+  Unicode space as a space.
+- The leak audit decodes percent escapes and character references too, so such a value in a
+  field forwarded unchanged rejects the request.
+- A placeholder written with percent escapes or character references (`%5BPERSON_1%5D`) is
+  replaced as a literal instead of being forwarded.
+- A value glued to a second occurrence written with escapes (`José Pérez\u004aos\u00e9 Pérez`, since
+  0.14.0, and the same with percent escapes or references) had the first replaced and the rest
+  of the second forwarded: decoded, the two occurrences touch and neither had a word boundary.
+  Name linking and propagation now search the decoded form with the detected values blanked
+  out, as the provider reads it.
+
 ## [0.14.0] - 2026-12-03
 
 JSON escapes. A value written with JSON string escapes inside a text (`\uXXXX`, or a `\n`
