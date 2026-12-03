@@ -245,6 +245,18 @@ written, and has the audit search decoded forms too: the prototype forwards none
 after it: fold-aware propagation (above), and other encodings (percent-encoding, HTML entities,
 base64, escapes JSON does not define such as `\x41`).
 
+**Percent-encoding, HTML references and Unicode spaces cut into
+[slice 29](slice-29-encodings.md)** (2026-12-03). A reproduction through the gateway, seven values
+written in twelve ways on both routes, found 252 of 336 requests forwarding a value (244 with the
+ML layer): percent-encoded links and form values, HTML pages with named and numeric character
+references, and IBAN, phone and card numbers whose groups are separated by a no-break, narrow
+no-break or thin space, which the rules did not accept even unencoded. Slice 29 decodes percent
+escapes and character references in slice 28's decoded form, reads `+` as a space in a
+percent-encoded level, has the rules read every Unicode space as a space, and keeps a detected
+URL's encodings in its surface: the prototype forwards 8. Still open after it: fold-aware
+propagation (above), base64, quoted-printable, escapes JSON does not define such as `\x41`, and a
+value written with `+` in a text without percent escapes (`?iban=ES91+2100+…`, the 8).
+
 ## 17. ML false positives on fields forwarded unchanged
 
 **Problem** (found while implementing slice 22). With the ML layer on, a tool described as

@@ -114,6 +114,7 @@ regulation. Read the [threat model](https://github.com/jcjmenez/aliasgate/blob/m
 | 26 | JSON numbers in tool calls, tool inputs, examples and schema values | done |
 | 27 | Per-tool restore policy | done |
 | 28 | Values written with JSON escapes | done |
+| 29 | Values written with percent-encoding, HTML references or Unicode spaces | done |
 
 ## Development
 

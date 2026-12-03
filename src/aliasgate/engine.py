@@ -96,8 +96,9 @@ class Pseudonymizer:
     `identifiers` are never lower-case forms of a name: a name word whose key is one is replaced
     only where it starts with an upper-case letter, as a common word is. A URL absorbs the spans
     that overlap it, of any detector, before overlaps are resolved (architecture §3.3). Every
-    text is read as written and with its JSON escapes decoded; a value found in either form is
-    replaced in the text as written and gets the decoded surface (architecture §4.6).
+    text is read as written and with its JSON escapes, percent escapes and HTML character
+    references decoded; a value found in either form is replaced in the text as written and gets
+    the decoded surface, a URL excepted (architecture §4.6).
     """
 
     def __init__(
@@ -188,8 +189,8 @@ class Pseudonymizer:
         seconds = dict.fromkeys((detector.name for detector in every), 0.0)
         # The keys a contextual detector never reports on its own.
         dropped = ROLE_WORDS | {normalize_key(name) for name in tool_names if "_" in name}
-        # The decoded form of each text that holds JSON escapes, None for the others, which are
-        # processed exactly as before (architecture §4.6).
+        # The decoded form of each text that holds escapes or encodings, None for the others,
+        # which are processed exactly as before (architecture §4.6).
         forms = [_decoded_or_none(text) for text in batch]
         resolved = [
             self._detect(
@@ -200,6 +201,13 @@ class Pseudonymizer:
                 dropped,
             )
             for index, text in enumerate(batch)
+        ]
+        # Name linking and propagation search the decoded form with the detected values masked,
+        # as the provider reads the text once they are replaced: a value glued to one of them in
+        # the decoded form (`Alice&#65;lice`) is then found too (architecture §4.6).
+        forms = [
+            None if form is None else _masked(text, spans)
+            for text, form, spans in zip(batch, forms, resolved, strict=True)
         ]
         mapping = Mapping()
         linker = (
@@ -350,20 +358,30 @@ def _overlap(a: Span, b: Span) -> bool:
 
 def _decoded_surface(text: str, start: int, end: int) -> str:
     """The decoded form of a range of a text (architecture §4.6)."""
-    piece = text[start:end]
-    return decode(piece).text if "\\" in piece else piece
+    return decode(text[start:end]).text
 
 
 def _surface(text: str, span: Span) -> str:
-    """A span's surface: the decoded form of its range, or the range as written for a
-    `LITERAL`, which restores byte for byte."""
+    """A span's surface: the decoded form of its range; the range as written for a `LITERAL`,
+    which restores byte for byte; for a `URL`, its range with JSON escapes decoded only, since
+    its percent escapes and character references are part of what it means."""
     if span.entity_type == LITERAL:
         return text[span.start : span.end]
+    if span.entity_type == URL:
+        return decode(text[span.start : span.end], json_only=True).text
     return _decoded_surface(text, span.start, span.end)
 
 
+def _masked(text: str, spans: Sequence[Span]) -> Decoded:
+    """The decoded form of a text whose spans are blanked out, in the text's coordinates."""
+    pieces = list(text)
+    for span in spans:
+        pieces[span.start : span.end] = "\x00" * (span.end - span.start)
+    return decode("".join(pieces))
+
+
 def _decoded_or_none(text: str) -> Decoded | None:
-    """The decoded form of a text that holds JSON escapes, or None."""
+    """The decoded form of a text that holds escapes or encodings, or None."""
     decoded = decode(text)
     return decoded if decoded.changed else None
 
@@ -534,8 +552,8 @@ class _NameLinker:
         return None
 
     def _decoded_occurrence(self, candidate: _Candidate, position: int) -> tuple[int, str] | None:
-        """As `_occurrence`, for a text that holds JSON escapes: matches of the text and of its
-        decoded form, in order of range, with their decoded surfaces (architecture §4.6)."""
+        """As `_occurrence`, for a text that holds escapes or encodings: matches of the text and
+        of its decoded form, in order of range, with their decoded surfaces (architecture §4.6)."""
         bounds = self._bounds[position]
         text = self._texts[position]
         for start, end in _matches(candidate.pattern, text, self._decoded[position]):

@@ -2222,3 +2222,147 @@ def test_no_detected_surface_remains_in_the_output_or_its_decoded_form(texts: li
             for text in batch.texts:
                 assert not pattern.search(text)
                 assert not pattern.search(decode(text).text)
+
+
+# Values written with percent-encoding or HTML character references (slice 29) ---------------
+
+
+def test_a_percent_encoded_email_is_replaced_restored_decoded_and_one_entity_with_the_plain() -> (
+    None
+):
+    texts = [
+        "Unsubscribe: https://example.com/u?email=ana.lopez%40example.org",
+        "ana.lopez@example.org",
+    ]
+    batch = _escape_engine().pseudonymize(texts)
+    assert batch.texts == ("Unsubscribe: https://example.com/u?email=[EMAIL_1]", "[EMAIL_1]")
+    assert _restored(batch)[0] == "Unsubscribe: https://example.com/u?email=ana.lopez@example.org"
+    assert len(batch.mapping) == 1
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("<p>Contacto: Jos&eacute; P&eacute;rez</p>", "<p>Contacto: [PERSON_1]</p>"),
+        ("<p>Contacto: Jos&#233;&#32;P&#xe9;rez</p>", "<p>Contacto: [PERSON_1]</p>"),
+        ("?who=Jos%C3%A9+P%C3%A9rez&lang=es", "?who=[PERSON_1]&lang=es"),
+        ("?who=Jos%C3%A9%20P%C3%A9rez", "?who=[PERSON_1]"),
+        ('title="Jos&amp;#233; P&amp;#233;rez"', 'title="[PERSON_1]"'),
+    ],
+    ids=["named", "numeric", "form", "percent", "escaped-twice"],
+)
+def test_a_dictionary_term_written_with_encodings_is_replaced_whole_and_restored_decoded(
+    text: str, expected: str
+) -> None:
+    batch = _escape_engine().pseudonymize([text])
+    assert batch.texts == (expected,)
+    assert _restored(batch) == [expected.replace("[PERSON_1]", "José Pérez")]
+
+
+def test_a_detected_url_keeps_its_encodings_and_restores_byte_for_byte() -> None:
+    url = "https://example.com/a%2Fb?c=50%25&amp;d=1&mail=ana.lopez%40example.org"
+    batch = _with_url().pseudonymize([f"See {url} now"])
+    assert batch.texts == ("See [URL_1] now",)
+    assert [(entity.entity_type, entity.surface) for entity in batch.mapping.entities()] == [
+        ("URL", url)
+    ]
+    assert _restored(batch) == [f"See {url} now"]
+
+
+def test_a_detected_url_still_gets_its_json_escapes_decoded() -> None:
+    batch = _with_url().pseudonymize(["See https:\\/\\/example.com\\/a%2Fb now"])
+    assert batch.texts == ("See [URL_1] now",)
+    assert _restored(batch) == ["See https://example.com/a%2Fb now"]
+
+
+@pytest.mark.parametrize("written", ["%5BPERSON_1%5D", "&#91;PERSON_1&#93;", "&lbrack;PERSON_1]"])
+def test_a_placeholder_written_with_encodings_becomes_a_literal_restored_as_written(
+    written: str,
+) -> None:
+    batch = _escape_engine().pseudonymize(["José Pérez called.", f"ask {written}"])
+    assert batch.texts[1] == "ask [LITERAL_1]"
+    assert _restored(batch)[1] == f"ask {written}"
+
+
+def test_a_text_with_ampersands_and_percent_signs_and_nothing_to_decode_is_detected_once() -> None:
+    log: list[tuple[str, str]] = []
+    words = _Recording(WordListDetector(WORDS, name="words"), log)
+    rules = _Recording(RuleDetector(), log)
+    engine = Pseudonymizer([words, rules], contextual=[_contextual(log)])
+    text = "Alice at R&D: 50% of AT&T, ana@example.com & co."
+    batch = engine.pseudonymize([text])
+    assert log == [("words", text), ("rules", text), ("context", text)]
+    assert batch.texts == ("[PERSON_1] at R&D: 50% of AT&T, [EMAIL_1] & co.",)
+
+
+def test_a_text_with_encodings_is_detected_as_written_and_decoded() -> None:
+    log: list[tuple[str, str]] = []
+    words = _Recording(WordListDetector(WORDS, name="words"), log)
+    engine = Pseudonymizer([words], contextual=[_contextual(log)])
+    text = "From &#65;lice to Bob%20Smith"
+    batch = engine.pseudonymize([text])
+    decoded = "From Alice to Bob Smith"
+    assert log == [("words", text), ("context", text), ("words", decoded), ("context", decoded)]
+    assert batch.texts == ("From [PERSON_1] to [PERSON_2]%20Smith",)
+
+
+def test_a_term_written_with_plus_in_a_percent_encoded_text_is_replaced_as_written() -> None:
+    batch = _escape_engine().pseudonymize(["?who=Ana+Ruiz&mail=ana.ruiz%40example.org"])
+    assert batch.texts == ("?who=[PERSON_1]&mail=[EMAIL_1]",)
+    assert _restored(batch) == ["?who=Ana+Ruiz&mail=ana.ruiz@example.org"]
+
+
+def test_a_shorter_form_written_with_references_is_a_variant_of_the_person() -> None:
+    batch = _escape_engine().pseudonymize(
+        ["Customer José Pérez asked.", "<td>Sr. P&eacute;rez</td>"]
+    )
+    assert batch.texts == ("Customer [PERSON_1] asked.", "<td>Sr. [PERSON_1_B]</td>")
+    assert _restored(batch)[1] == "<td>Sr. Pérez</td>"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "José Pérez\\u004aos\\u00e9 Pérez",
+        "José Pérez&#74;os&eacute; Pérez",
+        "José Pérez%4Aos%C3%A9 Pérez",
+    ],
+    ids=["json-escapes", "references", "percent"],
+)
+def test_a_value_glued_to_an_encoded_occurrence_of_it_is_replaced_whole(text: str) -> None:
+    # Read decoded, the two occurrences touch and neither has a word boundary between them;
+    # once the first is replaced, the second would be readable.
+    batch = _escape_engine().pseudonymize([text])
+    assert batch.texts == ("[PERSON_1][PERSON_1]",)
+
+
+def test_propagation_replaces_a_value_written_with_percent_escapes_or_references() -> None:
+    first = "Alicia Gómez called."
+    engine = Pseudonymizer([_OnlyIn(first, {"Alicia Gómez": "PERSON"})])
+    texts = [first, "?q=Alicia%20G%C3%B3mez", "<b>Alicia G&oacute;mez</b>"]
+    analysis = engine.analyze(texts)
+    assert [(span.start, span.end, span.source) for span in analysis[1]] == [(3, 22, "propagation")]
+    assert engine.pseudonymize(texts).texts[1:] == ("?q=[PERSON_1]", "<b>[PERSON_1]</b>")
+
+
+_ENCODED_TOKENS = st.sampled_from(
+    [
+        "Alice", "Bob", "ACME", "bob", "lice", "A", "%41", "%40", "%C3%A9", "%20", "+", "&#65;",
+        "&#64;", "&eacute;", "&nbsp;", "&amp;", "%25", " ", "x", "[", "]", "PERSON_1", "%5B",
+        "%5D", "\\", "u0041",
+    ]
+)  # fmt: skip
+
+
+@_PROPERTY
+@given(st.lists(st.lists(_ENCODED_TOKENS, max_size=14).map("".join), max_size=4))
+def test_no_detected_surface_remains_in_the_output_or_its_fully_decoded_form(
+    texts: list[str],
+) -> None:
+    batch = _engine().pseudonymize(texts)
+    for entity in batch.mapping.entities():
+        if entity.entity_type != "LITERAL" and len(entity.key) >= 3:
+            pattern = build_term_pattern(entity.surface)
+            for text in batch.texts:
+                assert not pattern.search(text)
+                assert not pattern.search(decode(text).text)

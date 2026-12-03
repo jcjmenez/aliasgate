@@ -97,6 +97,11 @@ aliases. Rule, ML and literal spans have none. The detection cache stores spans 
 | 40 | ML | `detectors/gliner.py` | Local NER model, optional extra |
 | 20 | Propagation | inside `engine.py` | Values already detected elsewhere in the same request, and the name tokens of detected persons (§4.3) |
 
+The rules read every Unicode space separator (category `Zs`: the no-break space U+00A0, the
+narrow no-break space U+202F, the thin space U+2009 and 13 others) as a space, one character for
+one, so that an IBAN, a card or a phone number whose groups such a space separates is found with
+the offsets of the text, and restores as written (slice 29).
+
 An **allow list** (terms never to pseudonymise, for example the deploying company's own name) is
 applied after detection: any span whose key equals an allow-list key is dropped.
 
@@ -197,8 +202,8 @@ cannot be pickled or copied, and their state cannot be read (security invariant 
 
 Processing the request as one batch is what makes consistency and determinism possible: the
 numbering depends only on the content and order of the texts. Every text is analysed in two
-forms, as written and with its JSON escapes decoded (§4.6); a text without escapes is analysed
-once, as before.
+forms, as written and with its escapes and encodings decoded (§4.6); a text without them is
+analysed once, as before.
 
 `contextual` detectors need the text around a value; today that is the ML detector, which the
 factory passes there. They run after `detectors`, on every text whose index is not in `labels`.
@@ -460,14 +465,17 @@ wraps an expensive detector with a bounded, thread-safe LRU cache keyed by
 `sha256(fingerprint + text)`, where the fingerprint identifies the detector configuration. The
 cache stores spans, never text, and lives in process memory only.
 
-### 4.6 Text written with JSON escapes
+### 4.6 Text written with escapes or encodings
 
 A tool result is often a JSON document serialised into one string, and Python's `json.dumps`
-writes `é` as `\u00e9` and a line break as `\n` by default. Read as plain characters, such a
-text hides its values: `Jos\u00e9 P\u00e9rez` does not match `José Pérez`, the `n` of a `\n`
-written right before a value breaks its word boundary (`IBAN:\nES91 …`), and an email with
-escaped letters is found only from inside its last escape on. The provider's model reads the
-escapes without effort. So the engine reads every text in two forms (`escapes.py`, slice 28):
+writes `é` as `\u00e9` and a line break as `\n` by default. A tool that fetches a web page
+returns HTML, where `é` is often `&eacute;` or `&#233;` and `@` is `&#64;`, and links carry
+their query strings percent-encoded (`?email=ana.lopez%40example.org`). Read as plain
+characters, such a text hides its values: `Jos\u00e9 P\u00e9rez` and `Jos&eacute; P&eacute;rez`
+do not match `José Pérez`, the `n` of a `\n` written right before a value breaks its word
+boundary (`IBAN:\nES91 …`), and an email with escaped letters is found only from inside its last
+escape on. The provider's model reads all of these without effort. So the engine reads every
+text in two forms (`escapes.py`, slices 28 and 29):
 
 ```python
 MAX_LEVELS: Final = 8
@@ -480,19 +488,33 @@ class Decoded:
     def original(self, start: int, end: int) -> tuple[int, int]: ...
     def inside_escape(self, position: int) -> bool: ...
 
-def decode(text: str) -> Decoded: ...
+def decode(text: str, *, json_only: bool = False) -> Decoded: ...
 ```
 
-- **The decoded form.** One level replaces each JSON string escape (`\"`, `\\`, `\/`, `\b`,
-  `\f`, `\n`, `\r`, `\t`, `\uXXXX`, a surrogate pair as one character) by its character, and
-  leaves everything else as written: a backslash before any other character, an incomplete
+- **The decoded form.** One level, read left to right, replaces by its character:
+  - each JSON string escape (`\"`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`, `\t`, `\uXXXX`, a
+    surrogate pair as one character);
+  - each percent escape: the bytes of a valid UTF-8 sequence (`%C3%A9`) as one character, any
+    other byte as Windows-1252 (`%E9`, as legacy forms write `é`);
+  - each HTML character reference: numeric (`&#233;`, `&#xE9;`, with or without `;`, read as
+    Windows-1252 from 0x80 to 0x9F as HTML reads them) and named (`&eacute;`, from the HTML5
+    list, only with its `;`);
+  - in a level that holds a percent escape, each `+` between two letters or digits (or before a
+    percent escape), which forms write for a space (`?who=Jos%C3%A9+P%C3%A9rez`).
+
+  It leaves everything else as written: a backslash before any other character, an incomplete
   `\u`, a trailing backslash, and a lone surrogate, which a JSON string cannot carry alone and
-  Python cannot encode. A document inside a string field of another document needs a second
-  level (`\\u00e9`), so levels repeat while one decodes anything, at most `MAX_LEVELS` (8):
-  `\u005c` decodes to a backslash, so a chain of `u005c` adds a level every five characters,
-  and without a cap decoding would cost the square of the text's length. Each character of the
-  decoded form comes from one range of the text (`original`), composed across levels. A text
-  without a decodable escape is its own decoded form, and nothing below changes for it.
+  Python cannot encode; a `%` without two hexadecimal digits and a byte Windows-1252 does not
+  define; a named reference without its `;` (`?a=1&copy=2` stays a query string), unknown, or
+  of two characters; a numeric reference to 0, a surrogate or beyond U+10FFFF; a `+` elsewhere
+  (`+34 612 345 678`, base64, `C++`). A document inside a string field of another document
+  needs a second level (`\\u00e9`, `%2540`, `&amp;#64;`), so levels repeat while one decodes
+  anything, at most `MAX_LEVELS` (8), the kinds mixed (`%5Cu00e9`): `\u005c` decodes to a
+  backslash, so a chain of `u005c` adds a level every five characters, and without a cap
+  decoding would cost the square of the text's length. Each character of the decoded form
+  comes from one range of the text (`original`), composed across levels. A text without `\`,
+  `%` or `&`, or with nothing they start that decodes, is its own decoded form, and nothing
+  below changes for it. With `json_only`, a level decodes JSON escapes only.
 - **Detection** (step 1). Every detector the text gets runs on both forms; the spans of the
   decoded form are moved to the ranges they came from. A span of the text as written that
   starts or ends strictly inside a decoded escape sequence, and that a moved span overlaps, is
@@ -500,18 +522,29 @@ def decode(text: str) -> Decoded: ...
   `\nana.ruiz@example.com`). Then allow list, contextual filter, URL absorption and overlap
   resolution run on all spans together. Detecting on the decoded form only would lose what a
   backslash in a path or in code hides (`C:\Users\bob`, where `\b` decodes to a backspace).
-- **Surfaces** (step 2). A span's surface is the decoded form of its range, and its key is
-  made from that, so a value written plainly and with escapes is one entity, and the answer
-  restores `José Pérez`. A `LITERAL` keeps its range as written, so that it restores byte for
-  byte: a placeholder written with escapes (`[PERSON\u005f1]`), found in the decoded form,
-  becomes `[LITERAL_1]` and restores as written.
+- **Surfaces** (step 2). A span's surface is the decoded form of its range, decoded on its
+  own, and its key is made from that, so a value written plainly and with escapes is one
+  entity, and the answer restores `José Pérez`. A `LITERAL` keeps its range as written, so that
+  it restores byte for byte: a placeholder written with escapes or encodings
+  (`[PERSON\u005f1]`, `%5BPERSON_1%5D`), found in the decoded form, becomes `[LITERAL_1]` and
+  restores as written. A `URL` keeps its percent escapes and character references, which are
+  part of what it means (`a%2Fb` is not `a/b`), and gets only its JSON escapes decoded. A `+`
+  read as a space in its text's context stays a `+` in a range that holds no percent escape
+  (`Ana+Ruiz` in `?who=Ana+Ruiz&m=a%40example.org`): such a value is replaced and restores as
+  written, with a placeholder of its own.
 - **Name linking and propagation** (steps 2b and 3) search both forms; a match of the decoded
-  form is moved to its range, and its case and key are read on its decoded surface.
+  form is moved to its range, and its case and key are read on its decoded surface. The decoded
+  form they search is that of the text with its detected values blanked out, as the provider
+  reads it once they are replaced: in `José Pérez&#74;os&eacute; Pérez` the second occurrence,
+  glued to the first once decoded, has no word boundary in either form, and would become
+  readable after the first is replaced (slice 29). Blanking only adds boundaries, so nothing
+  found without it is lost.
 - **Replacement** (step 4) replaces the range of the text as written, escape sequences
   included, with the placeholder, which needs no escape inside any JSON string.
-- **Cost.** Detection runs twice on a text that holds an escape sequence, the ML layer
-  included. The detection cache keeps the decoded form under its own key. Decoding is linear
-  in the text's length per level, and a text without a backslash costs one search.
+- **Cost.** Detection runs twice on a text that decodes, the ML layer included: a JSON
+  document, an HTML page, a text with percent-encoded links. The detection cache keeps the
+  decoded form under its own key. Decoding is linear in the text's length per level, and a text
+  without `\`, `%` and `&` costs three searches.
 
 ## 5. Placeholders and restoration
 
@@ -825,7 +858,7 @@ Exceptions are logged by class name only, and the JSON formatter never renders a
 
 | Check | When | On failure |
 |---|---|---|
-| **Outbound leak audit**: for every non-`LITERAL` entity in the mapping whose key length is ≥ `min_propagation_length`, no **string value, no key and no number anywhere in the outbound body** (not only the slots; a number as `json.dumps` writes it, never a boolean), nor the decoded form of one that holds JSON escapes (§4.6), contains it, either by the propagation pattern of §4.3 step 3 (whole-term boundaries, case-insensitive) or by its key, with the same boundaries, in the NFKC-normalised, case-folded string; a `capitalised` entity only by a match of the pattern that starts with an upper-case or title-case letter. The string value of the top-level `model` is compared as a whole value instead: it holds an entity only when its key equals the entity's key | after the slots are written, before forwarding | reject with 500 `leak_audit_failed`, nothing is forwarded, metric `aliasgate_leak_audit_failures_total` |
+| **Outbound leak audit**: for every non-`LITERAL` entity in the mapping whose key length is ≥ `min_propagation_length`, no **string value, no key and no number anywhere in the outbound body** (not only the slots; a number as `json.dumps` writes it, never a boolean), nor the decoded form of one that holds escapes or encodings (§4.6), contains it, either by the propagation pattern of §4.3 step 3 (whole-term boundaries, case-insensitive) or by its key, with the same boundaries, in the NFKC-normalised, case-folded string; a `capitalised` entity only by a match of the pattern that starts with an upper-case or title-case letter. The string value of the top-level `model` is compared as a whole value instead: it holds an entity only when its key equals the entity's key | after the slots are written, before forwarding | reject with 500 `leak_audit_failed`, nothing is forwarded, metric `aliasgate_leak_audit_failures_total` |
 | **Unresolved placeholders**: tolerant matches in the response not present in the mapping | after restoring | pass through unchanged, metric `aliasgate_unresolved_placeholders_total` |
 
 The audit searches both ways because the two notions of "the same value" differ. The term
@@ -905,6 +938,7 @@ base URLs may carry a base path (§7).
 | A number holding a detected value in tool-call arguments, tool inputs, input examples and schema values becomes the placeholder string; integers and integral floats are read; the audit searches every number of the body (slice 26) | Rejecting such requests; reading floats with a fraction; restoring the number's type in the answer | Rejecting would block every later turn of a conversation whose history holds an id the rules take for a phone number or a card (about four in ten random 9- or 10-digit integers, one in ten 13- to 19-digit ones). The digits after a decimal point pass the Luhn check one time in ten, so reading them would replace vector and coordinate values. Restoring the type needs per-entity provenance in the mapping and quote handling in the stream restorers, and string values come back as strings today. |
 | A per-tool restore policy: a default (`restore` or `placeholders`) and exact-name exceptions; a call the policy does not restore keeps its placeholders (slice 27) | A deny list only; glob patterns for tool names; rejecting the answer or dropping the call | An allow list makes a tool added later start protected; a pattern can cover tools nobody meant; placeholders already keep the values from the tool without ending the conversation, while a dropped call leaves the model waiting for a result. |
 | Every text is read as written and with its JSON escapes decoded, up to eight levels; a value found in either form is replaced in the text as written and gets the decoded surface; the audit searches decoded forms too (slice 28) | The decoded form only; one level; decoding only texts that parse as JSON; restoring the form as written | The decoded form only loses what a backslash in a path or in code hides (`C:\Users\bob`); nested documents need more than one level, and the cap keeps a chain of `\u005c` from costing the square of its length; a document cut into a string (a truncated tool result, JSON inside prose) does not parse; the decoded surface makes the plain and the escaped value one entity. |
+| Percent escapes and HTML character references are decoded with JSON escapes, in the same decoded form and levels; a `+` is a space only in a percent-encoded level; the rules read every Unicode space as a space; a `URL` keeps its encodings in its surface (slice 29) | A decoded form per encoding; quoted-printable and base64; `+` as a space everywhere, or in any text with an `=`; the surface as written | One form costs one more detection, not three, and decodes mixed nesting (`%5Cu00e9`); `=XX` and base64 would give a second form to most code and long words; a `+` outside a percent-encoded text is usually a `+` (phone numbers, `C++`), and base64 secrets and PEM blocks hold both `+` and `=`; a URL's escapes are part of what it means (`a%2Fb` is not `a/b`), while for any other value the decoded surface makes the plain and the encoded value one entity. |
 | Python | Go or Rust | The detection ecosystem (GLiNER, Presidio, transformers) is Python. Detection dominates latency, not the proxy. |
 | Starlette + httpx | LiteLLM plugin only | Independent correctness; adapter possible later. |
 | Reject unknown endpoints and uninspectable content | Forward unchanged | Fail closed is the only safe default for this product. |

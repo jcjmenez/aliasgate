@@ -40,6 +40,7 @@ Read [AGENTS.md](../../AGENTS.md) first. Its rules apply to every slice.
 | 26 | [slice-26-json-numbers.md](slice-26-json-numbers.md) | JSON numbers in tool calls, tool inputs, examples and schema values | 25 | done |
 | 27 | [slice-27-tool-restore-policy.md](slice-27-tool-restore-policy.md) | Per-tool restore policy | 26 | done |
 | 28 | [slice-28-json-escapes.md](slice-28-json-escapes.md) | Values written with JSON escapes | 27 | done |
+| 29 | [slice-29-encodings.md](slice-29-encodings.md) | Values written with percent-encoding, HTML references or Unicode spaces | 28 | done |
 
 Slices 02 and 03 can be done in either order. Slices 09 and 11 can be done any time after 04.
 The first usable end-to-end product exists after slice 06; the first one worth deploying, after

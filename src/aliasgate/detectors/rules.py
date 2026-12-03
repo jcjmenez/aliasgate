@@ -119,6 +119,13 @@ class _Rule:
     shorten: Callable[[str], str | None] | None = None
 
 
+# Unicode's space separators (category Zs) but the space itself: people and documents copied
+# from the web separate the groups of an IBAN or a phone number with a no-break, narrow
+# no-break or thin space. Each is read as a space, one character for one, so offsets hold.
+_SPACES: Final = dict.fromkeys(
+    (0x00A0, 0x1680, *range(0x2000, 0x200B), 0x202F, 0x205F, 0x3000), " "
+)
+
 _RULES: Final[tuple[_Rule, ...]] = (
     _Rule(
         EMAIL,
@@ -376,7 +383,9 @@ class RuleDetector:
         self._phone_regions = regions if PHONE in enabled else ()
 
     def detect(self, text: str) -> list[Span]:
-        """Spans of every enabled rule, sorted by (start, end)."""
+        """Spans of every enabled rule, sorted by (start, end); every Unicode space is read as a
+        space, which keeps the offsets."""
+        text = text.translate(_SPACES)
         spans = [
             Span(start, end, rule.entity_type, rule.score, _SOURCE, PRIORITY_RULE)
             for rule in self._rules
