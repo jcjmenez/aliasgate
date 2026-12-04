@@ -174,6 +174,15 @@ Other findings:
   as on `main`. `Pages 12–34` and `Range 2019–2024` are not replaced.
 - **Phone numbers** written with any hyphen or dash are found by the prototype, U+FE63 included.
 
+## Decisions made while implementing
+
+- **The Hebrew maqaf.** The test that checks the names found that U+05BE HEBREW PUNCTUATION
+  MAQAF, the Hebrew hyphen, has no `HYPHEN` in its name. It stays among the hyphens, and the rule
+  of the tables above names it.
+- **A bare SSN before a dash and a digit.** The mutation that has the bare SSN rule read the text
+  with the dashes as written survived the listed tests, so `078051120–5` was added to the cases
+  that are not found, with `078–05–1120–5` for the SSN rule with hyphens.
+
 ## Dependencies to add
 
 None.
@@ -331,8 +340,8 @@ expectation to edit.
   the IBAN alone.
 - `SSN-078-05-1120`, `Visa-4111111111111111`, `4111-1111-1111-1111-`, `Visa–4111111111111111` and
   `078-05-1120-ok` are found; `1-078-05-1120`, `078-05-1120-5` and `2024-4111111111111111` are
-  not. With an SSN keyword in the text, `078051120-ok` and `078051120–ok` are found and
-  `078051120-5` is not.
+  not, nor is `078–05–1120–5`. With an SSN keyword in the text, `078051120-ok` and
+  `078051120–ok` are found and `078051120-5` and `078051120–5` are not.
 - `Pages 12–34` and `Range 2019–2024` give no span.
 - property: a text built from the reproduction's values written with `-`, words, spaces and
   punctuation gives the same spans of every type but `EMAIL` and `SECRET` when each `-` is

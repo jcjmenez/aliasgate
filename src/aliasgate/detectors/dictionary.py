@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Final
 
 from aliasgate.mapping import normalize_key
-from aliasgate.terms import TERM_END, TERM_START
+from aliasgate.terms import TERM_END, TERM_START, term_body
 from aliasgate.types import PRIORITY_DICTIONARY, Span, validate_entity_type
 
 _SOURCE = "dictionary"
@@ -32,10 +32,6 @@ class _Surface:
     key: str = field(repr=False)
     entity_type: str
     link: str | None
-
-
-def _body(term: str) -> str:
-    return r"\s+".join(re.escape(token) for token in term.split())
 
 
 def _shape(text: str) -> tuple[int, ...]:
@@ -70,7 +66,7 @@ def _keys(position: int, term: Term) -> list[str]:
 
 class DictionaryDetector:
     """Finds dictionary terms and aliases as whole terms, case-insensitively, with flexible
-    whitespace.
+    whitespace and any hyphen or dash where a term or alias has one.
 
     The same semantics as `build_term_pattern`; where several surfaces match at one position,
     the longest wins. The spans of an entry with aliases carry the link "dictionary:<position>",
@@ -107,13 +103,9 @@ class DictionaryDetector:
         self._by_shape: dict[tuple[int, ...], list[_Surface]] = {}
         for surface in ordered:
             self._by_shape.setdefault(_shape(surface.text), []).append(surface)
+        bodies = "|".join(term_body(surface.text) for surface in ordered)
         self._pattern = (
-            re.compile(
-                f"{TERM_START}(?:{'|'.join(_body(surface.text) for surface in ordered)}){TERM_END}",
-                re.IGNORECASE,
-            )
-            if ordered
-            else None
+            re.compile(f"{TERM_START}(?:{bodies}){TERM_END}", re.IGNORECASE) if ordered else None
         )
 
     def detect(self, text: str) -> list[Span]:
@@ -144,6 +136,6 @@ class DictionaryDetector:
         # U+0131), so the key lookup can miss. Case-insensitive matching is per character, so
         # the matching surface has the same token lengths; take the first in alternation order.
         for candidate in self._by_shape.get(_shape(matched), ()):
-            if re.fullmatch(_body(candidate.text), matched, re.IGNORECASE):
+            if re.fullmatch(term_body(candidate.text), matched, re.IGNORECASE):
                 return candidate
         raise RuntimeError("a dictionary match corresponds to no term")  # pragma: no cover

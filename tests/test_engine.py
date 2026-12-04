@@ -2366,3 +2366,34 @@ def test_no_detected_surface_remains_in_the_output_or_its_fully_decoded_form(
             for text in batch.texts:
                 assert not pattern.search(text)
                 assert not pattern.search(decode(text).text)
+
+
+# Hyphens and dashes (slice 30) ---------------------------------------------------------------
+
+
+def test_a_value_written_with_two_different_dashes_is_one_entity_restored_as_seen_first() -> None:
+    batch = Pseudonymizer([RuleDetector()]).pseudonymize(
+        ["SSN 078-05-1120", "ssn 078\u201305\u20131120"]
+    )
+    assert batch.texts == ("SSN [NATIONAL_ID_1]", "ssn [NATIONAL_ID_1]")
+    assert _restored(batch) == ["SSN 078-05-1120", "ssn 078-05-1120"]
+
+
+def test_a_dictionary_term_written_with_another_hyphen_is_the_same_entity() -> None:
+    engine = Pseudonymizer([DictionaryDetector([Term("Ana-María López", "PERSON")])])
+    batch = engine.pseudonymize(["Hola Ana\u2011María López", "y Ana-María López"])
+    assert batch.texts == ("Hola [PERSON_1]", "y [PERSON_1]")
+
+
+def test_propagation_finds_a_surface_written_with_another_hyphen() -> None:
+    contextual = WordListDetector({"Jean-Pierre Dupont": "PERSON"})
+    engine = Pseudonymizer([], contextual=[contextual])
+    texts = ["Met Jean-Pierre Dupont.", "Then Jean\u2011Pierre Dupont left."]
+    assert engine.pseudonymize(texts).texts == ("Met [PERSON_1].", "Then [PERSON_1] left.")
+    sources = [span.source for span in engine.analyze(texts)[1]]
+    assert sources == ["propagation"]
+
+
+def test_an_allow_list_entry_drops_a_value_written_with_another_dash() -> None:
+    engine = Pseudonymizer([WordListDetector({"Norte\u2013Sur": "ORG"})], allow_list=["Norte-Sur"])
+    assert engine.pseudonymize(["Paid Norte\u2013Sur."]).texts == ("Paid Norte\u2013Sur.",)

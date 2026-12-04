@@ -121,7 +121,8 @@ def _search(pattern: re.Pattern[str], strings: list[str]) -> bool:
 
 
 def _fold(text: str) -> str:
-    """The text as keys are made (architecture §4.2), without collapsing whitespace."""
+    """The text as keys are made (architecture §4.2), without collapsing whitespace and without
+    reading hyphens and dashes as "-": the pattern of a key matches any of them."""
     return unicodedata.normalize("NFKC", text).casefold()
 
 

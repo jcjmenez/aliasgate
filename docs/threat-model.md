@@ -51,11 +51,14 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    `Jos\u00e9 P\u00e9rez`, an IBAN right after a `\n`, a web page's `Jos&eacute; P&eacute;rez`,
    a link's `?email=ana.lopez%40example.org`) is found, since every text is also read with
    them decoded, and so is an IBAN, a card or a phone number whose groups a Unicode space
-   separates. Still sent as written are other encodings (base64, quoted-printable, escapes that
-   JSON does not define such as `\x41`, `\U0001F600` or `\N{...}`), a named reference written
-   without its `;`, a value written with `+` for its spaces in a text that holds no percent
-   escape (`?iban=ES91+2100+…`), groups separated by a dash other than `-`, and a value nested
-   or encoded more than eight levels deep.
+   separates, and a number or a dictionary term written with a Unicode hyphen or dash
+   (`078–05–1120`, `Ana‑María López`). Still sent as written are other encodings (base64,
+   quoted-printable, escapes that JSON does not define such as `\x41`, `\U0001F600` or
+   `\N{...}`), a named reference written without its `;`, a value written with `+` for its
+   spaces in a text that holds no percent escape (`?iban=ES91+2100+…`), a soft hyphen or another
+   invisible character inside a value, the part of an email before a dash inside it
+   (`ana–lopez@example.org`; a hyphen is read), and a value nested or encoded more than eight
+   levels deep.
 2. **Identification by context.** Job titles, rare events, small-town references or combinations
    of facts can identify a person without any detectable entity. No mitigation in the gateway.
 3. **Content the gateway cannot read.** Images, audio and file attachments are rejected by
@@ -101,8 +104,8 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    as they are ([usage](usage.md#fields-forwarded-unchanged)): tool and function names,
    property names, ids, the keys of objects that are not data, and numbers outside the objects
    that hold data. A value detected elsewhere in the request that also appears in one of them,
-   as a value, a key or a number, written plainly, with JSON escapes, percent escapes or HTML
-   character references, makes the leak audit
+   as a value, a key or a number, written plainly, with another hyphen or dash, with JSON
+   escapes, percent escapes or HTML character references, makes the leak audit
    reject the request; a value that appears
    only there is sent unchanged. The audit compares `model` as a whole value, so a detected
    word inside the model id (`claude` in `claude-sonnet-5-5`) is sent; the id does not depend

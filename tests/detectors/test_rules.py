@@ -7,6 +7,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from aliasgate.dashes import DASHES, HYPHENS
 from aliasgate.detectors.checksums import es_cif_valid, es_dni_valid, luhn_valid, us_ssn_plausible
 from aliasgate.detectors.rules import _SPACES, DEFAULT_RULE_TYPES, RuleDetector
 from aliasgate.resolve import resolve_overlaps
@@ -878,3 +879,142 @@ def test_the_unicode_spaces_read_as_spaces_are_the_zs_category_but_the_space() -
     }
     assert set(_SPACES) == expected
     assert set(_SPACES.values()) == {" "}
+
+
+# Hyphens and dashes between groups (slice 30) ------------------------------------------------
+
+_HYPHENS_AND_DASHES = HYPHENS + DASHES
+_DASH_IDS = [f"U+{ord(char):04X}" for char in _HYPHENS_AND_DASHES]
+_HYPHENATED = [
+    ("078-05-1120", "NATIONAL_ID"),
+    ("4111-1111-1111-1111", "CREDIT_CARD"),
+    ("ES91-2100-0418-4502-0005-1332", "IBAN"),
+    ("+34-612-345-678", "PHONE"),
+    ("12345678-Z", "NATIONAL_ID"),
+    ("X-1234567-L", "NATIONAL_ID"),
+    ("A-58818501", "TAX_ID"),
+]
+
+
+def _typed_spans(text: str) -> list[tuple[int, int, str]]:
+    return [(span.start, span.end, span.entity_type) for span in DETECTOR.detect(text)]
+
+
+@pytest.mark.parametrize("char", _HYPHENS_AND_DASHES, ids=_DASH_IDS)
+@pytest.mark.parametrize(("value", "entity_type"), _HYPHENATED)
+def test_groups_joined_by_a_unicode_hyphen_or_dash_are_found_as_with_the_hyphen_minus(
+    char: str, value: str, entity_type: str
+) -> None:
+    plain = f"Ref: {value}, thanks."
+    expected = _typed_spans(plain)
+    assert (plain.index(value), plain.index(value) + len(value), entity_type) in expected
+    assert _typed_spans(plain.replace("-", char)) == expected
+
+
+@pytest.mark.parametrize(
+    "char", ["\u2010", "\u2011", "\uff0d"], ids=["hyphen", "nb-hyphen", "full"]
+)
+def test_an_email_with_a_unicode_hyphen_in_its_local_part_is_found_whole(char: str) -> None:
+    email = f"ana{char}maria.lopez@example.org"
+    assert _found(DETECTOR, f"Mail {email} today.", "EMAIL") == [email]
+
+
+@pytest.mark.parametrize("char", ["\u2013", "\u2014"], ids=["en-dash", "em-dash"])
+def test_an_email_with_a_dash_in_its_local_part_is_found_from_after_the_dash(char: str) -> None:
+    text = f"Mail ana{char}maria.lopez@example.org today."
+    assert _found(DETECTOR, text, "EMAIL") == ["maria.lopez@example.org"]
+
+
+def test_an_em_dash_glued_to_an_email_in_prose_stays_outside_it() -> None:
+    text = "Write to our team\u2014support@example.com\u2014for more."
+    assert _found(DETECTOR, text, "EMAIL") == ["support@example.com"]
+
+
+def test_an_em_dash_glued_to_a_key_in_prose_stays_outside_it() -> None:
+    key = "sk-" + "Ab1x" * 6
+    assert _found(DETECTOR, f"Use {key}\u2014don't share it.", "SECRET") == [key]
+
+
+def test_an_iban_with_a_hyphen_before_every_group_is_found() -> None:
+    iban = "ES91-2100-0418-4502-0005-1332"
+    assert _found(DETECTOR, f"IBAN {iban}.", "IBAN") == [iban]
+
+
+def test_an_iban_mixing_spaces_and_hyphens_is_not_found() -> None:
+    assert _found(DETECTOR, "IBAN ES91 2100-0418-4502-0005-1332.", "IBAN") == []
+
+
+def test_a_uuid_whose_first_groups_pass_the_iban_checksum_is_not_an_iban() -> None:
+    # An optional hyphen before each group would take ea190b2a-5806-4a9d-8c31 for an IBAN.
+    assert _found(DETECTOR, "id ea190b2a-5806-4a9d-8c31-406deea3d685 ok", "IBAN") == []
+
+
+def test_an_iban_glued_to_words_by_hyphens_is_found_without_them() -> None:
+    text = "Ref-ES91-2100-0418-4502-0005-1332-ok"
+    assert _found(DETECTOR, text, "IBAN") == ["ES91-2100-0418-4502-0005-1332"]
+
+
+@pytest.mark.parametrize(
+    ("text", "entity_type", "value"),
+    [
+        ("SSN-078-05-1120", "NATIONAL_ID", "078-05-1120"),
+        ("Ref 078-05-1120-ok", "NATIONAL_ID", "078-05-1120"),
+        ("Visa-4111111111111111", "CREDIT_CARD", "4111111111111111"),
+        ("Visa\u20134111111111111111", "CREDIT_CARD", "4111111111111111"),
+        ("Card 4111-1111-1111-1111-", "CREDIT_CARD", "4111-1111-1111-1111"),
+        ("SSN: 078051120-ok", "NATIONAL_ID", "078051120"),
+        ("SSN: 078051120\u2013ok", "NATIONAL_ID", "078051120"),
+    ],
+)
+def test_a_card_or_an_ssn_next_to_a_hyphen_and_a_letter_is_found(
+    text: str, entity_type: str, value: str
+) -> None:
+    assert _found(DETECTOR, text, entity_type) == [value]
+
+
+@pytest.mark.parametrize(
+    ("text", "entity_type"),
+    [
+        ("Call 1-078-05-1120", "NATIONAL_ID"),
+        ("Ref 078-05-1120-5", "NATIONAL_ID"),
+        ("Batch 2024-4111111111111111", "CREDIT_CARD"),
+        ("Batch 2024\u20134111111111111111", "CREDIT_CARD"),
+        ("SSN: 078051120-5", "NATIONAL_ID"),
+        ("SSN: 078051120\u20135", "NATIONAL_ID"),
+        ("Ref 078\u201305\u20131120\u20135", "NATIONAL_ID"),
+    ],
+)
+def test_a_card_or_an_ssn_next_to_a_hyphen_and_a_digit_is_not_found(
+    text: str, entity_type: str
+) -> None:
+    assert _found(DETECTOR, text, entity_type) == []
+
+
+def test_number_ranges_written_with_an_en_dash_are_not_replaced() -> None:
+    assert DETECTOR.detect("Pages 12\u201334 and the range 2019\u20132024.") == []
+
+
+_HYPHENATED_PIECES = st.sampled_from(
+    [value for value, _ in _HYPHENATED]
+    + ["ana-maria.lopez@example.org", "Ref-", "-ok", " - ", "SSN ", "and", " ", ", ", ":", "\n"]
+)
+
+
+@given(st.lists(_HYPHENATED_PIECES, min_size=1, max_size=6).map("".join), st.data())
+def test_a_hyphen_minus_replaced_by_a_hyphen_or_a_dash_keeps_the_spans(
+    text: str, data: st.DataObject
+) -> None:
+    count = text.count("-")
+    dashes = data.draw(
+        st.lists(st.sampled_from(_HYPHENS_AND_DASHES), min_size=count, max_size=count)
+    )
+    hyphens = data.draw(st.lists(st.sampled_from(HYPHENS), min_size=count, max_size=count))
+    pieces = text.split("-")
+
+    def joined(chars: list[str]) -> str:
+        return pieces[0] + "".join(c + piece for c, piece in zip(chars, pieces[1:], strict=True))
+
+    expected = _typed_spans(text)
+    numbers = [span for span in expected if span[2] not in ("EMAIL", "SECRET")]
+    assert [s for s in _typed_spans(joined(dashes)) if s[2] not in ("EMAIL", "SECRET")] == numbers
+    assert _typed_spans(joined(hyphens)) == expected
