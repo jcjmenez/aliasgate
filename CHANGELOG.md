@@ -7,6 +7,13 @@ change the configuration or the command line.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-04
+
+Other ways of writing a value. A value written with percent-encoding or HTML character
+references, with Unicode spaces between its groups, or with Unicode hyphens or dashes, as web
+pages, PDFs and word processors write them, is found and replaced whole, and the leak audit
+reads those forms too.
+
 ### Fixed
 
 - A value written with percent-encoding or HTML character references was forwarded: an email
@@ -427,7 +434,8 @@ it has not run in production yet. Read the threat model before relying on it.
   offline), non-root, with no configuration inside.
 - Documentation: usage, deployment, architecture, threat model, evaluation.
 
-[Unreleased]: https://github.com/jcjmenez/aliasgate/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/jcjmenez/aliasgate/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/jcjmenez/aliasgate/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/jcjmenez/aliasgate/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/jcjmenez/aliasgate/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/jcjmenez/aliasgate/compare/v0.11.0...v0.12.0
