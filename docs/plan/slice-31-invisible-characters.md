@@ -101,8 +101,9 @@ These follow from the decisions above or from the existing contracts. They are b
   run of invisible characters and 1 for every other kind, so `Decoded.original` and
   `Decoded.inside_escape` keep mapping both ways. A span of the decoded form maps to a range of
   the text that holds the invisible characters inside the value and none of those around it. A
-  span of the text as written that starts or ends strictly inside a run of them, and that a
-  span of the decoded form overlaps, is dropped, as for an escape.
+  span of the text as written that starts or ends strictly inside a run of them, or at either
+  end of one, and that a span of the decoded form overlaps, is dropped, as for an escape (the
+  ends were added while implementing, see below).
 - **Surfaces keep them.** A span's surface is the decoded form of its range with its invisible
   characters kept (`decode(..., keep_invisible=True)`), so it restores as written. A `LITERAL`
   keeps its range as written, as today, so a placeholder written with an invisible character
@@ -199,6 +200,33 @@ Other findings:
   invisible characters. A Persian text with a zero-width non-joiner (`مریم\u200cنادری`) is forwarded
   unchanged.
 
+## Decisions made while implementing
+
+- **A boundary nobody sees.** The engine property, run with 20,000 examples, found a leak:
+  `SSN: 078-05-112\u00ad0 4111 1111 1111 1111` became `SSN: 078-05-112[CREDIT_CARD_1]`. As
+  written, the card rule finds `0 4111 1111 1111 1111` right after the soft hyphen (17 digits that
+  pass the Luhn check); read without it, the `0` ends the SSN. The span of the text as written
+  overlapped the SSN of the decoded form and won the overlap resolution, so most of the SSN was
+  sent. The rule of slice 28, which drops a span of the text as written that cuts an escape
+  sequence when a span of the decoded form overlaps it, now also drops one that starts or ends at
+  either end of a removed run of invisible characters (`Decoded.touches_removed`, engine
+  `_misread`). Without the ML layer the reproduction's numbers do not change; with it, none of
+  the 828 requests is forwarded instead of 8: the ML layer reads the organisation whole in the
+  decoded form, and the pieces it reads in the text as written (`Logística`, `S.L.`), which start
+  or end at a soft hyphen, no longer beat it.
+- **Removing can join an escape.** The property that compared the decoded form with the kept
+  form without its invisible characters found a backslash, a soft hyphen and a backslash:
+  removed, the soft hyphen joins two backslashes into an escape the next level decodes, as `%` +
+  U+00AD + `40` joins into `%40`. A reader who does not see the character reads them joined too,
+  so that stays; the property is restated as above and a test pins the joining.
+- **Two more existing tests change**, the slice 29 properties listed above: any Unicode text may
+  hold an invisible character, and `%a%64` decodes to `%ad` and then to a soft hyphen.
+- **A phone number next to another number.** The engine property separates its values with a
+  punctuation mark or a line break other than `) `, because a phone number followed by a space or
+  by `) ` and another number reads as one number with it: on `main` too,
+  `+34 612 345 678 4111 1111 1111 1111` and `+34 612 345 678) 12345678Z` forward the phone number
+  (with a comma, they do not). That gap is not this slice's; it is noted in backlog §9.
+
 ## Dependencies to add
 
 None.
@@ -257,9 +285,14 @@ def visible(text: str) -> str:
   `decoded_at[k] + widths[k] + position - ends[k]`.
 - `_may_decode` is also true for a text that holds an invisible character, unless `json_only` or
   `keep_invisible`.
+- `Decoded.touches_removed(position)`: whether a position of the text is at either end of a run
+  of invisible characters that was removed, in any level (added while implementing).
 
 ### Engine (`engine.py`)
 
+- `_detect` drops a span of the text as written that starts or ends inside a decoded sequence or
+  at either end of a removed run (`_misread`), when a span of the decoded form overlaps it
+  (added while implementing).
 - `_decoded_surface` decodes the range with `keep_invisible=True`; its docstring and `_surface`'s
   say that the invisible characters are kept.
 - Nothing else changes: `_decoded_or_none`, `_masked` and the audit's `_forms` call `decode`
@@ -329,7 +362,8 @@ Synthetic values only: the values of the reproduction, `example.org` and `exampl
 
 ### Changed by this slice
 
-Decided with the maintainer (decision 2). Nothing else may change.
+Decided with the maintainer (decision 2), and two more found while implementing (the last two).
+Nothing else may change.
 
 - `tests/proxy/test_app_dashes.py`: the soft hyphen rows recorded as forwarded shrink from every
   value but the phone number to the SSN (`078\u00ad05\u00ad1120` reads as a bare SSN with no keyword
@@ -344,6 +378,16 @@ Decided with the maintainer (decision 2). Nothing else may change.
 - `tests/test_terms.py`: `test_pattern_always_matches_its_own_stripped_surface` becomes
   `test_pattern_always_matches_its_own_visible_stripped_surface`: for a surface with a visible
   character other than whitespace, the pattern fully matches `visible(surface).strip()`.
+- `tests/test_escapes.py`: `test_percent_encoding_and_html_references_decode_back_to_the_text`
+  becomes `..._decode_back_to_the_visible_text`: its texts are any Unicode text, so they may hold
+  an invisible character, which the decoded form no longer holds; it compares with
+  `visible(text)`. It passed on the prototype only because its 300 examples drew none; a run of
+  2,000 found it (decision 1).
+- `tests/test_escapes.py`:
+  `test_the_ranges_of_encoded_text_are_contiguous_and_decode_to_their_character` reads the form
+  with `keep_invisible=True`, whose ranges it checks: its pieces build `%a%64`, which decodes to
+  `%ad` and then to a soft hyphen, which the decoded form removes, leaving a gap between ranges. A
+  run of 20,000 found it.
 
 ### New tests
 
@@ -373,8 +417,14 @@ Decided with the maintainer (decision 2). Nothing else may change.
 - A text that holds only an escape and an invisible character in either order decodes both.
 - property: a text without `\`, `%` or `&` decodes to `visible(text)`, and every character of the
   decoded form maps back to an equal character.
-- property: with escapes too, `decode(text).text == visible(decode(text, keep_invisible=True).text)`
-  for texts built from letters, escapes and invisible characters.
+- property: for texts built from letters, escapes, their pieces and invisible characters, the
+  decoded form holds no invisible character, and every character of it maps back to a range
+  whose decoded form, decoded on its own, is that character (changed while implementing).
+- Removing an invisible character joins the pieces of an escape it stood inside:
+  `ana%\u00ad40example.org` decodes to `ana@example.org`, and keeps the `%` with
+  `keep_invisible=True`.
+- `touches_removed` is true at both ends of a removed run, written as characters or as `&shy;`,
+  and false inside it, elsewhere, and after a sequence that decodes to a character.
 
 `test_mapping.py`
 
@@ -403,7 +453,10 @@ Decided with the maintainer (decision 2). Nothing else may change.
   for byte.
 - The allow list `Ana María López` drops a detection of `Ana María Ló\u00adpez`.
 - A text whose only invisible characters stand outside every value is replaced as without them.
-- property: a text built from the reproduction's values, words, spaces and punctuation, with
+- `SSN: 078-05-112\u00ad0 4111 1111 1111 1111` becomes `SSN: [NATIONAL_ID_1] [CREDIT_CARD_1]`
+  (added while implementing).
+- property: a text built from the reproduction's values, words and separators that hold a
+  punctuation mark or a line break, with
   invisible characters inserted at random positions (inside values, between them, at their
   edges), pseudonymises to a text whose `visible` form equals the pseudonymised text without
   them, with the same placeholders. Check that the generator reaches a character inside each

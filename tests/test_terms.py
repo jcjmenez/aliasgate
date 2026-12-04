@@ -2,6 +2,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from aliasgate.invisible import visible
 from aliasgate.terms import TERM_END, TERM_START, build_term_pattern
 
 
@@ -54,9 +55,9 @@ _SURFACES = st.text(alphabet=st.characters(codec="utf-8"), min_size=1, max_size=
 )
 
 
-@given(_SURFACES)
-def test_pattern_always_matches_its_own_stripped_surface(surface: str) -> None:
-    assert build_term_pattern(surface).fullmatch(surface.strip()) is not None
+@given(_SURFACES.filter(lambda s: visible(s).strip() != ""))
+def test_pattern_always_matches_its_own_visible_stripped_surface(surface: str) -> None:
+    assert build_term_pattern(surface).fullmatch(visible(surface).strip()) is not None
 
 
 @given(st.lists(st.text(alphabet="abcÉé+.(", min_size=1, max_size=5), min_size=1, max_size=4))
@@ -117,3 +118,19 @@ def test_a_hyphen_in_a_term_matches_neither_nothing_a_space_nor_a_soft_hyphen(te
 
 def test_a_dash_in_a_term_matches_the_hyphen_minus() -> None:
     assert build_term_pattern("Ana\u2013María").fullmatch("Ana-María") is not None
+
+
+# Invisible characters (slice 31) -----------------------------------------------------------
+
+
+def test_a_term_with_a_soft_hyphen_matches_it_written_without() -> None:
+    pattern = build_term_pattern("L\u00f3\u00adpez")
+    assert pattern.fullmatch("L\u00f3pez") is not None
+    assert pattern.fullmatch("l\u00f3pez") is not None
+    assert pattern.fullmatch("L\u00f3 pez") is None
+
+
+@pytest.mark.parametrize("surface", ["\u200b", "\u00ad \u2060", " \ufeff\t"])
+def test_a_surface_of_invisible_characters_and_whitespace_raises(surface: str) -> None:
+    with pytest.raises(ValueError, match="whitespace"):
+        build_term_pattern(surface)

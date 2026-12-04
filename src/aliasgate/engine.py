@@ -262,13 +262,13 @@ class Pseudonymizer:
                 for start, end in (decoded.original(span.start, span.end),)
             ]
             # A span of the text as written that cuts an escape sequence, overlapped by a span
-            # of the decoded form, read the escape as characters (`nana@` for `\nana@`).
+            # of the decoded form, read the escape as characters (`nana@` for `\nana@`); one that
+            # starts or ends at a removed invisible character read a boundary nobody sees.
             found = [
                 (span, contextual)
                 for span, contextual in found
                 if not (
-                    (decoded.inside_escape(span.start) or decoded.inside_escape(span.end))
-                    and any(_overlap(span, other) for other, _ in moved)
+                    _misread(decoded, span) and any(_overlap(span, other) for other, _ in moved)
                 )
             ] + moved
         kept = (
@@ -356,15 +356,26 @@ def _overlap(a: Span, b: Span) -> bool:
     return a.start < b.end and b.start < a.end
 
 
+def _misread(decoded: Decoded, span: Span) -> bool:
+    """Whether a span of the text as written starts or ends inside a decoded sequence, or at
+    either end of a removed run of invisible characters (architecture §4.6)."""
+    return any(
+        decoded.inside_escape(position) or decoded.touches_removed(position)
+        for position in (span.start, span.end)
+    )
+
+
 def _decoded_surface(text: str, start: int, end: int) -> str:
-    """The decoded form of a range of a text (architecture §4.6)."""
-    return decode(text[start:end]).text
+    """The decoded form of a range of a text with its invisible characters kept, so that a value
+    restores as written (architecture §4.6)."""
+    return decode(text[start:end], keep_invisible=True).text
 
 
 def _surface(text: str, span: Span) -> str:
-    """A span's surface: the decoded form of its range; the range as written for a `LITERAL`,
-    which restores byte for byte; for a `URL`, its range with JSON escapes decoded only, since
-    its percent escapes and character references are part of what it means."""
+    """A span's surface: the decoded form of its range, invisible characters kept; the range as
+    written for a `LITERAL`, which restores byte for byte; for a `URL`, its range with JSON
+    escapes decoded only, since its percent escapes and character references are part of what it
+    means."""
     if span.entity_type == LITERAL:
         return text[span.start : span.end]
     if span.entity_type == URL:

@@ -357,3 +357,31 @@ def test_entries_that_differ_only_in_a_dash_with_two_types_raise() -> None:
     with pytest.raises(ValueError, match="1 and 2") as excinfo:
         DictionaryDetector([Term("Norte-Sur", "ORG"), Term("Norte\u2011Sur", "PROJECT")])
     assert "norte" not in str(excinfo.value).lower()
+
+
+# Invisible characters (slice 31) -----------------------------------------------------------
+
+
+def test_a_term_written_with_a_soft_hyphen_matches_the_text_without_it() -> None:
+    detector = DictionaryDetector([Term("Ana Mar\u00eda L\u00f3\u00adpez", "PERSON")])
+    assert _found(detector, "Hola Ana Mar\u00eda L\u00f3pez.") == [
+        ("Ana Mar\u00eda L\u00f3pez", "PERSON")
+    ]
+
+
+def test_an_alias_that_differs_from_its_term_only_in_a_zero_width_space_repeats_the_term() -> None:
+    message = "term 1, alias 1 repeats the term"
+    with pytest.raises(ValueError, match=re.escape(message)) as excinfo:
+        DictionaryDetector([Term("Norte-Sur", "ORG", ("Nor\u200bte-Sur",))])
+    assert str(excinfo.value) == message
+
+
+def test_entries_that_differ_only_in_an_invisible_character_are_one_term() -> None:
+    detector = DictionaryDetector([Term("Norte-Sur", "ORG"), Term("Norte-\u2060Sur", "ORG")])
+    assert _found(detector, "Paid Norte-Sur.") == [("Norte-Sur", "ORG")]
+
+
+def test_entries_that_differ_only_in_an_invisible_character_with_two_types_raise() -> None:
+    with pytest.raises(ValueError, match="1 and 2") as excinfo:
+        DictionaryDetector([Term("Norte-Sur", "ORG"), Term("Norte-Sur\ufeff", "PROJECT")])
+    assert "norte" not in str(excinfo.value).lower()

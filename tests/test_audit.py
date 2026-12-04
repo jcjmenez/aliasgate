@@ -555,3 +555,25 @@ def test_an_entity_detected_with_a_dash_is_reported_where_it_is_written_with_a_h
 def test_hyphens_and_dashes_without_an_entity_are_not_reported(text: str) -> None:
     mapping = _mapping(("PERSON", "Ana-María López"), ("NATIONAL_ID", "078\u201305\u20131120"))
     assert audit_outbound({"x_note": text}, mapping, min_length=3).leaked_entities == 0
+
+
+# Invisible characters (slice 31) -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("char", ["\u200b", "\u200e"], ids=["zero-width-space", "lrm"])
+@pytest.mark.parametrize(
+    ("entity", "written"),
+    [
+        (("PERSON", "Ana María López"), "Ana María Ló{}pez"),
+        (("CREDIT_CARD", "4111 1111 1111 1111"), "4111 11{}11 1111 1111"),
+    ],
+    ids=["person", "card"],
+)
+def test_an_entity_with_an_invisible_character_inside_in_an_unread_field_is_reported(
+    entity: tuple[str, str], written: str, char: str
+) -> None:
+    mapping = _mapping(entity, ("PERSON", "Juan Ruiz"))
+    body = {"messages": [{"role": "user", "content": "[X]"}], "x_note": written.format(char)}
+    assert audit_outbound(body, mapping, min_length=3).leaked_entities == 1
+    clean = {"messages": [{"role": "user", "content": "[X]"}], "x_note": "nothing here"}
+    assert audit_outbound(clean, mapping, min_length=3).leaked_entities == 0

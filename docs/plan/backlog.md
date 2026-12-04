@@ -152,6 +152,11 @@ line: 38 become 2. Still open after it:
 group, and a card or an SSN right after a word and a hyphen, or followed by one
 (`SSN-078-05-1120`, `Visa-4111111111111111`), which the rules took for part of a longer number.
 
+Found while implementing [slice 31](slice-31-invisible-characters.md) (2026-12-04): a phone number
+followed by a space or by `) ` and another number reads as one number with it, so the phone number
+is sent (`+34 612 345 678 4111 1111 1111 1111` becomes `+34 612 345 678 [CREDIT_CARD_1]`, and
+so does `+34 612 345 678) 12345678Z` with a DNI; with a comma between them, both are replaced).
+
 ## 10. Request fields forwarded unchanged
 
 Slice 05 leaves some OpenAI request fields that can carry end-user data untouched, because

@@ -1,12 +1,15 @@
-"""Escape sequences and encodings inside a text (architecture §4.6): its decoded form, and
-the range of the text each character of that form came from. JSON string escapes, percent
-escapes and HTML character references are decoded together, level after level."""
+"""Escape sequences, encodings and invisible characters inside a text (architecture §4.6): its
+decoded form, and the range of the text each character of that form came from. JSON string
+escapes, percent escapes and HTML character references are decoded, and runs of invisible
+characters removed, together, level after level."""
 
 import re
 from bisect import bisect_right
 from dataclasses import dataclass, field
 from html.entities import html5
 from typing import Final
+
+from aliasgate.invisible import ANY_INVISIBLE, holds_invisible
 
 # A document nested deeper than this is decoded this many levels: `\u005c` decodes to a
 # backslash (and `%25` to a percent sign, `&amp;` to an ampersand), so without a cap a chain of
@@ -33,9 +36,16 @@ _ENCODED_SEQUENCE: Final = (
 # In a percent-encoded level, a form's space: a + between two letters or digits.
 _PLUS_SEQUENCE: Final = r"|(?<=[^\W_])(?P<plus>\+)(?=[^\W_]|%[0-9A-Fa-f]{2})"
 
+# A run of invisible characters, which decodes to nothing.
+_INVISIBLE_SEQUENCE: Final = f"|(?P<invisible>{ANY_INVISIBLE}+)"
+
 _JSON_ONLY: Final = re.compile(_JSON_SEQUENCE)
 _ENCODED: Final = re.compile(_JSON_SEQUENCE + _ENCODED_SEQUENCE)
 _ENCODED_WITH_PLUS: Final = re.compile(_JSON_SEQUENCE + _ENCODED_SEQUENCE + _PLUS_SEQUENCE)
+_VISIBLE: Final = re.compile(_JSON_SEQUENCE + _ENCODED_SEQUENCE + _INVISIBLE_SEQUENCE)
+_VISIBLE_WITH_PLUS: Final = re.compile(
+    _JSON_SEQUENCE + _ENCODED_SEQUENCE + _PLUS_SEQUENCE + _INVISIBLE_SEQUENCE
+)
 _PERCENT_ESCAPE: Final = re.compile(r"%[0-9A-Fa-f]{2}")
 
 _SIMPLE: Final = {
@@ -56,21 +66,22 @@ _UTF8_LENGTH.update(dict.fromkeys(range(0xF0, 0xF5), 4))
 @dataclass(frozen=True, slots=True)
 class _Level:
     """The sequences one level decoded, in the coordinates of the level before: each
-    one's index in the decoded form and its [start, end) range. Every other character was
-    copied."""
+    one's index in the decoded form, its [start, end) range and the number of characters it
+    decoded to (0 for invisible characters, else 1). Every other character was copied."""
 
     decoded_at: tuple[int, ...]
     starts: tuple[int, ...]
     ends: tuple[int, ...]
+    widths: tuple[int, ...]
 
     def range_of(self, index: int) -> tuple[int, int]:
         """The range of the level before that the character at `index` came from."""
         k = bisect_right(self.decoded_at, index) - 1
         if k < 0:
             return index, index + 1
-        if self.decoded_at[k] == index:
+        if index < self.decoded_at[k] + self.widths[k]:
             return self.starts[k], self.ends[k]
-        position = self.ends[k] + index - self.decoded_at[k] - 1
+        position = self.ends[k] + index - self.decoded_at[k] - self.widths[k]
         return position, position + 1
 
     def forward(self, position: int) -> tuple[bool, int]:
@@ -83,20 +94,29 @@ class _Level:
             return False, self.decoded_at[k]
         if position < self.ends[k]:
             return True, position
-        return False, self.decoded_at[k] + 1 + position - self.ends[k]
+        return False, self.decoded_at[k] + self.widths[k] + position - self.ends[k]
+
+    def touches_removed(self, position: int) -> bool:
+        """Whether a position of the level before is at either end of a sequence that decoded to
+        nothing."""
+        k = bisect_right(self.starts, position) - 1
+        return any(
+            j >= 0 and self.widths[j] == 0 and position in (self.starts[j], self.ends[j])
+            for j in (k - 1, k)
+        )
 
 
 @dataclass(frozen=True, slots=True)
 class Decoded:
-    """A text with its escape sequences and encodings decoded, and the range of the text each
-    character came from. Its repr shows no text."""
+    """A text with its escape sequences and encodings decoded and its invisible characters
+    removed, and the range of the text each character came from. Its repr shows no text."""
 
     text: str = field(repr=False)  # the decoded form; the text itself when nothing decoded
     _levels: tuple[_Level, ...] = field(default=(), repr=False)
 
     @property
     def changed(self) -> bool:
-        """Whether any sequence was decoded."""
+        """Whether any sequence was decoded or any invisible character removed."""
         return bool(self._levels)
 
     def original(self, start: int, end: int) -> tuple[int, int]:
@@ -116,8 +136,20 @@ class Decoded:
                 return True
         return False
 
+    def touches_removed(self, position: int) -> bool:
+        """Whether a position of the text is at either end of a run of invisible characters that
+        was removed: the text as written has a boundary there that its decoded form has not."""
+        for level in self._levels:
+            if level.touches_removed(position):
+                return True
+            inside, position = level.forward(position)
+            if inside:
+                return False
+        return False
 
-# One decoded character: its range in the level and the character.
+
+# One decoded sequence: its range in the level and what it decodes to, one character, or none
+# for a run of invisible characters.
 _Item = tuple[int, int, str]
 
 
@@ -163,8 +195,9 @@ def _code_point(value: int) -> str | None:
 
 
 def _characters(match: re.Match[str]) -> list[_Item]:
-    """The characters one match decodes to, each with its range; none when it stays as written
-    (a lone surrogate, an unknown name or one of two characters, a reference to no character)."""
+    """The characters one match decodes to, each with its range: one empty item for a run of
+    invisible characters; none when it stays as written (a lone surrogate, an unknown name or
+    one of two characters, a reference to no character)."""
     start, end = match.span()
     kind = match.lastgroup
     if kind == "low":
@@ -179,6 +212,8 @@ def _characters(match: re.Match[str]) -> list[_Item]:
         return _percent_run(match["percent"], start)
     if kind == "plus":
         return [(start, end, " ")]
+    if kind == "invisible":
+        return [(start, end, "")]
     if kind == "name":
         named = html5.get(match["name"] + ";")
         return [(start, end, named)] if named is not None and len(named) == 1 else []
@@ -187,27 +222,36 @@ def _characters(match: re.Match[str]) -> list[_Item]:
     return [] if character is None else [(start, end, character)]
 
 
-def _pattern(text: str, json_only: bool) -> re.Pattern[str]:
+def _pattern(text: str, json_only: bool, keep_invisible: bool) -> re.Pattern[str]:
     """The sequences one level of `text` decodes."""
     if json_only:
         return _JSON_ONLY
-    return _ENCODED_WITH_PLUS if _PERCENT_ESCAPE.search(text) else _ENCODED
+    plus = _PERCENT_ESCAPE.search(text) is not None
+    if keep_invisible:
+        return _ENCODED_WITH_PLUS if plus else _ENCODED
+    return _VISIBLE_WITH_PLUS if plus else _VISIBLE
 
 
-def _may_decode(text: str, json_only: bool) -> bool:
-    """Whether a text holds a character that starts a sequence."""
-    return "\\" in text or (not json_only and ("%" in text or "&" in text))
+def _may_decode(text: str, json_only: bool, keep_invisible: bool) -> bool:
+    """Whether a text holds a character that starts a sequence, or an invisible character that
+    this decoding removes."""
+    return "\\" in text or (
+        not json_only
+        and ("%" in text or "&" in text or (not keep_invisible and holds_invisible(text)))
+    )
 
 
-def _decode_level(text: str, json_only: bool) -> tuple[str, _Level] | None:
-    """One level: every sequence replaced by its character, or None if none decodes."""
+def _decode_level(text: str, json_only: bool, keep_invisible: bool) -> tuple[str, _Level] | None:
+    """One level: every sequence replaced by its character, every run of invisible characters
+    removed unless kept, or None if none decodes."""
     pieces: list[str] = []
     decoded_at: list[int] = []
     starts: list[int] = []
     ends: list[int] = []
+    widths: list[int] = []
     position = 0
     length = 0  # of the decoded form so far
-    for match in _pattern(text, json_only).finditer(text):
+    for match in _pattern(text, json_only, keep_invisible).finditer(text):
         # A sequence that stays as written is copied with the text that follows it.
         for start, end, character in _characters(match):
             pieces.append(text[position:start])
@@ -215,23 +259,25 @@ def _decode_level(text: str, json_only: bool) -> tuple[str, _Level] | None:
             decoded_at.append(length)
             starts.append(start)
             ends.append(end)
+            widths.append(len(character))
             pieces.append(character)
-            length += 1
+            length += len(character)
             position = end
     if not decoded_at:
         return None
     pieces.append(text[position:])
-    return "".join(pieces), _Level(tuple(decoded_at), tuple(starts), tuple(ends))
+    return "".join(pieces), _Level(tuple(decoded_at), tuple(starts), tuple(ends), tuple(widths))
 
 
-def decode(text: str, *, json_only: bool = False) -> Decoded:
+def decode(text: str, *, json_only: bool = False, keep_invisible: bool = False) -> Decoded:
     """The decoded form of a text: its JSON string escapes and, unless `json_only`, its percent
-    escapes and HTML character references decoded level after level, at most MAX_LEVELS times,
-    while a level decodes anything."""
+    escapes and HTML character references decoded and, unless `keep_invisible`, its invisible
+    characters removed, level after level, at most MAX_LEVELS times, while a level decodes
+    anything."""
     levels: list[_Level] = []
     current = text
-    while len(levels) < MAX_LEVELS and _may_decode(current, json_only):
-        decoded = _decode_level(current, json_only)
+    while len(levels) < MAX_LEVELS and _may_decode(current, json_only, keep_invisible):
+        decoded = _decode_level(current, json_only, keep_invisible)
         if decoded is None:
             break
         current, level = decoded
