@@ -154,8 +154,9 @@ WAYS: list[tuple[str, str, Callable[[str], str]]] = [
     ("soft-hyphen", "\u00ad", _contact),
 ]
 
-# Decision 1 of the slice: the email rule reads the hyphens but not the dashes. The soft hyphen is
-# left as written; the phone number matcher already reads it.
+# Decision 1 of the slice: the email rule reads the hyphens but not the dashes. Slice 31 removes
+# the soft hyphen, so an SSN written with it reads as a bare SSN without a keyword nearby, and
+# `Ana-María` and `Norte-Sur` as words written together.
 FORWARDED = {
     (way, "email")
     for way in (
@@ -166,7 +167,7 @@ FORWARDED = {
         "named-reference",
         "glued-en-dash",
     )
-} | {("soft-hyphen", name) for name, _, _ in VALUES if name != "phone"}
+} | {("soft-hyphen", name) for name in ("ssn", "person", "organisation")}
 
 
 def _openai(user: str, tool: str | None) -> tuple[str, dict[str, Any]]:

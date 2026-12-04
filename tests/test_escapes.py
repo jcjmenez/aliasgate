@@ -7,6 +7,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from aliasgate.escapes import MAX_LEVELS, decode
+from aliasgate.invisible import holds_invisible, visible
 
 
 @pytest.mark.parametrize(
@@ -382,11 +383,11 @@ def _references(text: str) -> str:
 
 @settings(max_examples=300)
 @given(_NOTHING_TO_DECODE)
-def test_percent_encoding_and_html_references_decode_back_to_the_text(text: str) -> None:
-    assert decode(quote(text, safe="")).text == text
-    assert decode(_references(text)).text == text
-    assert decode(json.dumps(quote(text, safe=""))[1:-1]).text == text
-    assert decode(quote(_references(text), safe="")).text == text
+def test_percent_encoding_and_html_references_decode_back_to_the_visible_text(text: str) -> None:
+    assert decode(quote(text, safe="")).text == visible(text)
+    assert decode(_references(text)).text == visible(text)
+    assert decode(json.dumps(quote(text, safe=""))[1:-1]).text == visible(text)
+    assert decode(quote(_references(text), safe="")).text == visible(text)
 
 
 _ENCODED_PIECES = st.sampled_from(
@@ -402,14 +403,136 @@ _ENCODED_PIECES = st.sampled_from(
 def test_the_ranges_of_encoded_text_are_contiguous_and_decode_to_their_character(
     text: str,
 ) -> None:
-    decoded = decode(text)
+    # `%a%64` decodes to `%ad`, then to a soft hyphen, which only a kept form keeps (slice 31).
+    decoded = decode(text, keep_invisible=True)
     ranges = [decoded.original(i, i + 1) for i in range(len(decoded.text))]
     ends = [0, *(end for _, end in ranges)]
     assert [start for start, _ in ranges] == ends[:-1]
     assert ends[-1] == len(text)
     for (start, end), character in zip(ranges, decoded.text, strict=True):
-        alone = decode(text[start:end]).text
+        alone = decode(text[start:end], keep_invisible=True).text
         # A + is a space only in a percent-encoded level, which its range alone may not be.
         assert alone == character or (character == " " and alone == "+")
         assert not any(decoded.inside_escape(position) for position in (start, end))
     assert decoded.changed == (decoded.text != text)
+
+
+# Invisible characters (slice 31) -----------------------------------------------------------
+
+
+def test_an_invisible_character_is_removed_and_the_ranges_map_over_it() -> None:
+    decoded = decode("L\u00f3\u00adpez")
+    assert decoded.text == "L\u00f3pez"
+    assert decoded.changed
+    assert decoded.original(0, 5) == (0, 6)
+    assert decoded.original(1, 2) == (1, 2)
+    assert decoded.original(2, 5) == (3, 6)
+
+
+def test_a_run_of_invisible_characters_is_one_sequence() -> None:
+    decoded = decode("ab\u200b\u2060\ufeffcd")
+    assert decoded.text == "abcd"
+    assert decoded.original(1, 3) == (1, 6)
+    assert decoded.original(2, 3) == (5, 6)
+    assert [decoded.inside_escape(position) for position in range(8)] == [
+        False, False, False, True, True, False, False, False
+    ]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "L\u00f3&shy;pez",
+        "L\u00f3&#8203;pez",
+        "L\u00f3\\u200bpez",
+        "L\u00f3%E2%80%8Bpez",
+        "L\u00f3%C2%ADpez",
+    ],
+    ids=["named-reference", "decimal-reference", "json-escape", "percent-zwsp", "percent-shy"],
+)
+def test_an_escaped_invisible_character_is_decoded_then_removed(text: str) -> None:
+    decoded = decode(text)
+    assert decoded.text == "L\u00f3pez"
+    assert decoded.original(0, 5) == (0, len(text))
+    assert decoded.original(2, 5) == (len(text) - 3, len(text))
+
+
+def test_json_only_and_keep_invisible_keep_the_invisible_characters() -> None:
+    assert decode("L\u00f3\u00adpez", json_only=True).text == "L\u00f3\u00adpez"
+    assert not decode("L\u00f3\u00adpez", json_only=True).changed
+    kept = decode("L&oacute;\u00adpez", keep_invisible=True)
+    assert kept.text == "L\u00f3\u00adpez"
+    assert not decode("\u200b\u00ad", keep_invisible=True).changed
+    assert not decode("\u200b\u00ad", json_only=True).changed
+
+
+@pytest.mark.parametrize("text", ["\u200b&eacute;", "&eacute;\u200b", "\\u00e9\u00ad"])
+def test_an_escape_and_an_invisible_character_in_either_order_both_decode(text: str) -> None:
+    assert decode(text).text == "\u00e9"
+
+
+_INVISIBLE_SAMPLE = st.sampled_from(["\u00ad", "\u200b", "\u200d", "\u2060", "\ufeff", "\ufe0f"])
+_PLAIN_WITH_INVISIBLE = st.text(
+    st.one_of(
+        st.characters(codec="utf-8", exclude_characters="\\%&+"),
+        _INVISIBLE_SAMPLE,
+        st.sampled_from(["\U000e0041", "\u3164"]),
+    )
+)
+
+
+@settings(max_examples=300)
+@given(_PLAIN_WITH_INVISIBLE)
+def test_a_text_without_escapes_decodes_to_its_visible_form(text: str) -> None:
+    decoded = decode(text)
+    assert decoded.text == visible(text)
+    for index, character in enumerate(decoded.text):
+        start, end = decoded.original(index, index + 1)
+        assert text[start:end] == character
+
+
+_INVISIBLE_PIECES = st.sampled_from(
+    [
+        "\u00ad", "\u200b", "&shy;", "&#8203;", "%C2%AD", "%E2%80%8B", "\\u200b", "\\u00ad",
+        "&", "#", "%", "\\", "u00e9", "eacute;", "a", "B", " ", "+",
+    ]
+)  # fmt: skip
+
+
+@settings(max_examples=500)
+@given(st.lists(_INVISIBLE_PIECES, max_size=24).map("".join))
+def test_the_decoded_form_holds_no_invisible_character_and_maps_back_to_its_characters(
+    text: str,
+) -> None:
+    decoded = decode(text)
+    assert not holds_invisible(decoded.text)
+    assert decoded.changed == (decoded.text != text)
+    for index, character in enumerate(decoded.text):
+        start, end = decoded.original(index, index + 1)
+        alone = decode(text[start:end]).text
+        # A + is a space only in a percent-encoded level, which its range alone may not be.
+        assert alone == character or (character == " " and alone == "+")
+
+
+def test_removing_an_invisible_character_can_join_the_pieces_of_an_escape() -> None:
+    assert decode("ana%\u00ad40example.org").text == "ana@example.org"
+    assert decode("ana%\u00ad40example.org", keep_invisible=True).text == "ana%\u00ad40example.org"
+
+
+def test_touches_removed_is_true_at_either_end_of_a_removed_run_only() -> None:
+    decoded = decode("ab\u200b\u2060cd&shy;e")
+    assert [decoded.touches_removed(position) for position in range(13)] == [
+        False, False, True, False, True, False, True, False, False, False, False, True, False
+    ]  # fmt: skip
+    assert not decode("ab&amp;cd").touches_removed(2)
+    assert not decode("abcd").touches_removed(2)
+
+
+def test_touches_removed_at_a_run_right_before_another_sequence_and_across_levels() -> None:
+    assert decode("ab\u200b&amp;cd").touches_removed(3)
+    # `&#173;` decodes to a soft hyphen, removed in the next level: its ends touch the removed
+    # run, a position inside it does not.
+    decoded = decode("&#173;x")
+    assert [decoded.touches_removed(position) for position in range(8)] == [
+        True, False, False, False, False, False, True, False
+    ]  # fmt: skip

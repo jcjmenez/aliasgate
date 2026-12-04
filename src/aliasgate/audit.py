@@ -35,8 +35,8 @@ def audit_outbound(
 
     Every string value, every key and every number (as JSON writes it, booleans excepted) is
     searched, wherever it is, so a field or key no dialect processes is caught too, and so is
-    the decoded form of each one that holds JSON escapes, percent escapes or HTML character
-    references (architecture §4.6). `LITERAL`
+    the decoded form of each one that holds JSON escapes, percent escapes, HTML character
+    references or invisible characters (architecture §4.6). `LITERAL`
     entities and entities whose key is shorter than `min_length` are skipped. An entity is
     found when its whole-term pattern matches (case-insensitive, flexible whitespace, as
     propagation searches), or when its key matches the string after NFKC normalisation and
@@ -96,7 +96,8 @@ def _split_whole(payload: object, whole_fields: Collection[str]) -> tuple[object
 
 
 def _forms(text: str) -> tuple[str, ...]:
-    """A string, and its decoded form when it holds escapes or encodings."""
+    """A string, and its decoded form, without its invisible characters, when it holds escapes,
+    encodings or invisible characters."""
     decoded = decode(text)
     return (text, decoded.text) if decoded.changed else (text,)
 
@@ -121,8 +122,10 @@ def _search(pattern: re.Pattern[str], strings: list[str]) -> bool:
 
 
 def _fold(text: str) -> str:
-    """The text as keys are made (architecture §4.2), without collapsing whitespace and without
-    reading hyphens and dashes as "-": the pattern of a key matches any of them."""
+    """The text as keys are made (architecture §4.2), without collapsing whitespace, without
+    reading hyphens and dashes as "-" and without removing invisible characters: the pattern of a
+    key matches any hyphen or dash, and the strings folded include the decoded forms, which hold
+    no invisible character."""
     return unicodedata.normalize("NFKC", text).casefold()
 
 

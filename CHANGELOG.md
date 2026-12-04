@@ -7,6 +7,27 @@ change the configuration or the command line.
 
 ## [Unreleased]
 
+### Fixed
+
+- A value with an invisible character inside it was forwarded: a soft hyphen that hyphenation
+  inserted (`Ló\u00adpez`), a zero-width space that a page put inside a long string
+  (`4111 11\u200b11 1111 1111`, `ana.lo\u200bpez@example.org`), a word joiner, a byte order
+  mark, a direction mark or isolate that a chat app added, a zero-width joiner or a variation
+  selector, also written as `&shy;`, `&#8203;`, `\u200b` or `%E2%80%8B`. Every text is now also
+  read without Unicode's default ignorable code points, and a value found there is replaced over
+  its whole range and restored as written.
+- The leak audit reads strings without invisible characters too, so such a value in a field
+  forwarded unchanged rejects the request.
+
+### Changed
+
+- A value written with and without invisible characters in one request (`López` and
+  `Ló\u00adpez`) is one entity with one placeholder, restored as the form seen first: keys and
+  term patterns ignore invisible characters. A dictionary alias that differs from its term only
+  in them is now an error at start-up; the term matches it anyway.
+- A text with an invisible character, an emoji written with the variation selector U+FE0F
+  included, is read by every detector twice, as a text with escapes already was.
+
 ## [0.15.0] - 2026-12-04
 
 Other ways of writing a value. A value written with percent-encoding or HTML character

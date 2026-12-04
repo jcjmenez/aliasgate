@@ -18,6 +18,7 @@ from aliasgate.engine import (
 )
 from aliasgate.escapes import decode
 from aliasgate.eval.metrics import expected_restoration
+from aliasgate.invisible import visible
 from aliasgate.mapping import normalize_key
 from aliasgate.names import is_person, name_parts, name_words
 from aliasgate.orgs import OrgWordKind, org_words
@@ -32,6 +33,7 @@ from aliasgate.types import (
 )
 from fakes import FailingDetector, WordListDetector
 from oracles import propagation_oracle
+from test_invisible import REPRODUCED
 
 WORDS = {"Alice": "PERSON", "Bob": "PERSON", "ACME": "ORG"}
 
@@ -2397,3 +2399,113 @@ def test_propagation_finds_a_surface_written_with_another_hyphen() -> None:
 def test_an_allow_list_entry_drops_a_value_written_with_another_dash() -> None:
     engine = Pseudonymizer([WordListDetector({"Norte\u2013Sur": "ORG"})], allow_list=["Norte-Sur"])
     assert engine.pseudonymize(["Paid Norte\u2013Sur."]).texts == ("Paid Norte\u2013Sur.",)
+
+
+# Invisible characters (slice 31) -----------------------------------------------------------
+
+_INVISIBLE_TERMS = [
+    Term("Ana María López", "PERSON"),
+    Term("Logística Norte-Sur S.L.", "ORG"),
+]
+# (value, index inside it where the reproduction inserts a character)
+_INVISIBLE_VALUES = [
+    ("SSN: 078-05-1120", 10),
+    ("4111 1111 1111 1111", 7),
+    ("ES91 2100 0418 4502 0005 1332", 12),
+    ("12345678Z", 4),
+    ("+34 612 345 678", 6),
+    ("ana.lopez@example.org", 6),
+    ("Ana María López", 12),
+    ("Logística Norte-Sur S.L.", 13),
+]
+
+
+def _invisible_engine(**kwargs: object) -> Pseudonymizer:
+    detectors = [DictionaryDetector(_INVISIBLE_TERMS), RuleDetector()]
+    return Pseudonymizer(detectors, person_tokens=True, org_tokens=True, **kwargs)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("char", REPRODUCED, ids=[f"U+{ord(c):04X}" for c in REPRODUCED])
+@pytest.mark.parametrize(("value", "at"), _INVISIBLE_VALUES, ids=lambda v: str(v)[:12])
+def test_a_value_with_an_invisible_character_inside_is_replaced_whole_and_restored_as_written(
+    value: str, at: int, char: str
+) -> None:
+    written = f"Contacto {value[:at]}{char}{value[at:]}."
+    plain = _invisible_engine().pseudonymize([f"Contacto {value}."])
+    batch = _invisible_engine().pseudonymize([written])
+    assert batch.texts == plain.texts
+    assert char not in batch.texts[0]
+    assert _restored(batch) == [written]
+
+
+def test_a_value_with_and_without_a_soft_hyphen_is_one_entity_restored_as_seen_first() -> None:
+    batch = _invisible_engine().pseudonymize(["Hola Ana María Ló\u00adpez.", "Y Ana María López."])
+    assert batch.texts == ("Hola [PERSON_1].", "Y [PERSON_1].")
+    assert _restored(batch) == ["Hola Ana María Ló\u00adpez.", "Y Ana María Ló\u00adpez."]
+
+
+def test_a_placeholder_written_with_a_zero_width_space_becomes_a_literal_restored_as_written() -> (
+    None
+):
+    written = "[PERSON\u200b_1]"
+    batch = _invisible_engine().pseudonymize(["Ana María López called.", f"ask {written}"])
+    assert batch.texts[1] == "ask [LITERAL_1]"
+    assert _restored(batch)[1] == f"ask {written}"
+
+
+def test_an_allow_list_entry_drops_a_value_written_with_an_invisible_character() -> None:
+    engine = _invisible_engine(allow_list=["Ana María López"])
+    text = "Hola Ana María Ló\u00adpez."
+    assert engine.pseudonymize([text]).texts == (text,)
+
+
+def test_a_value_read_from_a_removed_invisible_character_on_loses_to_the_decoded_form() -> None:
+    # As written, a card starts right after the soft hyphen (`0 4111 1111 1111 1111` passes the
+    # Luhn check); read without it, the 0 ends the SSN.
+    batch = _invisible_engine().pseudonymize(["SSN: 078-05-112\u00ad0 4111 1111 1111 1111"])
+    assert batch.texts == ("SSN: [NATIONAL_ID_1] [CREDIT_CARD_1]",)
+
+
+def test_invisible_characters_outside_every_value_change_nothing_but_themselves() -> None:
+    text = "\ufeffHola\u200e Ana María López,\u2060 4111 1111 1111 1111\u200b."
+    batch = _invisible_engine().pseudonymize([text])
+    assert batch.texts == ("\ufeffHola\u200e [PERSON_1],\u2060 [CREDIT_CARD_1]\u200b.",)
+    assert _restored(batch) == [text]
+
+
+_INVISIBLE_ITEMS = st.sampled_from(
+    [value for value, _ in _INVISIBLE_VALUES] + ["Hola", "pago", "y", "the", "con", "Norte"]
+)
+# A phone number followed by a space or `) ` and another number reads as one number
+# (`+34 612 345 678 4111 …`), with or without invisible characters (backlog §9), so no separator
+# is one of those.
+_SEPARATORS = st.sampled_from([", ", ". ", "\n", ": ", " (", "; "])
+_INSERTED = st.sampled_from([*REPRODUCED, "\U000e0041", "\u200b\u200b"])
+
+
+@st.composite
+def _text_with_invisible_characters(draw: st.DrawFn) -> tuple[str, str]:
+    items = draw(st.lists(_INVISIBLE_ITEMS, min_size=1, max_size=6))
+    text = items[0]
+    for item in items[1:]:
+        text += draw(_SEPARATORS) + item
+    insertions = draw(
+        st.lists(st.tuples(st.integers(0, len(text)), _INSERTED), min_size=1, max_size=4)
+    )
+    written = text
+    for position, char in sorted(insertions, reverse=True):
+        written = written[:position] + char + written[position:]
+    return text, written
+
+
+@_PROPERTY
+@given(_text_with_invisible_characters())
+def test_invisible_characters_anywhere_give_the_output_of_the_text_without_them(
+    texts: tuple[str, str],
+) -> None:
+    plain, written = texts
+    expected = _invisible_engine().pseudonymize([plain]).texts[0]
+    batch = _invisible_engine().pseudonymize([written])
+    assert visible(batch.texts[0]) == expected
+    # A value written twice with other invisible characters restores as the form seen first.
+    assert [visible(text) for text in _restored(batch)] == [visible(written)]

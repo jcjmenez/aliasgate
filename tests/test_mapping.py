@@ -9,6 +9,7 @@ from hypothesis import strategies as st
 from aliasgate.dashes import DASHES, HYPHENS
 from aliasgate.mapping import Entity, Mapping, normalize_key
 from aliasgate.placeholders import TOLERANT, parse_match
+from test_invisible import REPRODUCED
 
 
 def _parse(placeholder: str) -> tuple[str, int, str | None]:
@@ -479,5 +480,17 @@ def test_a_key_reads_every_hyphen_and_dash_as_the_hyphen_minus(char: str) -> Non
     assert normalize_key(f"078{char}05{char}1120") == "078-05-1120"
 
 
-def test_a_key_keeps_the_soft_hyphen() -> None:
-    assert normalize_key("078\u00ad05") == "078\u00ad05"
+def test_a_key_drops_the_soft_hyphen() -> None:
+    assert normalize_key("078\u00ad05") == "07805"
+
+
+# Invisible characters (slice 31) -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("char", REPRODUCED, ids=[f"U+{ord(c):04X}" for c in REPRODUCED])
+def test_a_key_drops_every_invisible_character(char: str) -> None:
+    assert normalize_key(f"L\u00f3{char}pez 41{char}11") == "l\u00f3pez 4111"
+
+
+def test_a_surface_with_and_without_a_soft_hyphen_has_one_key() -> None:
+    assert normalize_key("L\u00f3\u00adpez") == normalize_key("L\u00f3pez")

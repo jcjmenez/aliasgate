@@ -5,14 +5,16 @@ from dataclasses import dataclass, field
 from typing import Final
 
 from aliasgate.dashes import hyphen_minus
+from aliasgate.invisible import visible
 from aliasgate.placeholders import VARIANT_LETTERS, format_placeholder
 from aliasgate.types import validate_entity_type
 
 
 def normalize_key(surface: str) -> str:
-    """Every hyphen and dash read as "-", then NFKC, casefold, collapse whitespace runs to one
-    space, strip."""
-    return " ".join(unicodedata.normalize("NFKC", hyphen_minus(surface)).casefold().split())
+    """Invisible characters removed, every hyphen and dash read as "-", then NFKC, casefold,
+    collapse whitespace runs to one space, strip."""
+    readable = hyphen_minus(visible(surface))
+    return " ".join(unicodedata.normalize("NFKC", readable).casefold().split())
 
 
 _NOT_SERIALISABLE: Final = "the mapping and its entities are never serialised or copied"

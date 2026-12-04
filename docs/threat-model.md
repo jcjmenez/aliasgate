@@ -55,10 +55,15 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    (`078–05–1120`, `Ana‑María López`). Still sent as written are other encodings (base64,
    quoted-printable, escapes that JSON does not define such as `\x41`, `\U0001F600` or
    `\N{...}`), a named reference written without its `;`, a value written with `+` for its
-   spaces in a text that holds no percent escape (`?iban=ES91+2100+…`), a soft hyphen or another
-   invisible character inside a value, the part of an email before a dash inside it
-   (`ana–lopez@example.org`; a hyphen is read), and a value nested or encoded more than eight
-   levels deep.
+   spaces in a text that holds no percent escape (`?iban=ES91+2100+…`), the part of an email
+   before a dash inside it (`ana–lopez@example.org`; a hyphen is read), and a value nested or
+   encoded more than eight levels deep. A value with invisible characters inside it (a soft
+   hyphen, a zero-width space, a direction mark, a byte order mark, a variation selector) is
+   found, since every text is also read without them; still sent as written are a dictionary
+   term with an invisible character in place of the space between its words
+   (`Ana\u00adMaría\u00adLópez`, read as the words written together) unless the ML layer finds
+   it, and a value written in
+   Unicode tag characters alone, which some models read as the ASCII they mirror.
 2. **Identification by context.** Job titles, rare events, small-town references or combinations
    of facts can identify a person without any detectable entity. No mitigation in the gateway.
 3. **Content the gateway cannot read.** Images, audio and file attachments are rejected by
@@ -104,7 +109,8 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    as they are ([usage](usage.md#fields-forwarded-unchanged)): tool and function names,
    property names, ids, the keys of objects that are not data, and numbers outside the objects
    that hold data. A value detected elsewhere in the request that also appears in one of them,
-   as a value, a key or a number, written plainly, with another hyphen or dash, with JSON
+   as a value, a key or a number, written plainly, with another hyphen or dash, with invisible
+   characters inside it, with JSON
    escapes, percent escapes or HTML character references, makes the leak audit
    reject the request; a value that appears
    only there is sent unchanged. The audit compares `model` as a whole value, so a detected

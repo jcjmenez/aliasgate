@@ -152,6 +152,11 @@ line: 38 become 2. Still open after it:
 group, and a card or an SSN right after a word and a hyphen, or followed by one
 (`SSN-078-05-1120`, `Visa-4111111111111111`), which the rules took for part of a longer number.
 
+Found while implementing [slice 31](slice-31-invisible-characters.md) (2026-12-04): a phone number
+followed by a space or by `) ` and another number reads as one number with it, so the phone number
+is sent (`+34 612 345 678 4111 1111 1111 1111` becomes `+34 612 345 678 [CREDIT_CARD_1]`, and
+so does `+34 612 345 678) 12345678Z` with a DNI; with a comma between them, both are replaced).
+
 ## 10. Request fields forwarded unchanged
 
 Slice 05 leaves some OpenAI request fields that can carry end-user data untouched, because
@@ -282,6 +287,26 @@ after it:
   reads only the hyphens, so the part before the dash is sent. Reading the dashes makes an em dash
   glued to an address in prose part of it.
 - **Digits of other scripts** (full-width `０７８－０５－１１２０`), which the checksums reject.
+
+**Invisible characters cut into [slice 31](slice-31-invisible-characters.md)** (2026-12-04). A
+reproduction through the gateway, eight values with an invisible character inside written in 23
+ways on both routes, found 668 of 736 requests forwarding a value (450 of 828 with the ML layer):
+fifteen invisible characters inserted once inside a word or a digit group (the soft hyphen, the
+zero-width space, non-joiner and joiner, the word joiner, the byte order mark, the direction
+marks and isolates, the Mongolian vowel separator, the combining grapheme joiner, an invisible
+operator, a variation selector, the Hangul filler), a soft hyphen or a zero-width space in place
+of each space or hyphen or between every character, and the same written as `&shy;`,
+`&#8203;`, `\u200b` and `%E2%80%8B`. Slice 31 removes every default ignorable code point of
+Unicode in the decoded form of slice 28, keeps them in surfaces so that a value restores as
+written, and has keys and term patterns ignore them: the prototype forwards 16 (8 with the ML
+layer). Still open after it:
+
+- **An invisible character in place of a space** between the words of a dictionary term
+  (`Ana\u00adMaría\u00adLópez`, the 16): it reads as the words written together, which the
+  dictionary does not match written plainly either.
+- **Tag characters read as ASCII**: U+E0020 to U+E007E mirror ASCII and some models read them
+  as such; slice 31 removes them, so a value written in them alone is sent.
+- **An email with a dash inside it** and **digits of other scripts**, above.
 
 ## 17. ML false positives on fields forwarded unchanged
 
