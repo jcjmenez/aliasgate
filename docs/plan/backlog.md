@@ -157,6 +157,22 @@ followed by a space or by `) ` and another number reads as one number with it, s
 is sent (`+34 612 345 678 4111 1111 1111 1111` becomes `+34 612 345 678 [CREDIT_CARD_1]`, and
 so does `+34 612 345 678) 12345678Z` with a DNI; with a comma between them, both are replaced).
 
+**Cut into [slice 32](slice-32-adjacent-numbers.md)** (2026-12-05). A reproduction through the
+gateway, eight phone numbers next to seven other numbers joined in 23 ways on both routes,
+forwarded the phone number in 2,096 of 5,152 requests, with or without the ML layer: the matcher
+of `phonenumbers` takes the phone number and the digit groups next to it for one candidate and
+then tries only the space-free pieces of it, so a phone number written with spaces inside is
+lost after or before another number, after `) ` or before a dash. It also found 324 requests
+forwarding a card or an SSN joined to the phone number by a hyphen or a dash (a dash since slice
+30, which reads it as `-`), and cards whose candidates straddle the phone number. Slice 32
+searches every run of digit groups window by window for the longest phone number, has the rules
+for numbers also read each dash as a space, and merges overlapping rule spans of numbers in the
+engine: the prototype forwards no phone number, and 132 cards and SSNs joined to it by a hyphen.
+Still open after it:
+
+- A card or an SSN joined to another number by a hyphen (`612 345 678-4111 1111 1111 1111`),
+  which slice 30 decided to read as part of a longer number.
+
 ## 10. Request fields forwarded unchanged
 
 Slice 05 leaves some OpenAI request fields that can carry end-user data untouched, because
