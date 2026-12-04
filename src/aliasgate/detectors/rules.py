@@ -11,6 +11,7 @@ from typing import Final
 
 import phonenumbers
 
+from aliasgate.dashes import DASHES, HYPHENS
 from aliasgate.detectors.checksums import (
     es_cif_valid,
     es_dni_valid,
@@ -125,6 +126,12 @@ class _Rule:
 _SPACES: Final = dict.fromkeys(
     (0x00A0, 0x1680, *range(0x2000, 0x200B), 0x202F, 0x205F, 0x3000), " "
 )
+# Every rule reads the Unicode hyphens as "-", one character for one (slice 30).
+_PLAIN: Final = {**_SPACES, **dict.fromkeys(map(ord, HYPHENS), "-")}
+# The rules for numbers read the dashes as "-" too: between digit groups a dash is a separator,
+# while next to an address or a key in prose it is punctuation.
+_DASHES: Final = dict.fromkeys(map(ord, DASHES), "-")
+_NUMBER_TYPES: Final = frozenset({IBAN, CREDIT_CARD, NATIONAL_ID, TAX_ID})
 
 _RULES: Final[tuple[_Rule, ...]] = (
     _Rule(
@@ -144,17 +151,22 @@ _RULES: Final[tuple[_Rule, ...]] = (
         IBAN,
         re.compile(
             # Any letter case: people write IBANs in lower case too, and the checksum still
-            # filters out words that happen to have the shape.
-            r"(?<![A-Za-z0-9])[A-Za-z]{2}\d{2}(?:[ ]?[A-Za-z0-9]{4}){2,7}"
-            r"(?:[ ]?[A-Za-z0-9]{1,3})?(?![A-Za-z0-9])"
+            # filters out words that happen to have the shape. The groups are separated by
+            # optional spaces or by a hyphen before every one: an optional hyphen would read
+            # the first groups of a UUID as an IBAN whenever they pass the checksum.
+            r"(?<![A-Za-z0-9])[A-Za-z]{2}\d{2}"
+            r"(?:(?:[ ]?[A-Za-z0-9]{4}){2,7}(?:[ ]?[A-Za-z0-9]{1,3})?"
+            r"|(?:-[A-Za-z0-9]{4}){2,7}(?:-[A-Za-z0-9]{1,3})?)(?![A-Za-z0-9])"
         ),
         1.0,
         iban_valid,
-        _drop_last_group(" ", min_length=15),
+        _drop_last_group(" -", min_length=15),
     ),
+    # A hyphen next to a card or an SSN makes it part of a longer number only when a digit
+    # stands on its other side, so "Visa-4111111111111111" is found (slice 30).
     _Rule(
         CREDIT_CARD,
-        re.compile(r"(?<![\d-])\d(?:[ -]?\d){12,18}(?![\d-])"),
+        re.compile(r"(?<!\d)(?<!\d-)\d(?:[ -]?\d){12,18}(?!-?\d)"),
         1.0,
         _card_valid,
         _drop_last_group(" -", min_length=13),
@@ -179,7 +191,7 @@ _RULES: Final[tuple[_Rule, ...]] = (
     ),
     _Rule(
         NATIONAL_ID,
-        re.compile(r"(?<![\d-])\d{3}-\d{2}-\d{4}(?![\d-])"),
+        re.compile(r"(?<!\d)(?<!\d-)\d{3}-\d{2}-\d{4}(?!-?\d)"),
         _SSN_SCORE,
         us_ssn_plausible,
     ),
@@ -234,7 +246,7 @@ _RULES: Final[tuple[_Rule, ...]] = (
 _SSN_KEYWORD: Final = re.compile(r"(?i)(?<![a-z0-9])(?:ssns?|ss\#|social[ \t]+security)(?![a-z])")
 _BARE_SSN: Final = _Rule(
     NATIONAL_ID,
-    re.compile(r"(?<!\d)\d{3}[ ]?\d{2}[ ]?\d{4}(?![\d-])"),
+    re.compile(r"(?<!\d)\d{3}[ ]?\d{2}[ ]?\d{4}(?!-?\d)"),
     _SSN_SCORE,
     us_ssn_plausible,
 )
@@ -353,7 +365,8 @@ class RuleDetector:
     between rules are kept, and resolving them is the resolver's job, with one exception: when
     URL is enabled, a span that lies entirely inside a URL span is dropped, so the URL is
     replaced whole. A US SSN without hyphens is reported only in a text that names an SSN
-    keyword, wherever the keyword is.
+    keyword, wherever the keyword is. Every rule reads the Unicode hyphens as "-", and the rules
+    for numbers (IBAN, card, identifiers, phone numbers) read the dashes as "-" too.
     """
 
     name = "rules"
@@ -384,12 +397,14 @@ class RuleDetector:
 
     def detect(self, text: str) -> list[Span]:
         """Spans of every enabled rule, sorted by (start, end); every Unicode space is read as a
-        space, which keeps the offsets."""
-        text = text.translate(_SPACES)
+        space and every Unicode hyphen as "-", and the rules for numbers read every dash as "-"
+        too, one character for one, which keeps the offsets."""
+        text = text.translate(_PLAIN)
+        numbers = text.translate(_DASHES)
         spans = [
             Span(start, end, rule.entity_type, rule.score, _SOURCE, PRIORITY_RULE)
             for rule in self._rules
-            for start, end in _scan(rule, text)
+            for start, end in _scan(rule, numbers if rule.entity_type in _NUMBER_TYPES else text)
         ]
         if self._secrets:
             spans.extend(
@@ -398,12 +413,12 @@ class RuleDetector:
             )
         spans.extend(
             Span(start, end, PHONE, _PHONE_SCORE, _SOURCE, PRIORITY_RULE)
-            for start, end in self._phone_offsets(text)
+            for start, end in self._phone_offsets(numbers)
         )
         if self._bare_ssns and _SSN_KEYWORD.search(text) is not None:
             spans.extend(
                 Span(start, end, NATIONAL_ID, _SSN_SCORE, _SOURCE, PRIORITY_RULE)
-                for start, end in _scan(_BARE_SSN, text)
+                for start, end in _scan(_BARE_SSN, numbers)
             )
         spans.sort(key=lambda span: (span.start, span.end))
         return _without_spans_inside_urls(spans) if self._urls else spans

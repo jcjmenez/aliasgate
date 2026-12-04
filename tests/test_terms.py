@@ -92,3 +92,28 @@ def test_the_shared_boundaries_are_the_ones_build_term_pattern_uses() -> None:
     assert pattern.pattern == f"{TERM_START}(?:Don){TERM_END}"
     assert TERM_START == r"(?<!\w)"
     assert TERM_END == "(?!\\w|['\u2019]t(?!\\w))"
+
+
+# Hyphens and dashes (slice 30) ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Ana\u2011María López",
+        "ana\u2013maría lópez",
+        "Ana\u2212María  López",
+        "ANA\uff0dMARÍA LÓPEZ",
+    ],
+)
+def test_a_hyphen_in_a_term_matches_any_hyphen_or_dash(text: str) -> None:
+    assert build_term_pattern("Ana-María López").fullmatch(text) is not None
+
+
+@pytest.mark.parametrize("text", ["AnaMaría López", "Ana María López", "Ana\u00adMaría López"])
+def test_a_hyphen_in_a_term_matches_neither_nothing_a_space_nor_a_soft_hyphen(text: str) -> None:
+    assert build_term_pattern("Ana-María López").fullmatch(text) is None
+
+
+def test_a_dash_in_a_term_matches_the_hyphen_minus() -> None:
+    assert build_term_pattern("Ana\u2013María").fullmatch("Ana-María") is not None

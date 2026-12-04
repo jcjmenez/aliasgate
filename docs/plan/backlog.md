@@ -148,6 +148,10 @@ line: 38 become 2. Still open after it:
 - A US SSN without hyphens in a text that does not name a keyword, which includes the value of
   an `ssn` key in tool arguments or a tool input: the key and the value are two slots.
 
+[Slice 30](slice-30-dashes.md) (2026-12-04) also finds an IBAN written with a hyphen before every
+group, and a card or an SSN right after a word and a hyphen, or followed by one
+(`SSN-078-05-1120`, `Visa-4111111111111111`), which the rules took for part of a longer number.
+
 ## 10. Request fields forwarded unchanged
 
 Slice 05 leaves some OpenAI request fields that can carry end-user data untouched, because
@@ -256,6 +260,28 @@ percent-encoded level, has the rules read every Unicode space as a space, and ke
 URL's encodings in its surface: the prototype forwards 8. Still open after it: fold-aware
 propagation (above), base64, quoted-printable, escapes JSON does not define such as `\x41`, and a
 value written with `+` in a text without percent escapes (`?iban=ES91+2100+…`, the 8).
+
+**Hyphens and dashes cut into [slice 30](slice-30-dashes.md)** (2026-12-04). A reproduction
+through the gateway, ten values written in fifteen ways on both routes, found 488 of 600 requests
+forwarding a value (326 with the ML layer): SSN, card, IBAN, DNI, NIE and CIF numbers whose groups
+are joined by a Unicode hyphen (U+2010, U+2011, U+FF0D) or a dash (U+2012, U+2013, U+2212), also
+written as a character reference or a JSON escape; dictionary terms written with another hyphen or
+dash than the term (`Ana‑María López`); an email with a Unicode hyphen inside; and, with `-`
+itself, an IBAN with hyphens between its groups and a card or an SSN right after a word and a
+hyphen (`SSN-078-05-1120`). Slice 30 has every rule read the Unicode hyphens as `-` and the rules
+for numbers the dashes too, lets an IBAN have a hyphen before every group, stops a card or an SSN
+at a hyphen only next to a digit, has terms, propagation and the audit match any hyphen or dash,
+and makes keys read them as `-`: the prototype forwards 60 (42 with the ML layer). Still open
+after it:
+
+- **Invisible characters inside a value**: the soft hyphen U+00AD (36 of the 60), the zero-width
+  space U+200B, the zero-width joiners U+200C and U+200D, the word joiner U+2060 and U+FEFF. They
+  must be removed rather than replaced, so they need a form with offsets mapped back, like the
+  decoded form of slice 28.
+- **An email with a dash inside it** (`ana–maría.lopez@example.org`, the other 24): the email rule
+  reads only the hyphens, so the part before the dash is sent. Reading the dashes makes an em dash
+  glued to an address in prose part of it.
+- **Digits of other scripts** (full-width `０７８－０５－１１２０`), which the checksums reject.
 
 ## 17. ML false positives on fields forwarded unchanged
 

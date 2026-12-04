@@ -323,3 +323,37 @@ def test_a_term_is_not_found_before_an_apostrophe_t_that_ends_the_word() -> None
     assert _found(detector, "Don't worry, we can't.") == []
     assert _found(detector, "Don\u2019t worry.") == []
     assert _found(detector, "Don's form, Can.") == [("Don", "PERSON"), ("Can", "ORG")]
+
+
+# Hyphens and dashes (slice 30) ---------------------------------------------------------------
+
+NORTE = DictionaryDetector([Term("Logística Norte-Sur S.L.", "ORG", ("Norte-Sur",))])
+
+
+@pytest.mark.parametrize(
+    "char", ["\u2011", "\u2013", "\uff0d"], ids=["nb-hyphen", "en-dash", "full"]
+)
+def test_a_term_with_a_hyphen_is_found_written_with_another_hyphen_or_dash(char: str) -> None:
+    plain = "Paid Logística Norte-Sur S.L. and Norte-Sur."
+    expected = [(s.start, s.end, s.entity_type, s.link) for s in NORTE.detect(plain)]
+    assert len(expected) == 2
+    found = NORTE.detect(plain.replace("-", char))
+    assert [(s.start, s.end, s.entity_type, s.link) for s in found] == expected
+
+
+def test_an_alias_that_differs_from_its_term_only_in_a_dash_repeats_the_term() -> None:
+    message = "term 1, alias 1 repeats the term"
+    with pytest.raises(ValueError, match=re.escape(message)) as excinfo:
+        DictionaryDetector([Term("Norte-Sur", "ORG", ("Norte\u2013Sur",))])
+    assert str(excinfo.value) == message
+
+
+def test_entries_that_differ_only_in_a_dash_are_one_term() -> None:
+    detector = DictionaryDetector([Term("Norte-Sur", "ORG"), Term("Norte\u2011Sur", "ORG")])
+    assert _found(detector, "Paid Norte\u2013Sur.") == [("Norte\u2013Sur", "ORG")]
+
+
+def test_entries_that_differ_only_in_a_dash_with_two_types_raise() -> None:
+    with pytest.raises(ValueError, match="1 and 2") as excinfo:
+        DictionaryDetector([Term("Norte-Sur", "ORG"), Term("Norte\u2011Sur", "PROJECT")])
+    assert "norte" not in str(excinfo.value).lower()

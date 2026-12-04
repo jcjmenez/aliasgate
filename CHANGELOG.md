@@ -28,6 +28,29 @@ change the configuration or the command line.
   of the second forwarded: decoded, the two occurrences touch and neither had a word boundary.
   Name linking and propagation now search the decoded form with the detected values blanked
   out, as the provider reads it.
+- A US SSN, a card, a DNI, NIE or CIF, or an IBAN whose groups are joined by a Unicode hyphen or
+  a dash (`078–05–1120`, `4111‑1111‑1111‑1111`, `12345678‑Z`), as PDFs and word processors write
+  them, was forwarded, and so was a phone number written with U+FE63. The rules for numbers now
+  read every hyphen and dash as `-`, and every rule reads the Unicode hyphens as `-`, so an email
+  with a non-breaking hyphen is found whole.
+- An IBAN written with a hyphen between its groups (`ES91-2100-0418-4502-0005-1332`) was
+  forwarded; it is found when every group has one.
+- A card or an SSN right after a word and a hyphen, or followed by one (`SSN-078-05-1120`,
+  `Visa-4111111111111111`), was forwarded: the rules took it for part of a longer number. A
+  hyphen now does that only with a digit on its other side.
+- A dictionary term with a hyphen written with another hyphen or dash (`Ana‑María López` for
+  `Ana-María López`) was forwarded. Terms, propagation and the leak audit now match any hyphen or
+  dash where the surface has one.
+
+### Changed
+
+- A value written with different hyphens or dashes in one request (`078-05-1120` and
+  `078–05–1120`) is one entity with one placeholder, restored as the form seen first: keys read
+  every hyphen and dash as `-`. A dictionary alias that differs from its term only in its hyphens
+  or dashes is now an error at start-up, as one that differs only in case already was; the term
+  matches it anyway.
+- Digit groups after a word and a hyphen (`Ref-1234-56-7890-1234`) are replaced as a card when
+  they pass the Luhn check, as the same groups after a space already were.
 
 ## [0.14.0] - 2026-12-03
 

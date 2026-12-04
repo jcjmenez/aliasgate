@@ -6,6 +6,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from aliasgate.dashes import DASHES, HYPHENS
 from aliasgate.mapping import Entity, Mapping, normalize_key
 from aliasgate.placeholders import TOLERANT, parse_match
 
@@ -466,3 +467,17 @@ def test_an_entity_cannot_be_pickled_copied_or_have_its_state_read() -> None:
         with pytest.raises(TypeError, match="never serialised") as excinfo:
             operation(entity)
         assert "Juan" not in str(excinfo.value)
+
+
+# Hyphens and dashes (slice 30) ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "char", HYPHENS + DASHES, ids=[f"U+{ord(c):04X}" for c in HYPHENS + DASHES]
+)
+def test_a_key_reads_every_hyphen_and_dash_as_the_hyphen_minus(char: str) -> None:
+    assert normalize_key(f"078{char}05{char}1120") == "078-05-1120"
+
+
+def test_a_key_keeps_the_soft_hyphen() -> None:
+    assert normalize_key("078\u00ad05") == "078\u00ad05"

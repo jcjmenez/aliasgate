@@ -531,3 +531,27 @@ def test_an_entity_written_with_encodings_in_an_unread_field_is_reported(text: s
 def test_encodings_without_an_entity_are_not_reported(text: str) -> None:
     mapping = _mapping(("PERSON", "José Pérez"), ("PERSON", "Juan Ruiz"))
     assert audit_outbound({"x_note": text}, mapping, min_length=3).leaked_entities == 0
+
+
+# Hyphens and dashes (slice 30) ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("char", ["\u2011", "\u2013"], ids=["nb-hyphen", "en-dash"])
+def test_an_entity_written_with_another_hyphen_in_an_unread_field_is_reported(char: str) -> None:
+    mapping = _mapping(("PERSON", "Ana-María López"), ("PERSON", "Juan Ruiz"))
+    body = {
+        "messages": [{"role": "user", "content": "[PERSON_1]"}],
+        "x_note": f"Ana{char}María López",
+    }
+    assert audit_outbound(body, mapping, min_length=3).leaked_entities == 1
+
+
+def test_an_entity_detected_with_a_dash_is_reported_where_it_is_written_with_a_hyphen() -> None:
+    mapping = _mapping(("NATIONAL_ID", "078\u201305\u20131120"))
+    assert audit_outbound({"x_note": "SSN 078-05-1120"}, mapping, min_length=3).leaked_entities == 1
+
+
+@pytest.mark.parametrize("text", ["Ana María López", "Ana Ruiz-López", "SSN 078-05-1121"])
+def test_hyphens_and_dashes_without_an_entity_are_not_reported(text: str) -> None:
+    mapping = _mapping(("PERSON", "Ana-María López"), ("NATIONAL_ID", "078\u201305\u20131120"))
+    assert audit_outbound({"x_note": text}, mapping, min_length=3).leaked_entities == 0

@@ -265,7 +265,10 @@ terms:
     type: ORG
 ```
 
-A term matches as a whole term, ignoring case, with any whitespace between its words. Where
+A term matches as a whole term, ignoring case, with any whitespace between its words and any
+hyphen or dash where it has one: `Ana-María López` also matches `Ana‑María López` and
+`Ana–María López`. An alias that differs from its term only in case, whitespace, hyphens or
+dashes is an error, since the term already matches it. Where
 several terms match at one position, the longest wins; a dictionary match also beats a rule or
 the ML model on the same text. The same term with two types, in one file or across files, is an
 error. List several files under `detection.dictionary.files`; relative paths are resolved
@@ -292,9 +295,9 @@ ignored, as before, but only when neither copy has aliases.
 
 The **allow list** holds terms that are never replaced, typically your own company's and
 products' names, which the ML model or a dictionary would otherwise replace. A detected value is
-dropped when it is the same as an allow-list entry after normalisation (Unicode NFKC, case
-folding, whitespace collapsed). It must be the whole value: allowing `ACME` does not keep
-`ACME Corporation`.
+dropped when it is the same as an allow-list entry after normalisation (every hyphen and dash
+read as `-`, Unicode NFKC, case folding, whitespace collapsed). It must be the whole value:
+allowing `ACME` does not keep `ACME Corporation`.
 
 Try both on sample text with `aliasgate demo`, which reads standard input and prints the
 pseudonymised text, with counts by entity type on standard error:
@@ -350,6 +353,11 @@ The forms each rule recognises:
 - **DNI, NIE and CIF** with or without a hyphen or a space before the control letter, a CIF also
   after its first letter, and with the digits grouped by dots: `12.345.678-Z`,
   `X-1.234.567-L`, `B-58.818.501`.
+- **IBAN** with or without spaces between its groups, or with a hyphen before every group
+  (`ES91-2100-0418-4502-0005-1332`), in any letter case.
+- **Card and US SSN** also right after a word and a hyphen, or followed by one
+  (`SSN-078-05-1120`, `Visa-4111111111111111`); a hyphen with a digit on its other side makes
+  them part of a longer number (`1-078-05-1120`).
 - **US SSN** with hyphens (`078-05-1120`) anywhere. Without hyphens (`078051120`,
   `078 05 1120`) in a text that names one of the keywords `SSN`, `SSNs`, `SS#` or
   `social security`, in any case, anywhere in that text, before or after the number: a table
@@ -374,6 +382,14 @@ The forms each rule recognises:
 Wherever a rule accepts a space between groups (IBAN, card, phone number, DNI, NIE, CIF, SSN), it
 accepts any Unicode space too: a no-break space (U+00A0), a narrow no-break space (U+202F), a
 thin space (U+2009), as documents copied from the web or from PDF write them.
+
+Wherever a rule for numbers accepts a hyphen (IBAN, card, phone number, DNI, NIE, CIF, SSN), it
+accepts any Unicode hyphen or dash too: the hyphen (U+2010), the non-breaking hyphen (U+2011)
+that word processors insert, the figure dash (U+2012), the en dash (U+2013), the minus sign
+(U+2212), the full-width hyphen-minus (U+FF0D) and the others of Unicode's dash punctuation. An
+email accepts the Unicode hyphens but not the dashes, so an em dash glued to an address in prose
+stays outside it; an address written with a dash inside (`ana–lopez@example.org`) is replaced
+from the character after the dash. A soft hyphen (U+00AD) is not read as a hyphen.
 
 ### 6.2 The ML detector
 
@@ -528,7 +544,8 @@ Set `detection.org_tokens: false` (or `ALIASGATE_DETECTION__ORG_TOKENS=false`) t
   brackets, Markdown escapes). The user then sees the placeholder. That is a visible failure,
   not a leak, and it is counted (`aliasgate_unresolved_placeholders_total`).
 - **Case variants merge.** `ACME` and `Acme` in one request are one entity, restored as the
-  form seen first.
+  form seen first. So are hyphen variants: `078-05-1120` and `078–05–1120`, or `Ana-María` and
+  `Ana‑María`.
 - **Escaped values come back decoded.** A value that a tool result wrote with JSON escapes,
   percent escapes or character references (`Jos\u00e9 P\u00e9rez`, `ana.lopez%40example.org`,
   `Jos&eacute; P&eacute;rez`) is restored in the answer as the characters they stand for
@@ -723,7 +740,8 @@ is searched in every case. A term is never found in front of `'t` that ends a wo
 is not reported for `Don`. Each string that holds JSON escapes, percent escapes or HTML
 character references is also searched with them decoded, so `mar\u00eda@example.com`,
 `mar%C3%ADa%40example.com` or `mar&iacute;a&#64;example.com` in a field the gateway forwards
-unchanged is found for `maría@example.com`. If one is found, the request is rejected with
+unchanged is found for `maría@example.com`. A value written with another hyphen or dash is
+found too (`Ana–María López` for `Ana-María López`). If one is found, the request is rejected with
 `leak_audit_failed` and nothing is sent. It is on by default (`policy.leak_audit`).
 
 After restoring, placeholders in the answer that are not in the request's mapping are left as

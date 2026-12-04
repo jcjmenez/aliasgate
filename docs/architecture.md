@@ -21,7 +21,7 @@ Three layers, with dependencies pointing only downwards:
 
 | Layer | Package | Knows about | Must not know about |
 |---|---|---|---|
-| Core | `aliasgate.types`, `placeholders`, `mapping`, `names`, `common_words`, `terms`, `escapes`, `resolve`, `engine`, `stream`, `audit`, `detectors.*` | Strings and spans (`audit` walks any JSON value, without knowing its shape) | Provider JSON shapes, HTTP |
+| Core | `aliasgate.types`, `placeholders`, `dashes`, `mapping`, `names`, `common_words`, `terms`, `escapes`, `resolve`, `engine`, `stream`, `audit`, `detectors.*` | Strings and spans (`audit` walks any JSON value, without knowing its shape) | Provider JSON shapes, HTTP |
 | Dialects | `aliasgate.dialects.*` | The JSON shape of one provider API | HTTP, sockets |
 | Proxy | `aliasgate.proxy.*`, `config`, `cli`, `metrics` | HTTP, configuration, wiring | Detection internals |
 | Evaluation | `aliasgate.eval.*` | The core, plus configuration and wiring (`config`, `factory`) to build the engine as the gateway does | HTTP, dialects |
@@ -101,6 +101,18 @@ The rules read every Unicode space separator (category `Zs`: the no-break space 
 narrow no-break space U+202F, the thin space U+2009 and 13 others) as a space, one character for
 one, so that an IBAN, a card or a phone number whose groups such a space separates is found with
 the offsets of the text, and restores as written (slice 29).
+
+Every rule reads the Unicode hyphens (`dashes.HYPHENS`: the hyphen U+2010, the non-breaking
+hyphen U+2011, the full-width hyphen-minus U+FF0D and 11 others) as `-`, and the rules for
+numbers (IBAN, card, DNI, NIE, CIF, the SSN with and without hyphens, and phone numbers) read the
+dashes (`dashes.DASHES`: the figure dash U+2012, the en dash U+2013, the em dash U+2014, the minus
+sign U+2212 and 8 others) as `-` too, one character for one. Between digit groups a dash is a
+separator; next to an address or a key in prose it is punctuation, so the email and secret rules
+leave it outside the value (`our team—support@example.com—for`). An IBAN may also have a hyphen
+before every group, but not an optional one before some: that would read the first groups of a
+UUID as an IBAN whenever they pass the checksum. A hyphen next to a card or an SSN makes it part
+of a longer number only when a digit stands on its other side, so `SSN-078-05-1120` and
+`Visa-4111111111111111` are found and `1-078-05-1120` is not (slice 30).
 
 An **allow list** (terms never to pseudonymise, for example the deploying company's own name) is
 applied after detection: any span whose key equals an allow-list key is dropped.
@@ -231,13 +243,16 @@ configuration.
 
 ```python
 def normalize_key(surface: str) -> str:
-    # NFKC, then casefold, then collapse every whitespace run to one space, then strip.
+    # Every hyphen and dash read as "-", then NFKC, then casefold, then collapse every
+    # whitespace run to one space, then strip.
 ```
 
 Two surfaces with the same key are the same entity and share one placeholder. The entity type
 and the canonical surface are those of the **first** occurrence in batch order. Consequence: if
 "ACME" and "Acme" both occur, both become `[ORG_1]` and both are restored as the first form
-seen. This loss of case variation is accepted and documented.
+seen. This loss of case variation is accepted and documented. The same holds for hyphens
+and dashes: `078-05-1120` and `078–05–1120` are one entity (slice 30), as NFKC already makes a
+value written with a no-break space and with a space one entity.
 
 **Families and link groups.** Surfaces with different keys can name one entity: a dictionary
 term and its aliases, or a person's or an organisation's full name and its shorter forms. Each
@@ -418,12 +433,14 @@ Given `texts[0..n)`:
    propagation replaces first; it is still audited and counted.
 3. **Propagate** (if enabled). For each recorded entity whose key length is at least
    `min_propagation_length`, build a pattern from its canonical surface with
-   `build_term_pattern` (`terms.py`): split the surface on whitespace, `re.escape` each token,
-   join with `\s+`, wrap in `terms.TERM_START` (`(?<!\w)`) and `terms.TERM_END`
-   (`(?!\w|['’]t(?!\w))`), compile with `re.IGNORECASE`. A whole term is thus never followed by a
-   word character, nor by `'t` or `’t` that ends a word, so `Don` does not match in `Don't` and
-   `Can` not in `can't`, while `Don's` and `Don.` still match. The dictionary and both searches
-   of the leak audit (§8) use the same two boundaries. Search every text and its decoded form
+   `build_term_pattern` (`terms.py`): split the surface on whitespace, `re.escape` each token
+   but write `-` and every hyphen and dash in it as one character class of all of them
+   (`dashes.ANY_HYPHEN`, slice 30), join with `\s+`, wrap in `terms.TERM_START` (`(?<!\w)`)
+   and `terms.TERM_END` (`(?!\w|['’]t(?!\w))`), compile with `re.IGNORECASE`. A whole term is
+   thus never followed by a word character, nor by `'t` or `’t` that ends a word, so `Don` does
+   not match in `Don't` and `Can` not in `can't`, while `Don's` and `Don.` still match. The
+   dictionary and both searches of the leak audit (§8) use the same two boundaries and the same
+   hyphen class. Search every text and its decoded form
    (§4.6). Each match that
    does not overlap an already resolved span is added as a span with `source="propagation"`,
    `priority=20`, `score=1.0`, the entity's type, and a direct reference to the entity (do not
@@ -939,6 +956,7 @@ base URLs may carry a base path (§7).
 | A per-tool restore policy: a default (`restore` or `placeholders`) and exact-name exceptions; a call the policy does not restore keeps its placeholders (slice 27) | A deny list only; glob patterns for tool names; rejecting the answer or dropping the call | An allow list makes a tool added later start protected; a pattern can cover tools nobody meant; placeholders already keep the values from the tool without ending the conversation, while a dropped call leaves the model waiting for a result. |
 | Every text is read as written and with its JSON escapes decoded, up to eight levels; a value found in either form is replaced in the text as written and gets the decoded surface; the audit searches decoded forms too (slice 28) | The decoded form only; one level; decoding only texts that parse as JSON; restoring the form as written | The decoded form only loses what a backslash in a path or in code hides (`C:\Users\bob`); nested documents need more than one level, and the cap keeps a chain of `\u005c` from costing the square of its length; a document cut into a string (a truncated tool result, JSON inside prose) does not parse; the decoded surface makes the plain and the escaped value one entity. |
 | Percent escapes and HTML character references are decoded with JSON escapes, in the same decoded form and levels; a `+` is a space only in a percent-encoded level; the rules read every Unicode space as a space; a `URL` keeps its encodings in its surface (slice 29) | A decoded form per encoding; quoted-printable and base64; `+` as a space everywhere, or in any text with an `=`; the surface as written | One form costs one more detection, not three, and decodes mixed nesting (`%5Cu00e9`); `=XX` and base64 would give a second form to most code and long words; a `+` outside a percent-encoded text is usually a `+` (phone numbers, `C++`), and base64 secrets and PEM blocks hold both `+` and `=`; a URL's escapes are part of what it means (`a%2Fb` is not `a/b`), while for any other value the decoded surface makes the plain and the encoded value one entity. |
+| Every rule reads the Unicode hyphens as `-` and the rules for numbers the dashes too; an IBAN has a hyphen before every group or none; a hyphen stops a card or an SSN only next to a digit; terms, propagation and the audit match any hyphen or dash where the surface has one; keys read every hyphen and dash as `-` (slice 30) | Every rule reading the dashes; the rules only; one entity per form; an optional hyphen before each IBAN group; today's card and SSN lookarounds | A dash glued to a word is punctuation in prose (`team—support@example.com—for`) but a separator between digit groups; the dictionary is the operator's own list and propagation and the audit must find what detection finds; the same value written two ways should be one entity; the optional form took one UUID in 200 for an IBAN; with the old lookarounds, reading a dash as `-` would have lost `Visa–4111111111111111`. |
 | Python | Go or Rust | The detection ecosystem (GLiNER, Presidio, transformers) is Python. Detection dominates latency, not the proxy. |
 | Starlette + httpx | LiteLLM plugin only | Independent correctness; adapter possible later. |
 | Reject unknown endpoints and uninspectable content | Forward unchanged | Fail closed is the only safe default for this product. |
