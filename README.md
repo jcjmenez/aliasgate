@@ -116,6 +116,7 @@ regulation. Read the [threat model](https://github.com/jcjmenez/aliasgate/blob/m
 | 28 | Values written with JSON escapes | done |
 | 29 | Values written with percent-encoding, HTML references or Unicode spaces | done |
 | 30 | Values whose groups are joined by a hyphen or a dash | done |
+| 31 | Values with an invisible character inside | planned |
 
 ## Development
 
