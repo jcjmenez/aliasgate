@@ -4,7 +4,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from aliasgate.resolve import absorb_overlaps, resolve_overlaps
+from aliasgate.resolve import absorb_overlaps, merge_overlaps, resolve_overlaps
 from aliasgate.types import Span
 
 
@@ -321,3 +321,106 @@ def test_absorb_replaces_each_group_with_a_url_by_one_url_span(spans: list[Span]
         else:
             assert all(span in absorbed for span in group)
     assert absorbed == sorted(absorbed, key=lambda span: (span.start, span.end))
+
+
+# Merging overlapping member spans (slice 32) ---------------------------------------------------
+
+
+def _number(span: Span) -> bool:
+    return span.priority == 60 and span.entity_type in {"PHONE", "CREDIT_CARD"}
+
+
+def _rule(start: int, end: int, entity_type: str = "PHONE", score: float = 0.9) -> Span:
+    return _span(start, end, priority=60, score=score, entity_type=entity_type, source="rules")
+
+
+def test_two_overlapping_members_become_one_span_typed_as_the_higher_scored() -> None:
+    phone, card = _rule(0, 15), _rule(10, 30, "CREDIT_CARD", 1.0)
+    assert merge_overlaps([phone, card], _number) == [Span(0, 30, "CREDIT_CARD", 1.0, "rules", 60)]
+
+
+def test_a_chain_of_three_overlapping_members_becomes_one_span() -> None:
+    spans = [_rule(0, 10), _rule(8, 20, "CREDIT_CARD", 1.0), _rule(18, 25)]
+    assert merge_overlaps(spans, _number) == [Span(0, 25, "CREDIT_CARD", 1.0, "rules", 60)]
+
+
+def test_members_that_only_touch_stay_apart() -> None:
+    spans = [_rule(0, 10), _rule(10, 20, "CREDIT_CARD", 1.0)]
+    assert merge_overlaps(spans, _number) == spans
+
+
+def test_a_non_member_is_returned_unchanged_and_does_not_join_members() -> None:
+    first, second = _rule(0, 10), _rule(12, 20)
+    person = _span(5, 15, priority=80)
+    assert merge_overlaps([second, person, first], _number) == [first, person, second]
+
+
+def test_a_non_member_overlapping_a_member_is_left_to_the_resolution() -> None:
+    phone = _rule(0, 15)
+    email = _span(10, 30, priority=60, score=1.0, entity_type="EMAIL", source="rules")
+    assert merge_overlaps([email, phone], _number) == [phone, email]
+
+
+def test_a_single_member_is_returned_unchanged() -> None:
+    phone = _rule(3, 9)
+    assert merge_overlaps([phone], _number) == [phone]
+
+
+def test_a_merged_span_keeps_the_anchor_link_only_when_the_anchor_covers_the_group() -> None:
+    linked = _span(0, 20, priority=60, score=1.0, entity_type="PHONE", link="a:1")
+    inside = _rule(5, 10)
+    assert merge_overlaps([inside, linked], _number) == [linked]
+    widened = merge_overlaps([_rule(15, 25), linked], _number)
+    assert widened == [Span(0, 25, "PHONE", 1.0, "fake", 60)]
+
+
+def test_merge_drops_zero_length_spans_and_accepts_any_iterable() -> None:
+    assert merge_overlaps(iter([_rule(4, 4), _span(2, 2)]), _number) == []
+
+
+def _member(span: Span) -> bool:
+    return span.entity_type in {"ORG", "PERSON"}
+
+
+@given(_MIXED_SPANS, st.randoms(use_true_random=False))
+def test_merge_does_not_depend_on_the_order_of_the_input(
+    spans: list[Span], rng: random.Random
+) -> None:
+    shuffled = list(spans)
+    rng.shuffle(shuffled)
+    assert merge_overlaps(shuffled, _member) == merge_overlaps(spans, _member)
+
+
+@given(_MIXED_SPANS)
+def test_merged_members_are_disjoint_and_cover_every_position_of_the_input_members(
+    spans: list[Span],
+) -> None:
+    merged = merge_overlaps(spans, _member)
+    members = [span for span in merged if _member(span)]
+    assert all(not _overlap(a, b) for i, a in enumerate(members) for b in members[i + 1 :])
+    covered = {position for span in members for position in range(span.start, span.end)}
+    assert covered == {
+        position for span in spans if _member(span) for position in range(span.start, span.end)
+    }
+    others = [span for span in spans if not _member(span) and span.start < span.end]
+
+    def total(span: Span) -> tuple[int, int, tuple[int, float, int, int, str, str, str]]:
+        return span.start, span.end, _order_key(span)
+
+    assert sorted((span for span in merged if not _member(span)), key=total) == sorted(
+        others, key=total
+    )
+    assert merged == sorted(merged, key=lambda span: (span.start, span.end))
+    for span in members:
+        group = [
+            m
+            for m in spans
+            if _member(m) and span.start <= m.start < m.end <= span.end  # empty ones are dropped
+        ]
+        anchor = min(group, key=_order_key)
+        assert (span.entity_type, span.score, span.source, span.priority) == (
+            anchor.entity_type,
+            anchor.score,
+            anchor.source,
+            anchor.priority,
+        )

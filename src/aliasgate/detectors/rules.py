@@ -111,13 +111,15 @@ def _drop_last_group(separators: str, min_length: int) -> Callable[[str], str | 
 
 @dataclass(frozen=True, slots=True)
 class _Rule:
-    """A candidate pattern, an optional validator and how to shorten a rejected candidate."""
+    """A candidate pattern, an optional validator, how to shorten a rejected candidate, and
+    whether a value may start inside an accepted one."""
 
     entity_type: str
     pattern: re.Pattern[str]
     score: float
     validate: Callable[[str], bool] | None = None
     shorten: Callable[[str], str | None] | None = None
+    inside: bool = False
 
 
 # Unicode's space separators (category Zs) but the space itself: people and documents copied
@@ -131,6 +133,8 @@ _PLAIN: Final = {**_SPACES, **dict.fromkeys(map(ord, HYPHENS), "-")}
 # The rules for numbers read the dashes as "-" too: between digit groups a dash is a separator,
 # while next to an address or a key in prose it is punctuation.
 _DASHES: Final = dict.fromkeys(map(ord, DASHES), "-")
+# They also read each dash as a space: between two numbers a dash separates them (slice 32).
+_DASH_SPACES: Final = dict.fromkeys(map(ord, DASHES), " ")
 _NUMBER_TYPES: Final = frozenset({IBAN, CREDIT_CARD, NATIONAL_ID, TAX_ID})
 
 _RULES: Final[tuple[_Rule, ...]] = (
@@ -163,13 +167,16 @@ _RULES: Final[tuple[_Rule, ...]] = (
         _drop_last_group(" -", min_length=15),
     ),
     # A hyphen next to a card or an SSN makes it part of a longer number only when a digit
-    # stands on its other side, so "Visa-4111111111111111" is found (slice 30).
+    # stands on its other side, so "Visa-4111111111111111" is found (slice 30). One in ten
+    # candidates passes the Luhn check, so one that starts in the number before a card may end
+    # inside it: the card that starts inside it is reported too, and the engine merges them.
     _Rule(
         CREDIT_CARD,
         re.compile(r"(?<!\d)(?<!\d-)\d(?:[ -]?\d){12,18}(?!-?\d)"),
         1.0,
         _card_valid,
         _drop_last_group(" -", min_length=13),
+        inside=True,
     ),
     # Spanish identifiers: the digits may be grouped with dots as Spanish numbers are written
     # (12.345.678-Z); the lookarounds keep a dotted form out of a longer dotted number.
@@ -251,6 +258,28 @@ _BARE_SSN: Final = _Rule(
     us_ssn_plausible,
 )
 
+# What phonenumbers' matcher accepts between the digit groups of one number, as the rules read
+# a text (every Unicode space is " " and every hyphen and dash "-"), but the letter x; and what
+# it accepts before the first group: plus signs and opening brackets. A plus sign only leads.
+_PHONE_PUNCTUATION: Final = (
+    " ().\\-/\\[\\]\\\\~\u00ad\u200b\u2060"
+    "\u2053\u223c\u30fc\uff08\uff09\uff0e\uff0f\uff3b\uff3d\uff5e"
+)
+_PLUS_SIGNS: Final = "+\uff0b"
+_OPENING: Final = "([\uff08\uff3b"
+_CLOSING: Final = ")]\uff09\uff3d"
+_PHONE_LEADS: Final = "+\uff0b([\uff08\uff3b"
+# A run: digit groups joined by up to four of those characters, after up to two leading signs
+# each followed by up to four of them, as the matcher reads one candidate (slice 32).
+_PHONE_RUN: Final = re.compile(
+    rf"(?:[{re.escape(_PHONE_LEADS)}][{_PHONE_PUNCTUATION}]{{0,4}}){{0,2}}"
+    rf"\d+(?:[{_PHONE_PUNCTUATION}]{{1,4}}\d+)*"
+)
+_DIGIT_GROUP: Final = re.compile(r"\d+")
+# The 15 digits of the longest international number and the 5 of the longest international
+# prefix: a window with more digits holds no phone number whole.
+_PHONE_MAX_DIGITS: Final = 20
+
 _PEM_BEGIN: Final = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
 _PEM_END: Final = re.compile(r"-----END [A-Z ]*PRIVATE KEY-----")
 # A line break, or its JSON escape: a key can sit inside a JSON document that is one string.
@@ -271,17 +300,25 @@ def _scan(rule: _Rule, text: str) -> Iterator[tuple[int, int]]:
 
     A rejected candidate is shortened while that is possible; if no version validates, the
     search resumes one character after the start of the match, so a valid value that begins
-    inside a rejected candidate is still found.
+    inside a rejected candidate is still found. For a rule whose values may start inside an
+    accepted one, the search resumes there after an accepted candidate too, and a candidate is
+    yielded only if it ends after every one yielded before it.
     """
     position = 0
+    reported = 0  # the end of the last candidate yielded
     while (match := rule.pattern.search(text, position)) is not None:
         start = match.start()
         length = _accepted_length(rule, match.group())
         if length is None:
             position = start + 1
-        else:
+        elif not rule.inside:
             yield start, start + length
             position = start + length
+        else:
+            if start + length > reported:
+                yield start, start + length
+                reported = start + length
+            position = start + 1
 
 
 def _accepted_length(rule: _Rule, candidate: str) -> int | None:
@@ -362,11 +399,13 @@ class RuleDetector:
     """Finds structured identifiers with patterns plus checksum or library validation.
 
     Deterministic: the same text always yields the same spans, sorted by (start, end). Overlaps
-    between rules are kept, and resolving them is the resolver's job, with one exception: when
-    URL is enabled, a span that lies entirely inside a URL span is dropped, so the URL is
-    replaced whole. A US SSN without hyphens is reported only in a text that names an SSN
-    keyword, wherever the keyword is. Every rule reads the Unicode hyphens as "-", and the rules
-    for numbers (IBAN, card, identifiers, phone numbers) read the dashes as "-" too.
+    between rules are kept, and resolving them is the engine's job (it merges those of numbers),
+    with one exception: when URL is enabled, a span that lies entirely inside a URL span is
+    dropped, so the URL is replaced whole. A US SSN without hyphens is reported only in a text
+    that names an SSN keyword, wherever the keyword is. Every rule reads the Unicode hyphens as
+    "-", and the rules for numbers (IBAN, card, identifiers, phone numbers) read the dashes as
+    "-" too; but for phone numbers, they also read each dash as a space. A phone number is also
+    found where it shares a run of digit groups with other numbers.
     """
 
     name = "rules"
@@ -384,9 +423,7 @@ class RuleDetector:
                 f"{len(unknown)} unknown rule type(s) in enabled_types; "
                 f"known types are {', '.join(sorted(_RULE_TYPES))}"
             )
-        regions = tuple(dict.fromkeys(phone_regions))
-        if any(region not in phonenumbers.SUPPORTED_REGIONS for region in regions):
-            raise ValueError("phone_regions must contain only supported upper-case region codes")
+        regions = tuple(_phone_region(region) for region in dict.fromkeys(phone_regions))
         if PHONE in enabled and not regions:
             raise ValueError("phone_regions must not be empty when PHONE is enabled")
         self._rules = tuple(rule for rule in _RULES if rule.entity_type in enabled)
@@ -398,13 +435,17 @@ class RuleDetector:
     def detect(self, text: str) -> list[Span]:
         """Spans of every enabled rule, sorted by (start, end); every Unicode space is read as a
         space and every Unicode hyphen as "-", and the rules for numbers read every dash as "-"
-        too, one character for one, which keeps the offsets."""
+        and, in a second reading, as a space, one character for one, which keeps the offsets."""
         text = text.translate(_PLAIN)
         numbers = text.translate(_DASHES)
+        separated = text.translate(_DASH_SPACES)
+        readings = (numbers,) if separated == text else (numbers, separated)
         spans = [
             Span(start, end, rule.entity_type, rule.score, _SOURCE, PRIORITY_RULE)
             for rule in self._rules
-            for start, end in _scan(rule, numbers if rule.entity_type in _NUMBER_TYPES else text)
+            for start, end in _read(
+                rule, readings if rule.entity_type in _NUMBER_TYPES else (text,)
+            )
         ]
         if self._secrets:
             spans.extend(
@@ -418,7 +459,7 @@ class RuleDetector:
         if self._bare_ssns and _SSN_KEYWORD.search(text) is not None:
             spans.extend(
                 Span(start, end, NATIONAL_ID, _SSN_SCORE, _SOURCE, PRIORITY_RULE)
-                for start, end in _scan(_BARE_SSN, numbers)
+                for start, end in _read(_BARE_SSN, readings)
             )
         spans.sort(key=lambda span: (span.start, span.end))
         return _without_spans_inside_urls(spans) if self._urls else spans
@@ -426,15 +467,136 @@ class RuleDetector:
     def _phone_offsets(self, text: str) -> list[tuple[int, int]]:
         """Numbers written with an international prefix (+ or the region's IDD) need only be
         valid; national numbers must also be grouped as their country writes them, so that
-        digit groups such as "2013-015180" in an order code are not taken for a phone."""
-        offsets: dict[tuple[int, int], None] = {}
-        for region in self._phone_regions:
-            for match in _phone_matches(text, region, phonenumbers.Leniency.STRICT_GROUPING):
-                offsets[(match.start, match.end)] = None
-            for match in _phone_matches(text, region, phonenumbers.Leniency.VALID):
-                if _has_international_prefix(match.raw_string, region):
-                    offsets[(match.start, match.end)] = None
-        return sorted(offsets)
+        digit groups such as "2013-015180" in an order code are not taken for a phone. The
+        matcher reads a phone number and the digit groups next to it as one candidate, so every
+        run it does not report whole is also searched window by window (slice 32)."""
+        if not self._phone_regions:
+            return []
+        found = {
+            offsets
+            for region in self._phone_regions
+            for offsets in _region_phones(text, region.code)
+        }
+        found.update(self._window_phones(text, frozenset(found)))
+        return sorted(found)
+
+    def _window_phones(
+        self, text: str, whole: frozenset[tuple[int, int]]
+    ) -> Iterator[tuple[int, int]]:
+        """The longest phone number that starts at each digit group of every run not in
+        `whole`, the search going on after each one found."""
+        for run in _PHONE_RUN.finditer(text):
+            if run.span() in whole:
+                continue
+            groups = [group.span() for group in _DIGIT_GROUP.finditer(text, *run.span())]
+            index = 0
+            while index < len(groups):
+                found = self._longest_phone(text, run, groups[index:])
+                if found is None:
+                    index += 1
+                    continue
+                yield found
+                while index < len(groups) and groups[index][0] < found[1]:
+                    index += 1
+
+    def _longest_phone(
+        self, text: str, run: re.Match[str], groups: list[tuple[int, int]]
+    ) -> tuple[int, int] | None:
+        """The longest window that starts at the first of `groups` (with the plus signs and
+        opening brackets written right before it) and holds a phone number."""
+        first = groups[0][0]
+        lead = first
+        while lead > run.start() and text[lead - 1] in _PHONE_LEADS:
+            lead -= 1
+        plus = any(char in _PLUS_SIGNS for char in text[lead:first])
+        digits = ""
+        ends: list[tuple[int, int]] = []  # each window's end and digit count
+        for start, end in groups:
+            digits += text[start:end]
+            if len(digits) > _PHONE_MAX_DIGITS:
+                break
+            ends.append((end, len(digits)))
+        regions = [
+            (region, plus or region.international_prefix.match(digits) is not None)
+            for region in self._phone_regions
+        ]
+        for end, count in reversed(ends):
+            for region, international in regions:
+                if international or region.may_have(count):
+                    window = text[lead:end]
+                    if _valid(window, region.code) and (
+                        found := _held(text, run, lead, first, end, region.code)
+                    ):
+                        return found
+        return None
+
+
+@dataclass(frozen=True, slots=True)
+class _PhoneRegion:
+    """A region of `phone_regions`: its code, the pattern of its international prefix, and the
+    digit counts its national numbers are written with (None: any count)."""
+
+    code: str
+    international_prefix: re.Pattern[str]
+    lengths: frozenset[int] | None
+
+    def may_have(self, count: int) -> bool:
+        """Whether a national number of the region may be written with `count` digits."""
+        return self.lengths is None or count in self.lengths
+
+
+def _phone_region(code: str) -> _PhoneRegion:
+    metadata = phonenumbers.PhoneMetadata.metadata_for_region(code)
+    if metadata is None:
+        raise ValueError("phone_regions must contain only supported upper-case region codes")
+    prefix = re.compile(metadata.international_prefix or r"(?!)")
+    return _PhoneRegion(code, prefix, _national_lengths(metadata))
+
+
+def _national_lengths(metadata: phonenumbers.PhoneMetadata) -> frozenset[int] | None:
+    """The digit counts of a national number of the region: one of its possible lengths, alone,
+    after its national prefix or after its country code; None, meaning any count, when it
+    strips other prefixes when parsing (carrier codes) or lists no possible length."""
+    general = metadata.general_desc
+    possible = general.possible_length if general is not None else ()
+    prefix = metadata.national_prefix
+    if not possible or metadata.national_prefix_for_parsing not in (None, prefix):
+        return None
+    extras = {len(digits) for digits in ("", prefix or "", str(metadata.country_code or ""))}
+    return frozenset(length + extra for length in possible for extra in extras)
+
+
+def _held(
+    text: str, run: re.Match[str], lead: int, first: int, end: int, region: str
+) -> tuple[int, int] | None:
+    """The window from `lead` to `end` if the matcher finds it whole as a phone number of
+    `region`, or from a later start up to `first`, dropping its leading signs one at a time."""
+    for start in range(lead, first + 1):
+        # The matcher reads one character on each side: the text's where the window ends the
+        # run, so that a run glued to a letter is rejected as it is today, else a line break.
+        left = text[start - 1] if start == run.start() and start > 0 else "\n"
+        right = text[end] if end == run.end() and end < len(text) else "\n"
+        offset = start - len(left)
+        if (start - offset, end - offset) in set(
+            _region_phones(left + text[start:end] + right, region)
+        ):
+            return start, end
+    return None
+
+
+def _valid(window: str, region: str) -> bool:
+    """Whether `window` parses as a valid number of `region`: a quick check before the matcher,
+    which accepts no window that fails it."""
+    try:
+        number = phonenumbers.parse(window, region)
+    except phonenumbers.NumberParseException:
+        return False
+    return phonenumbers.is_valid_number(number)
+
+
+def _read(rule: _Rule, readings: Sequence[str]) -> list[tuple[int, int]]:
+    """The offsets `rule` accepts in any of the readings of a text, each once, in order."""
+    return list(dict.fromkeys(offsets for reading in readings for offsets in _scan(rule, reading)))
 
 
 def _without_spans_inside_urls(spans: list[Span]) -> list[Span]:
@@ -451,6 +613,34 @@ def _without_spans_inside_urls(spans: list[Span]) -> list[Span]:
         return index >= 0 and span.end <= urls[index].end
 
     return [span for span in spans if span.entity_type == URL or not inside_a_url(span)]
+
+
+def _region_phones(text: str, region: str) -> Iterator[tuple[int, int]]:
+    """Offsets of the phone numbers of `region` in `text`: grouped as the region writes them,
+    or valid and written with an international prefix, each from its first sign or digit."""
+    for match in _phone_matches(text, region, phonenumbers.Leniency.STRICT_GROUPING):
+        yield _trimmed(match)
+    for match in _phone_matches(text, region, phonenumbers.Leniency.VALID):
+        if _has_international_prefix(match.raw_string, region):
+            yield _trimmed(match)
+
+
+def _trimmed(match: phonenumbers.PhoneNumberMatch) -> tuple[int, int]:
+    """The match without the space the matcher keeps after a slash (`/ 612 345 678`) and
+    without the opening brackets it keeps but the number does not close (`(612 345 678)`), so
+    that the brackets around a value stay outside its placeholder (slice 32)."""
+    raw = match.raw_string
+    start = 0
+    while start < len(raw) and (
+        raw[start].isspace() or (raw[start] in _OPENING and _opened(raw[start:]) > 0)
+    ):
+        start += 1
+    return match.start + start, match.end
+
+
+def _opened(raw: str) -> int:
+    """How many more opening brackets than closing ones `raw` holds."""
+    return sum(raw.count(char) for char in _OPENING) - sum(raw.count(char) for char in _CLOSING)
 
 
 def _phone_matches(

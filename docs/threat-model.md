@@ -63,7 +63,12 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    term with an invisible character in place of the space between its words
    (`Ana\u00adMaría\u00adLópez`, read as the words written together) unless the ML layer finds
    it, and a value written in
-   Unicode tag characters alone, which some models read as the ASCII they mirror.
+   Unicode tag characters alone, which some models read as the ASCII they mirror. A phone number
+   next to another number, joined by spaces, `) ` or a dash (`+34 612 345 678 4111 1111 1111
+   1111`), is found, and a dash separates a card or an SSN from a number next to it; still sent
+   as written are a card or an SSN joined to another number by a hyphen
+   (`612 345 678-4111 1111 1111 1111`, read as part of a longer number), and one written with
+   dashes inside and joined to another number by a dash (`078–05–1120–5`).
 2. **Identification by context.** Job titles, rare events, small-town references or combinations
    of facts can identify a person without any detectable entity. No mitigation in the gateway.
 3. **Content the gateway cannot read.** Images, audio and file attachments are rejected by

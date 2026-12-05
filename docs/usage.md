@@ -347,8 +347,10 @@ Slack tokens, and PEM private keys). `URL` exists
 and is off by default, because URLs are often needed as they are. Card, IBAN and identity
 numbers are checked with their checksums, phone numbers with `phonenumbers`; numbers without an
 international prefix are read in the regions of `detection.rules.phone_regions` (`ES` and `US`
-by default). Amounts and dates are never replaced: the model needs them, and they rarely
-identify anyone on their own.
+by default). Amounts and dates are not replaced: the model needs them, and they rarely
+identify anyone on their own. The exception is an amount whose digits, or some of its digit
+groups in a row, form a valid phone number of a configured region (`961 234 567`, or
+`13.712.345.678`, which becomes `13.[PHONE_1]`).
 
 The forms each rule recognises:
 
@@ -380,6 +382,11 @@ The forms each rule recognises:
   email, a token or credentials inside it, a dictionary term inside it, and a value that starts
   inside it and goes on after it, such as a card or a phone number written with spaces after
   the last `/`.
+- **Phone numbers** also next to other numbers, before or after them, joined by spaces, `) ` or
+  a dash: `+34 612 345 678 4111 1111 1111 1111`, `(+34 612 345 678) 12345678Z`,
+  `Pedido 4521 612 345 678`, `612 345 678–100234`. Where several phone numbers could start at
+  the same digit group, the longest is replaced, so a number of a country whose numbers vary in
+  length can take the digits that follow it (`+49 30 123456 7 2`).
 
 Wherever a rule accepts a space between groups (IBAN, card, phone number, DNI, NIE, CIF, SSN), it
 accepts any Unicode space too: a no-break space (U+00A0), a narrow no-break space (U+202F), a
@@ -391,7 +398,16 @@ that word processors insert, the figure dash (U+2012), the en dash (U+2013), the
 (U+2212), the full-width hyphen-minus (U+FF0D) and the others of Unicode's dash punctuation. An
 email accepts the Unicode hyphens but not the dashes, so an em dash glued to an address in prose
 stays outside it; an address written with a dash inside (`ana–lopez@example.org`) is replaced
-from the character after the dash. A soft hyphen (U+00AD) is not read as a hyphen.
+from the character after the dash. A soft hyphen (U+00AD) is not read as a hyphen. A dash
+between a card or an SSN and another number separates them, so the card of
+`612 345 678–4111 1111 1111 1111` is replaced; a hyphen makes them part of a longer number
+(`612 345 678-4111 1111 1111 1111` and `2024-4111111111111111` hold no card).
+
+When the rules find two values that overlap, such as a phone number and a card candidate that
+starts inside it and ends inside the card after it (one candidate in ten passes the Luhn
+check), they are replaced by one placeholder, of the type that would have won the overlap (a
+card, an IBAN or an identity number before a phone number): `+43 1 234 5678 4111 1111 1111 1111`
+becomes `[CREDIT_CARD_1]`, so no digit of either is sent.
 
 Every value is also found with invisible characters inside it: the soft hyphen (U+00AD) that
 hyphenation inserts, the zero-width space (U+200B) that pages put inside long strings, the

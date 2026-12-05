@@ -8,6 +8,7 @@ from bisect import bisect_left
 from collections import Counter, abc
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
+from typing import Final
 
 from aliasgate.common_words import COMMON_WORDS, ROLE_WORDS
 from aliasgate.detectors.literal import LiteralDetector
@@ -16,13 +17,29 @@ from aliasgate.mapping import Entity, Mapping, normalize_key
 from aliasgate.names import is_person, name_parts, name_words
 from aliasgate.orgs import OrgWord, OrgWordKind, bare_name, org_words
 from aliasgate.placeholders import TOLERANT, parse_match
-from aliasgate.resolve import absorb_overlaps, resolve_overlaps
+from aliasgate.resolve import absorb_overlaps, merge_overlaps, resolve_overlaps
 from aliasgate.terms import build_term_pattern, starts_upper
-from aliasgate.types import LITERAL, ORG, PERSON, PRIORITY_PROPAGATION, URL, Detector, Span
+from aliasgate.types import (
+    CREDIT_CARD,
+    IBAN,
+    LITERAL,
+    NATIONAL_ID,
+    ORG,
+    PERSON,
+    PHONE,
+    PRIORITY_PROPAGATION,
+    PRIORITY_RULE,
+    TAX_ID,
+    URL,
+    Detector,
+    Span,
+)
 
 # Literal keys are the exact surface behind a prefix, so that "[PERSON_1]" and "[person_1]"
 # in the input stay two entities and both restore byte for byte (architecture §4.4).
 _LITERAL_KEY_PREFIX = "\x00literal:"
+# Rule spans of these types that overlap become one span (architecture §3.3, slice 32).
+_RULE_NUMBERS: Final = frozenset({PHONE, CREDIT_CARD, IBAN, NATIONAL_ID, TAX_ID})
 
 _PROPAGATION_SOURCE = "propagation"
 
@@ -95,7 +112,8 @@ class Pseudonymizer:
     detected in one text is replaced in a label too (architecture §4.1). The batch's
     `identifiers` are never lower-case forms of a name: a name word whose key is one is replaced
     only where it starts with an upper-case letter, as a common word is. A URL absorbs the spans
-    that overlap it, of any detector, before overlaps are resolved (architecture §3.3). Every
+    that overlap it, of any detector, and rule spans of numbers that overlap become one span,
+    before overlaps are resolved (architecture §3.3). Every
     text is read as written and with its JSON escapes, percent escapes and HTML character
     references decoded; a value found in either form is replaced in the text as written and gets
     the decoded surface, a URL excepted (architecture §4.6).
@@ -277,7 +295,7 @@ class Pseudonymizer:
             if not (contextual and normalize_key(_surface(text, span)) in dropped)
             and self._keep(span, text)
         )
-        return resolve_overlaps(absorb_overlaps(kept, URL))
+        return resolve_overlaps(merge_overlaps(absorb_overlaps(kept, URL), _rule_number))
 
     def _run(
         self, text: str, detectors: tuple[Detector, ...], seconds: dict[str, float]
@@ -350,6 +368,10 @@ def _propagate(
     if taken.claim(start, end):
         span = Span(start, end, entity.entity_type, 1.0, _PROPAGATION_SOURCE, PRIORITY_PROPAGATION)
         found.append((span, entity))
+
+
+def _rule_number(span: Span) -> bool:
+    return span.priority == PRIORITY_RULE and span.entity_type in _RULE_NUMBERS
 
 
 def _overlap(a: Span, b: Span) -> bool:
