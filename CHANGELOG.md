@@ -7,6 +7,13 @@ change the configuration or the command line.
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-05
+
+Values hidden by what is around them. A value with an invisible character inside it, or a phone
+number written next to another number, is found and replaced whole, and a card or an SSN joined
+to another number by a dash is found again. Large amounts grouped in threes may now lose nine
+digits to a phone number placeholder (see Changed).
+
 ### Fixed
 
 - A value with an invisible character inside it was forwarded: a soft hyphen that hyphenation
@@ -478,7 +485,8 @@ it has not run in production yet. Read the threat model before relying on it.
   offline), non-root, with no configuration inside.
 - Documentation: usage, deployment, architecture, threat model, evaluation.
 
-[Unreleased]: https://github.com/jcjmenez/aliasgate/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/jcjmenez/aliasgate/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/jcjmenez/aliasgate/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/jcjmenez/aliasgate/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/jcjmenez/aliasgate/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/jcjmenez/aliasgate/compare/v0.12.0...v0.13.0
