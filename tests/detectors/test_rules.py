@@ -3,13 +3,14 @@ import sys
 import time
 import unicodedata
 
+import phonenumbers
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
 from aliasgate.dashes import DASHES, HYPHENS
 from aliasgate.detectors.checksums import es_cif_valid, es_dni_valid, luhn_valid, us_ssn_plausible
-from aliasgate.detectors.rules import _SPACES, DEFAULT_RULE_TYPES, RuleDetector
+from aliasgate.detectors.rules import _SPACES, DEFAULT_RULE_TYPES, RuleDetector, _national_lengths
 from aliasgate.resolve import resolve_overlaps
 from aliasgate.types import PRIORITY_RULE, Span
 
@@ -978,9 +979,8 @@ def test_a_card_or_an_ssn_next_to_a_hyphen_and_a_letter_is_found(
         ("Call 1-078-05-1120", "NATIONAL_ID"),
         ("Ref 078-05-1120-5", "NATIONAL_ID"),
         ("Batch 2024-4111111111111111", "CREDIT_CARD"),
-        ("Batch 2024\u20134111111111111111", "CREDIT_CARD"),
         ("SSN: 078051120-5", "NATIONAL_ID"),
-        ("SSN: 078051120\u20135", "NATIONAL_ID"),
+        # Read with each dash as a space, the SSN's own dashes are spaces too (slice 32).
         ("Ref 078\u201305\u20131120\u20135", "NATIONAL_ID"),
     ],
 )
@@ -1016,5 +1016,221 @@ def test_a_hyphen_minus_replaced_by_a_hyphen_or_a_dash_keeps_the_spans(
 
     expected = _typed_spans(text)
     numbers = [span for span in expected if span[2] not in ("EMAIL", "SECRET")]
-    assert [s for s in _typed_spans(joined(dashes)) if s[2] not in ("EMAIL", "SECRET")] == numbers
+    # A dash may also separate two values (slice 32), so it keeps every span and may add some.
+    with_dashes = _typed_spans(joined(dashes))
+    assert all(span in with_dashes for span in numbers)
     assert _typed_spans(joined(hyphens)) == expected
+
+
+# Values next to another number (slice 32) ------------------------------------------------------
+
+ADJACENT_PHONES = [
+    "+34 612 345 678",
+    "612 345 678",
+    "0034 612 345 678",
+    "612 34 56 78",
+    "+1 415 555 0123",
+    "(415) 555-0123",
+    "415-555-0123",
+    "+44 20 7946 0123",
+]
+NEIGHBOURS = ["4111 1111 1111 1111", "12345678Z", "078-05-1120", "3", "2026", "28013", "100234"]
+# The ways of the reproduction that lose the phone number on main: {p} is the phone number and
+# {n} the other number.
+LOST_ON_MAIN = [
+    "{p} {n}",
+    "{p}   {n}",
+    "{p}\u00a0{n}",
+    "({p}) {n}",
+    "{p}\u2013{n}",
+    "{p}\u2014{n}",
+    "{p}\u2212{n}",
+    "{p}-{n}",
+    "{p}\u2010{n}",
+    "{n} {p}",
+    "{n}   {p}",
+    "({n}) {p}",
+    "{n}\u2013{p}",
+    "{n}-{p}",
+]
+
+
+def _phones(detector: RuleDetector, text: str) -> list[tuple[int, int]]:
+    return [(span.start, span.end) for span in detector.detect(text) if span.entity_type == "PHONE"]
+
+
+@pytest.mark.parametrize("way", LOST_ON_MAIN)
+@pytest.mark.parametrize("phone", ADJACENT_PHONES)
+def test_a_phone_number_next_to_another_number_is_found_with_its_own_offsets(
+    phone: str, way: str
+) -> None:
+    for neighbour in NEIGHBOURS:
+        text = f"Contacto: {way.format(p=phone, n=neighbour)} gracias"
+        start = text.index(phone)
+        assert (start, start + len(phone)) in _phones(DETECTOR, text), text
+
+
+@pytest.mark.parametrize(
+    ("text", "phones"),
+    [
+        ("Contacto: 12 612 345 678 99 gracias", ["612 345 678"]),
+        ("Contacto: 612 345 678 912 345 678 gracias", ["612 345 678", "912 345 678"]),
+        ("Contacto: 34 612 345 678 4111 1111 1111 1111 gracias", ["34 612 345 678"]),
+        ("Pedido 4521 612 345 678", ["612 345 678"]),
+    ],
+)
+def test_phone_numbers_that_share_a_run_with_other_numbers_are_found(
+    text: str, phones: list[str]
+) -> None:
+    assert _found(DETECTOR, text, "PHONE") == phones
+
+
+@pytest.mark.parametrize("phone", ["+34 612 345 678", "(415) 555-0123", "612 34 56 78"])
+def test_a_run_the_matcher_reads_whole_gives_one_span(phone: str) -> None:
+    assert _found(DETECTOR, f"Tel {phone} ok", "PHONE") == [phone]
+
+
+@pytest.mark.parametrize(
+    ("text", "phone"),
+    [
+        ("Tel (612 345 678) ok", "612 345 678"),
+        ("Tel (+34 612 345 678) 12345678Z", "+34 612 345 678"),
+        ("Tel ((415) 555-0123) 3", "(415) 555-0123"),
+        ("Tel [612 34 56 78] ok", "612 34 56 78"),
+    ],
+)
+def test_a_phone_number_leaves_out_the_opening_brackets_it_does_not_close(
+    text: str, phone: str
+) -> None:
+    assert _found(DETECTOR, text, "PHONE") == [phone]
+
+
+def test_the_matchers_misaligned_phone_and_the_windows_phone_are_both_reported() -> None:
+    text = "Contacto: 612 345 678\u2013100234 gracias"
+    assert sorted(_found(DETECTOR, text, "PHONE")) == ["612 345 678", "678\u2013100234"]
+
+
+def test_the_longest_window_that_holds_a_phone_number_wins() -> None:
+    # Berlin numbers vary in length: +49 30 123456 is one too. The run as a whole is too long.
+    text = "Tel +49 30 123456 7 00000000000 fin"
+    assert _found(DETECTOR, text, "PHONE") == ["+49 30 123456 7"]
+
+
+def test_a_number_the_matcher_finds_after_a_slash_starts_at_its_first_digit() -> None:
+    text = "Contacto: +34 612 345 678 612 345 678 / 612 345 678 gracias"
+    assert _found(DETECTOR, text, "PHONE") == ["+34 612 345 678", "612 345 678", "612 345 678"]
+
+
+def test_a_run_glued_to_a_letter_gives_no_phone_number() -> None:
+    assert _found(DETECTOR, "Ref612 345 678 4111 1111 1111 1111", "PHONE") == []
+
+
+def test_a_run_glued_to_a_letter_on_its_right_gives_no_phone_number() -> None:
+    # The matcher rejects "612 345 678abc" alone too.
+    assert _found(DETECTOR, "Contacto: 3 612 345 678abc", "PHONE") == []
+
+
+def test_a_window_the_matcher_finds_only_in_part_is_not_taken_whole() -> None:
+    # 030123456 7 parses as a valid German number, but it splits a group of the number as
+    # Germany writes it, so the matcher finds only 030123456, the shorter window.
+    detector = RuleDetector(enabled_types={"PHONE"}, phone_regions=("DE",))
+    assert _found(detector, "Tel 030123456 7 fin") == ["030123456"]
+
+
+def test_a_national_number_grouped_against_its_format_next_to_a_number_is_not_a_phone() -> None:
+    assert RuleDetector(phone_regions=("US",)).detect("Call 415 55 52 671 3 now") == []
+
+
+def test_a_long_number_grouped_in_threes_may_hold_a_phone_number() -> None:
+    # Decision 1 of slice 32: every run is searched, amounts included.
+    assert _found(DETECTOR, "Total 13.712.345.678 euros", "PHONE") == ["712.345.678"]
+
+
+@pytest.mark.parametrize(
+    "text", ["Pages 12\u201334 and the range 2019\u20132024.", "Hoy 2026 12 05 08 30 ok"]
+)
+def test_ranges_dates_and_times_give_no_phone_number(text: str) -> None:
+    assert DETECTOR.detect(text) == []
+
+
+def _digits(text: str) -> int:
+    return sum(char.isdigit() for char in text)
+
+
+@pytest.mark.parametrize("region", sorted(phonenumbers.SUPPORTED_REGIONS))
+def test_the_example_numbers_of_every_region_pass_the_digit_count_filter(region: str) -> None:
+    metadata = phonenumbers.PhoneMetadata.metadata_for_region(region)
+    assert metadata is not None
+    lengths = _national_lengths(metadata)
+    if lengths is None:
+        return
+    for number_type in range(phonenumbers.PhoneNumberType.UNKNOWN + 1):
+        example = phonenumbers.example_number_for_type(region, number_type)
+        if example is None:
+            continue
+        national = phonenumbers.national_significant_number(example)
+        written = [
+            phonenumbers.format_number(example, phonenumbers.PhoneNumberFormat.NATIONAL),
+            national,
+            f"{example.country_code}{national}",
+        ]
+        if metadata.national_prefix:
+            written.append(metadata.national_prefix + national)
+        assert all(_digits(form) in lengths for form in written), (region, number_type)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["1 " * 10_000, "1-" * 10_000, "1\u2013" * 10_000, "12 " * 10_000, "612 345 678 " * 3_000],
+    ids=["ones", "hyphens", "dashes", "twos", "phones"],
+)
+def test_the_phone_number_search_takes_linear_time(text: str) -> None:
+    detector = RuleDetector(enabled_types={"PHONE"})
+    started = time.perf_counter()
+    detector.detect(text)
+    # About 1.5 s locally under coverage, 0.8 s without; a search that compared every group with
+    # every match, as a first prototype did, takes minutes. The bound is the adversarial one.
+    assert time.perf_counter() - started < 15.0
+
+
+@pytest.mark.parametrize(
+    ("text", "entity_type", "value"),
+    [
+        ("Contacto: 612 345 678\u20134111 1111 1111 1111", "CREDIT_CARD", "4111 1111 1111 1111"),
+        ("Contacto: 4111 1111 1111 1111\u2014612 345 678", "CREDIT_CARD", "4111 1111 1111 1111"),
+        ("Contacto: 612 345 678\u2212078-05-1120", "NATIONAL_ID", "078-05-1120"),
+        ("Batch 2024\u20134111111111111111", "CREDIT_CARD", "4111111111111111"),
+        ("SSN: 078051120\u20135", "NATIONAL_ID", "078051120"),
+    ],
+)
+def test_a_card_or_an_ssn_joined_to_another_number_by_a_dash_is_found(
+    text: str, entity_type: str, value: str
+) -> None:
+    assert value in _found(DETECTOR, text, entity_type)
+
+
+@pytest.mark.parametrize(
+    ("value", "entity_type"),
+    [
+        ("4111\u20131111\u20131111\u20131111", "CREDIT_CARD"),
+        ("ES91\u20132100\u20130418\u20134502\u20130005\u20131332", "IBAN"),
+        ("12345678\u2013Z", "NATIONAL_ID"),
+        ("078\u201305\u20131120", "NATIONAL_ID"),
+    ],
+)
+def test_a_value_written_with_dashes_is_reported_once(value: str, entity_type: str) -> None:
+    assert _found(DETECTOR, f"Ref {value} ok", entity_type) == [value]
+
+
+def test_a_card_that_starts_inside_an_accepted_card_and_goes_on_after_it_is_reported() -> None:
+    # A candidate from "67" to the card's third group passes the Luhn check.
+    text = "Contacto: +33 1 23 45 67 89 4111 1111 1111 1111 gracias"
+    cards = _found(DETECTOR, text, "CREDIT_CARD")
+    assert "67 89 4111 1111 1111" in cards
+    assert "4111 1111 1111 1111" in cards
+
+
+def test_a_card_candidate_inside_an_accepted_card_that_ends_with_it_is_not_reported() -> None:
+    # "4111 1111 1111 009" passes the Luhn check too, and ends where the card does.
+    card = "1009 4111 1111 1111 009"
+    assert _found(DETECTOR, f"Card {card} ok", "CREDIT_CARD") == [card]

@@ -18,6 +18,20 @@ change the configuration or the command line.
   its whole range and restored as written.
 - The leak audit reads strings without invisible characters too, so such a value in a field
   forwarded unchanged rejects the request.
+- A phone number next to another number was forwarded when it was written with spaces inside:
+  `+34 612 345 678 4111 1111 1111 1111` became `+34 612 345 678 [CREDIT_CARD_1]`, and
+  `Pedido 4521 612 345 678` or `(+34 612 345 678) 12345678Z` sent the phone number, after or
+  before the other number, joined by spaces, `) ` or a dash. Every run of digit groups that the
+  phone number matcher does not read whole is now searched for the longest phone number at each
+  group.
+- A card or an SSN joined to another number by a dash (`612 345 678–4111 1111 1111 1111`) was
+  forwarded, since 0.15.0 reads a dash as a hyphen. The rules for numbers also read each dash as
+  a space; a hyphen still makes them part of a longer number.
+- Two values whose rule spans overlapped could be sent in part: a card candidate that passes the
+  Luhn check by chance across a phone number and the card after it beat both
+  (`+43 1 234 5678 4111 1111 1111 1111` sent `+43 1` and the card's last digits). Overlapping
+  rule spans of numbers are now replaced by one placeholder, and a card that starts inside a
+  card candidate is found too.
 
 ### Changed
 
@@ -27,6 +41,15 @@ change the configuration or the command line.
   in them is now an error at start-up; the term matches it anyway.
 - A text with an invisible character, an emoji written with the variation selector U+FE0F
   included, is read by every detector twice, as a text with escapes already was.
+- A number of ten digits or more grouped in threes, such as a large amount written with spaces
+  or dots, often holds nine digits that form a valid Spanish phone number, which are now
+  replaced (`13.712.345.678` becomes `13.[PHONE_1]`). Texts made of many digit groups take longer
+  to read (about 1.5 s more per 40,000 characters in the worst case).
+- Two values that overlap, such as a phone number and the card after it when a card candidate
+  straddles them, get one placeholder of the type that wins the overlap.
+- A phone number in brackets is replaced inside them: `Tel (612 345 678) ok` becomes
+  `Tel ([PHONE_1]) ok` instead of `Tel [PHONE_1]) ok`; a bracket the number closes, as in
+  `(415) 555-0123`, stays in it.
 
 ## [0.15.0] - 2026-12-04
 

@@ -1,5 +1,6 @@
 import re
 import time
+import unicodedata
 from collections import Counter
 
 import pytest
@@ -7,6 +8,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from aliasgate.common_words import COMMON_WORDS, ROLE_WORDS
+from aliasgate.dashes import hyphen_minus
 from aliasgate.detectors.dictionary import DictionaryDetector, Term
 from aliasgate.detectors.rules import DEFAULT_RULE_TYPES, RuleDetector
 from aliasgate.engine import (
@@ -2476,9 +2478,10 @@ def test_invisible_characters_outside_every_value_change_nothing_but_themselves(
 _INVISIBLE_ITEMS = st.sampled_from(
     [value for value, _ in _INVISIBLE_VALUES] + ["Hola", "pago", "y", "the", "con", "Norte"]
 )
-# A phone number followed by a space or `) ` and another number reads as one number
-# (`+34 612 345 678 4111 …`), with or without invisible characters (backlog §9), so no separator
-# is one of those.
+# A space or `) ` puts two numbers in one run of digit groups, where an invisible character
+# before a hyphen lets a card candidate start after it and straddle both: the merge of slice 32
+# replaces every digit, as the property below checks, but with fewer placeholders than the text
+# without it, so no separator here is one of those.
 _SEPARATORS = st.sampled_from([", ", ". ", "\n", ": ", " (", "; "])
 _INSERTED = st.sampled_from([*REPRODUCED, "\U000e0041", "\u200b\u200b"])
 
@@ -2509,3 +2512,133 @@ def test_invisible_characters_anywhere_give_the_output_of_the_text_without_them(
     assert visible(batch.texts[0]) == expected
     # A value written twice with other invisible characters restores as the form seen first.
     assert [visible(text) for text in _restored(batch)] == [visible(written)]
+
+
+# Values next to another number (slice 32) ------------------------------------------------------
+
+
+def _numbers_engine(terms: list[Term] | None = None) -> Pseudonymizer:
+    detectors: list[object] = [RuleDetector()]
+    if terms is not None:
+        detectors.insert(0, DictionaryDetector(terms))
+    return Pseudonymizer(detectors)  # type: ignore[arg-type]
+
+
+def test_a_phone_number_and_a_card_that_a_card_candidate_straddles_leave_no_digit() -> None:
+    text = "Contacto: +43 1 234 5678 4111 1111 1111 1111 gracias"
+    batch = _numbers_engine().pseudonymize([text])
+    assert not any(char.isdigit() for char in batch.texts[0].replace("_1]", "]"))
+    assert _restored(batch) == [text]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Ref 782-77-8477 on file", "Ref [NATIONAL_ID_1] on file"),
+        ("Ref (782-77-8477) on file", "Ref ([NATIONAL_ID_1]) on file"),
+        ("Tel (612 345 678) ok", "Tel ([PHONE_1]) ok"),
+        ("+34 612 345 678 4111 1111 1111 1111", "[PHONE_1] [CREDIT_CARD_1]"),
+        ("+34 612 345 678) 12345678Z", "[PHONE_1]) [NATIONAL_ID_1]"),
+        ("612 345 678\u20134111 1111 1111 1111", "[PHONE_1]\u2013[CREDIT_CARD_1]"),
+    ],
+)
+def test_values_next_to_another_number_get_their_own_placeholders(text: str, expected: str) -> None:
+    batch = _numbers_engine().pseudonymize([text])
+    assert batch.texts == (expected,)
+    assert _restored(batch) == [text]
+
+
+def test_a_dictionary_term_overlapping_a_phone_number_is_resolved_as_before() -> None:
+    # Only rule spans are merged, even with a term of a number type: the term wins the overlap
+    # and the phone number loses, as the layers resolve today.
+    engine = _numbers_engine([Term("Centralita 612", "PHONE")])
+    assert engine.pseudonymize(["Centralita 612 345 678"]).texts == ("[PHONE_1] 345 678",)
+
+
+_SENSITIVE_NUMBERS = ["4111 1111 1111 1111", "12345678Z", "078-05-1120"]
+_ADJACENT_ITEMS = [
+    "+34 612 345 678",
+    "612 345 678",
+    "0034 612 345 678",
+    "612 34 56 78",
+    "+1 415 555 0123",
+    "(415) 555-0123",
+    "415-555-0123",
+    "+44 20 7946 0123",
+    *_SENSITIVE_NUMBERS,
+    "3",
+    "2026",
+    "28013",
+    "100234",
+]
+# Every way of the reproduction but a hyphen, which joins a card or an SSN to the number next to
+# it (slice 30, decision 4).
+_JOINTS = [" ", "   ", "\u00a0", ") ", " (", "\u2013", "\u2014", "\u2212", ", ", ". ", " / "]
+
+
+def _folded(text: str) -> str:
+    """`text` with its dashes and no-break spaces read as keys read them."""
+    return unicodedata.normalize("NFKC", hyphen_minus(text))
+
+
+@st.composite
+def _adjacent_numbers(draw: st.DrawFn) -> tuple[str, list[tuple[int, int]]]:
+    """A text of phone numbers and other numbers, and the ranges of its sensitive values."""
+    items = draw(st.lists(st.sampled_from(_ADJACENT_ITEMS), min_size=2, max_size=5))
+    text, ranges = "Contacto: ", []
+    for index, item in enumerate(items):
+        if index:
+            text += draw(st.sampled_from(_JOINTS))
+        if item not in ("3", "2026", "28013", "100234"):
+            ranges.append((len(text), len(text) + len(item)))
+        text += item
+    return text + " gracias", ranges
+
+
+@_PROPERTY
+@given(_adjacent_numbers())
+def test_no_digit_of_a_phone_number_card_ssn_or_dni_next_to_other_numbers_is_left(
+    case: tuple[str, list[tuple[int, int]]],
+) -> None:
+    text, ranges = case
+    engine = _numbers_engine()
+    covered = {i for span in engine.analyze([text])[0] for i in range(span.start, span.end)}
+    for start, end in ranges:
+        assert all(i in covered for i in range(start, end) if text[i].isdigit()), text
+    # Overlapping values become one span, joining the dash or space between them; two such spans
+    # that differ only in it are one entity, restored as the form seen first (slice 30).
+    assert [_folded(restored) for restored in _restored(engine.pseudonymize([text]))] == [
+        _folded(text)
+    ]
+
+
+@st.composite
+def _adjacent_numbers_with_invisible_characters(
+    draw: st.DrawFn,
+) -> tuple[str, list[tuple[int, int]]]:
+    """A text of `_adjacent_numbers` with invisible characters inserted anywhere, and the
+    ranges of its sensitive values, each still holding its own characters."""
+    text, ranges = draw(_adjacent_numbers())
+    marks = [0] * (len(text) + 1)  # how many characters are inserted before each position
+    insertions = draw(st.lists(st.tuples(st.integers(0, len(text)), _INSERTED), max_size=4))
+    for position, char in sorted(insertions, reverse=True):
+        text = text[:position] + char + text[position:]
+        for later in range(position, len(marks)):
+            marks[later] += len(char)
+    return text, [(start + marks[start], end + marks[end - 1]) for start, end in ranges]
+
+
+@_PROPERTY
+@given(_adjacent_numbers_with_invisible_characters())
+def test_no_digit_of_adjacent_values_is_left_with_invisible_characters_anywhere(
+    case: tuple[str, list[tuple[int, int]]],
+) -> None:
+    text, ranges = case
+    engine = _numbers_engine()
+    covered = {i for span in engine.analyze([text])[0] for i in range(span.start, span.end)}
+    for start, end in ranges:
+        assert all(i in covered for i in range(start, end) if text[i].isdigit()), text
+    # A value written twice with other invisible characters restores as the form seen first.
+    assert [_folded(visible(restored)) for restored in _restored(engine.pseudonymize([text]))] == [
+        _folded(visible(text))
+    ]

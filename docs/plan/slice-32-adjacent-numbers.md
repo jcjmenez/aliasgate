@@ -93,10 +93,10 @@ These follow from the decisions above or from the existing contracts. They are b
   number is left out, and the search goes on from the first group that starts after it. When no
   window starting at a group holds one, the search goes on from the next group.
 - **Checking a window.** A window holds a phone number in a region when the matcher, run over
-  the window alone, finds one that starts at the window's start (or at its first digit when the
-  window starts with brackets the matcher does not accept), with the rules of today: grouped as
-  the region writes it (`STRICT_GROUPING`), or valid (`VALID`) and written with an
-  international prefix. The matcher reads one character on each side of the window: the
+  the window alone, finds the whole window as one phone number, with the rules of today: grouped
+  as the region writes it (`STRICT_GROUPING`), or valid (`VALID`) and written with an
+  international prefix. A phone number the matcher finds inside the window is found when its
+  own window is tried. The matcher reads one character on each side of the window: the
   character of the text where the window starts or ends the run, so that a run glued to a
   letter is rejected as the matcher rejects it today, and a line break inside the run. If the
   window with its leading brackets fails, it is tried again without them, one at a time.
@@ -131,14 +131,16 @@ These follow from the decisions above or from the existing contracts. They are b
   `IBAN`, `NATIONAL_ID` or `TAX_ID`. Spans of other layers and of other rules (emails, IP
   addresses, secrets) are resolved as today. The rule detector still reports overlapping spans:
   resolving them stays the engine's job.
-- **Cost.** Measured on the prototype (one run, local, with every rule on):
+- **Cost.** Measured on the implementation (one run, local; every rule on, but the phone
+  number rows, which have `PHONE` only):
 
-  | Text (characters) | `main` | Prototype |
+  | Text (characters) | `main` | This slice |
   |---|---|---|
-  | `"1 " * 20_000` (40,000) | 0.50 s | 1.77 s |
-  | `"1–" * 20_000` (40,000) | 0.08 s | 1.39 s |
-  | `"612 345 678 " * 5_000` (60,000) | 0.57 s | 0.76 s |
-  | `"4111 " * 10_000` (50,000) | 0.44 s | 0.55 s |
+  | `"1 " * 20_000` (40,000) | 0.47 s | 1.85 s |
+  | `"1–" * 20_000` (40,000) | 0.08 s | 1.67 s |
+  | `"4111 " * 10_000` (50,000) | 0.43 s | 0.52 s |
+  | `"612 345 678 " * 5_000` (60,000), phone numbers only | 0.56 s | 0.87 s |
+  | `"+34 612 345 678 " * 5_000` (80,000), phone numbers only | 0.35 s | 0.35 s |
   | a 600-character message with 20 phone numbers | 0.00 s | 0.00 s |
 
   The phone number search stays linear: each group starts at most one window per digit count up
@@ -160,7 +162,7 @@ letter).
 |---|---|---|---|---|---|
 | Phone number, space, number | `612 345 678 4111 1111 1111 1111` | 180 of 224 | 0 | 0 | 0 |
 | Three spaces | `612 345 678   3` | 196 | 0 | 0 | 0 |
-| No-break space | `+1 415 555 0123 2026` | 180 | 0 | 0 | 0 |
+| No-break space | `+1 415 555 0123\u00a02026` | 180 | 0 | 0 | 0 |
 | In brackets, then a space | `(+34 612 345 678) 12345678Z` | 196 | 0 | 0 | 0 |
 | En dash | `612 345 678–4111 1111 1111 1111` | 196 | 60 | 0 | 0 |
 | Em dash | `612 345 678—078-05-1120` | 196 | 60 | 0 | 0 |
@@ -206,7 +208,32 @@ Other findings:
 
 ## Decisions made while implementing
 
-None yet.
+- **A number after a slash.** The engine property found that the matcher, when the text before a
+  slash is not a phone number, returns the number after it from the space that follows the
+  slash (`/ 612 345 678` gives ` 612 345 678`). With the window search finding the same number
+  earlier in the text, the two surfaces were one entity and the second restored without its
+  space. The rules now leave out the leading whitespace of every match of the matcher.
+- **An opening bracket the number does not close.** The synthetic evaluation found two SSNs in
+  brackets (`(782-77-8477)`) whose digits also form a valid Spanish number: the matcher keeps
+  the opening bracket in the phone number (`(782-77-8477`), so the merge gave the SSN the
+  bracket too (`Ref [NATIONAL_ID_1]) on file`, and `NATIONAL_ID` `recall_exact` 1.000 to
+  0.967). The rules now also leave out the opening brackets at the start of a match that it
+  does not close: a phone number in brackets is replaced inside them (`Tel ([PHONE_1]) ok`
+  instead of `Tel [PHONE_1]) ok`), while `(415) 555-0123` keeps its bracket. The evaluation
+  reports are identical to `main`'s again.
+- **The whole window.** A window holds a phone number only if the matcher finds the whole window
+  as one; a phone number it finds inside a window is found when that window is tried. The
+  checking bullet above says so.
+- **Overlapping values restore as the form seen first.** Merged spans include what stands
+  between the values (`678–0034`), so two of them that differ only in a dash or a no-break space
+  have one key and restore as the form seen first, as slice 30 decided for values; the engine
+  properties compare restored texts with dashes and no-break spaces read as keys read them.
+- **Invisible characters and adjacent numbers.** The slice 31 engine property keeps its
+  separators, with the reason updated: an invisible character before a hyphen lets a card
+  candidate start after it and straddle an SSN and the card next to it, so the merge replaces
+  both with one placeholder where the text without it gets two. A new property inserts
+  invisible characters anywhere in a text of adjacent numbers and checks that no digit of a
+  phone number, card, SSN or DNI is left.
 
 ## Dependencies to add
 
@@ -342,6 +369,9 @@ Decided with the maintainer (decision 2). Nothing else may change.
   sign before a card (`34 612 345 678 4111 1111 1111 1111`) are found.
 - A run the matcher reads whole gives one span, as on `main`.
 - `612 345 678–100234` gives both the matcher's `678–100234` and the window's `612 345 678`.
+- A number the matcher finds after a slash starts at its first digit, not at the space before
+  it; a phone number leaves out the opening brackets it does not close (`(612 345 678)`,
+  `((415) 555-0123)`), and keeps those it closes (added while implementing).
 - The longest window wins where a shorter one is also a phone number.
 - A run glued to a letter on its left (`Ref612 345 678 4111 1111 1111 1111`) gives no phone
   number; a national number grouped against its country's format next to a number
@@ -351,8 +381,9 @@ Decided with the maintainer (decision 2). Nothing else may change.
 - For every supported region with a digit-count filter, the national number, the number after
   the national prefix and the number after the country code of each of the region's example
   numbers (`phonenumbers.example_number_for_type`, every type) pass the filter.
-- Linear time: `"1 " * 20_000`, `"1-" * 20_000`, `"1–" * 20_000`, `"12 " * 20_000` and
-  `"612 345 678 " * 5_000` with `PHONE` on take under the bound of the adversarial test.
+- Linear time: `"1 " * 10_000`, `"1-" * 10_000`, `"1–" * 10_000`, `"12 " * 10_000` and
+  `"612 345 678 " * 3_000` with `PHONE` on take under the bound of the adversarial test (sizes
+  halved while implementing, to keep a margin on the slower CI runner under coverage).
 - A card or an SSN joined to another number by an en dash, an em dash or a minus sign, on either
   side, is found (`612 345 678–4111 1111 1111 1111`, `4111 1111 1111 1111—612 345 678`,
   `612 345 678−078-05-1120`, `Batch 2024–4111111111111111`, `SSN: 078051120–5`); with a
@@ -375,13 +406,16 @@ Decided with the maintainer (decision 2). Nothing else may change.
 `test_engine.py`
 
 - `+43 1 234 5678 4111 1111 1111 1111` pseudonymises with no digit left; `Ref 782-77-8477 on
-  file` gives `Ref [NATIONAL_ID_1] on file` as on `main`; `+34 612 345 678 4111 1111 1111 1111`
+  file` gives `Ref [NATIONAL_ID_1] on file` as on `main`, and `Ref (782-77-8477) on file` gives
+  `Ref ([NATIONAL_ID_1]) on file` (added while implementing); `+34 612 345 678 4111 1111 1111 1111`
   gives `[PHONE_1] [CREDIT_CARD_1]`; each restores.
 - A dictionary term overlapping a phone number is resolved as today (the merge takes rule spans
   only).
 - property: a text built from the reproduction's phone numbers and neighbours, joined by any
   of the ways of the table but a hyphen next to a card or an SSN, pseudonymises with no digit of
-  a phone number, a card, an SSN or a DNI left, and restores to the text.
+  a phone number, a card, an SSN or a DNI left, and restores to the text (with dashes and
+  no-break spaces read as keys read them).
+- property: the same with invisible characters inserted anywhere (added while implementing).
 
 `tests/proxy/test_app_adjacent_numbers.py`, both routes:
 
@@ -395,7 +429,8 @@ Mutation: in turn, drop the window search; try windows shortest first; drop the 
 signs and brackets from windows; pass a line break as the context on both sides; drop the
 country code from the filter's digit counts; drop the dash reading; let the card scan go on
 after the accepted candidate; report cards inside cards that end before; drop the merge; merge
-spans of every layer. Confirm that a test fails each time.
+spans of every layer; keep the leading space or the unclosed opening bracket of a match (added
+while implementing). Confirm that a test fails each time.
 
 ## Acceptance checklist
 

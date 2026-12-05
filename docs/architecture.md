@@ -112,7 +112,30 @@ leave it outside the value (`our team—support@example.com—for`). An IBAN may
 before every group, but not an optional one before some: that would read the first groups of a
 UUID as an IBAN whenever they pass the checksum. A hyphen next to a card or an SSN makes it part
 of a longer number only when a digit stands on its other side, so `SSN-078-05-1120` and
-`Visa-4111111111111111` are found and `1-078-05-1120` is not (slice 30).
+`Visa-4111111111111111` are found and `1-078-05-1120` is not (slice 30). The rules for numbers
+but phone numbers also read a text that holds a dash with each dash as a space, and report a
+value found in either reading once: a dash between two numbers separates them, so
+`612 345 678–4111 1111 1111 1111` gives the card, while a hyphen keeps the rule above (slice 32).
+
+Phone numbers are read with the matcher of `phonenumbers`, in the regions of `phone_regions`:
+grouped as the region writes them, or valid and written with an international prefix. A match
+starts at its first sign or digit: the rules leave out the space the matcher keeps after a slash
+and the opening brackets it keeps but the number does not close, so `(612 345 678)` becomes
+`([PHONE_1])` while `(415) 555-0123` keeps its bracket (slice 32). The
+matcher takes a run of digit groups joined by spaces and punctuation for one candidate and, when
+the candidate is not a phone number, tries only its space-free pieces, so a phone number written
+with spaces next to another number (`+34 612 345 678 4111 1111 1111 1111`, `Pedido 4521
+612 345 678`) would be lost. Every run that the matcher does not report whole is therefore also
+searched window by window (slice 32): at each digit group, the longest window of whole groups
+with at most 20 digits, with the plus signs and opening brackets written right before it, that
+the matcher finds whole as a phone number with the same rules; the search goes on after it. A
+window is first checked with `phonenumbers.parse` and `is_valid_number`, and before that by its
+digit count against the lengths a national number of the region can be written with, so most
+windows never reach the matcher. A long number grouped in threes may hold such a window
+(`13.712.345.678` gives `712.345.678`). The card rule accepts one candidate in ten (the Luhn
+check), so one that starts inside the phone number before a card may end inside the card; the
+card that starts inside it and goes on after it is reported too, and the engine merges them
+(§3.3).
 
 An **allow list** (terms never to pseudonymise, for example the deploying company's own name) is
 applied after detection: any span whose key equals an allow-list key is dropped.
@@ -156,6 +179,14 @@ Input: all spans for one text. Output: a list of non-overlapping spans sorted by
    span covers the whole group. Other groups are unchanged. With `URL` enabled, a dictionary
    term inside a URL, or a value that starts inside it and goes on after it, would otherwise
    make the URL lose, and the values the rule detector dropped inside it would be forwarded.
+   After that (`merge_overlaps`, slice 32), each group of rule spans (priority 60) of type
+   `PHONE`, `CREDIT_CARD`, `IBAN`, `NATIONAL_ID` or `TAX_ID` that overlap one another becomes one
+   span over the group, with the type, score, source and priority of its first span in the order
+   of step 2. Only one of two overlapping values could win step 3, and the other would be sent in
+   part: a card candidate that straddles a phone number and the card after it, a phone number of
+   variable length whose longest window takes the first group of a card, or a phone number that
+   the matcher reads misaligned (`678–100234` in `612 345 678–100234`). Spans of other rules
+   and of other layers join no group.
 2. Sort by `priority` descending, then `score` descending, then length descending, then `start`
    ascending, then `entity_type` ascending, then `source` ascending, then `link` ascending, no
    link first (the last three keys only make the order total, so the result does not depend on
@@ -164,7 +195,7 @@ Input: all spans for one text. Output: a list of non-overlapping spans sorted by
    overlap when `a.start < b.end and b.start < a.end`.
 4. Return accepted spans sorted by `start`.
 
-Apart from URL groups, there is no merging and no trimming. A lower-priority span that
+Apart from URL groups and overlapping rule spans of numbers, there is no merging and no trimming. A lower-priority span that
 partially overlaps a higher-priority one is discarded entirely.
 
 ## 4. Pseudonymisation engine (`engine.py`)
@@ -982,6 +1013,7 @@ base URLs may carry a base path (§7).
 | Percent escapes and HTML character references are decoded with JSON escapes, in the same decoded form and levels; a `+` is a space only in a percent-encoded level; the rules read every Unicode space as a space; a `URL` keeps its encodings in its surface (slice 29) | A decoded form per encoding; quoted-printable and base64; `+` as a space everywhere, or in any text with an `=`; the surface as written | One form costs one more detection, not three, and decodes mixed nesting (`%5Cu00e9`); `=XX` and base64 would give a second form to most code and long words; a `+` outside a percent-encoded text is usually a `+` (phone numbers, `C++`), and base64 secrets and PEM blocks hold both `+` and `=`; a URL's escapes are part of what it means (`a%2Fb` is not `a/b`), while for any other value the decoded surface makes the plain and the encoded value one entity. |
 | Every rule reads the Unicode hyphens as `-` and the rules for numbers the dashes too; an IBAN has a hyphen before every group or none; a hyphen stops a card or an SSN only next to a digit; terms, propagation and the audit match any hyphen or dash where the surface has one; keys read every hyphen and dash as `-` (slice 30) | Every rule reading the dashes; the rules only; one entity per form; an optional hyphen before each IBAN group; today's card and SSN lookarounds | A dash glued to a word is punctuation in prose (`team—support@example.com—for`) but a separator between digit groups; the dictionary is the operator's own list and propagation and the audit must find what detection finds; the same value written two ways should be one entity; the optional form took one UUID in 200 for an IBAN; with the old lookarounds, reading a dash as `-` would have lost `Visa–4111111111111111`. |
 | Every default ignorable code point of Unicode is removed in the decoded form; surfaces keep them, so a value restores as written; keys and term patterns ignore them (slice 31) | All of them but the variation selectors and U+200D, which emoji use; the six characters of backlog §16; surfaces and restored values without them | They are Unicode's own list of what renders as nothing, and a value must not get through because of a character nobody sees: the reproduction forwarded 668 of 736 requests, the prototype 16; the emoji exception would leave a value with one of them inside, and the six would leave the direction marks that chat apps put around phone numbers; the gateway should hand back what it was given, and in Persian, Indic scripts and Japanese names these characters spell the word. Cost: a text with one, an emoji included, runs every detector twice. |
+| A phone number is searched window by window in every run of digit groups that the matcher does not report whole; the rules for numbers also read each dash as a space; overlapping rule spans of numbers become one span (slice 32) | Not searching a run written as one number with thousands separators; reading the hyphen as a space too; keeping the overlap resolution for them | The matcher drops a phone number that shares a candidate with other digits: the reproduction forwarded it in 2,096 of 5,152 requests, the prototype in none; an amount that loses nine digits to a placeholder is a utility cost, a phone number sent is a leak; a hyphen joins the parts of one code (slice 30) while a dash between two numbers separates them; only one of two overlapping values can win the resolution, so the other is sent in part. Cost: numbers of ten digits or more grouped in threes often hold a valid Spanish number (2,238 of 4,000 random amounts); a text made of digit groups takes up to about 1.5 s more per 40,000 characters. |
 | Python | Go or Rust | The detection ecosystem (GLiNER, Presidio, transformers) is Python. Detection dominates latency, not the proxy. |
 | Starlette + httpx | LiteLLM plugin only | Independent correctness; adapter possible later. |
 | Reject unknown endpoints and uninspectable content | Forward unchanged | Fail closed is the only safe default for this product. |
