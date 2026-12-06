@@ -351,7 +351,10 @@ with the ML layer): an IBAN, a card, a phone number, a DNI, an SSN or a dictiona
 query, a relative URL, a request line, a form body, a hash route or a link, as forms and logs
 write them, and in prose. Slice 29 reads such a `+` as a space only in a level that holds a
 percent escape. Slice 34 also reads it inside a URL query or a form body: the prototype forwards
-the 32 written in prose (24 with the ML layer).
+the 32 written in prose (24 with the ML layer). Still open after it:
+
+- **A value written with `+` in prose**, code or the `key=value` pairs of a log line, where a `+`
+  is usually a `+`.
 
 ## 17. ML false positives on fields forwarded unchanged
 

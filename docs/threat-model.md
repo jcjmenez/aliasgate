@@ -55,7 +55,8 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    (`078–05–1120`, `Ana‑María López`). Still sent as written are other encodings (base64,
    quoted-printable, escapes that JSON does not define such as `\x41`, `\U0001F600` or
    `\N{...}`), a named reference written without its `;`, a value written with `+` for its
-   spaces in a text that holds no percent escape (`?iban=ES91+2100+…`), the part of an email
+   spaces outside a URL query, a form body or a percent-encoded text
+   (`Datos: 4111+1111+1111+1111`), the part of an email
    before a dash inside it (`ana–lopez@example.org`; a hyphen is read), and a value nested or
    encoded more than eight levels deep. A value with invisible characters inside it (a soft
    hyphen, a zero-width space, a direction mark, a byte order mark, a variation selector) is

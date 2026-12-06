@@ -2781,3 +2781,70 @@ def test_no_character_of_a_value_written_in_other_forms_is_left(
     assert [_folded(folded(restored)) for restored in _restored(engine.pseudonymize([text]))] == [
         _folded(folded(text))
     ]
+
+
+# A + for a space in a URL query or a form body (slice 34) ------------------------------------
+
+_PLUS_TERMS = [Term("Juan Ruiz Gil", "PERSON"), Term("Norte Sur Logistics", "ORG")]
+# (key, value, its placeholder)
+_PLUS_VALUES = [
+    ("iban", "ES91 2100 0418 4502 0005 1332", "[IBAN_1]"),
+    ("card", "4111 1111 1111 1111", "[CREDIT_CARD_1]"),
+    ("tel", "612 345 678", "[PHONE_1]"),
+    ("tel", "+34 612 345 678", "[PHONE_1]"),
+    ("dni", "12345678 Z", "[NATIONAL_ID_1]"),
+    ("ssn", "078 05 1120", "[NATIONAL_ID_1]"),
+    ("who", "Juan Ruiz Gil", "[PERSON_1]"),
+    ("org", "Norte Sur Logistics", "[ORG_1]"),
+]
+
+
+def _plus_engine() -> Pseudonymizer:
+    return Pseudonymizer([DictionaryDetector(_PLUS_TERMS), RuleDetector()])
+
+
+@pytest.mark.parametrize(
+    "place",
+    ["Ver https://example.com/pay?{key}={value}&ok=1 hoy", "POST body: {key}={value}&amount=10"],
+    ids=["url-query", "form-body"],
+)
+@pytest.mark.parametrize(("key", "value", "placeholder"), _PLUS_VALUES, ids=lambda v: str(v)[:12])
+def test_a_value_written_with_plus_in_a_query_or_a_form_body_is_replaced_and_restored_as_written(
+    place: str, key: str, value: str, placeholder: str
+) -> None:
+    text = place.format(key=key, value=value.replace(" ", "+"))
+    batch = _plus_engine().pseudonymize([text])
+    assert batch.texts == (place.format(key=key, value=placeholder),)
+    assert _restored(batch) == [text]
+
+
+def test_a_value_written_with_plus_and_plainly_gets_two_placeholders_each_restored_as_written() -> (
+    None
+):
+    text = "Ver https://example.com/?who=Juan+Ruiz+Gil y Juan Ruiz Gil"
+    batch = _plus_engine().pseudonymize([text])
+    assert batch.texts == ("Ver https://example.com/?who=[PERSON_1] y [PERSON_2]",)
+    assert _restored(batch) == [text]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7+ab\n"
+            "cdefgh+ijkl==\n-----END PRIVATE KEY-----",
+            "[SECRET_1]",
+        ),
+        (
+            "2019-01-28T09:05:28Z INFO auth: login succeeded user=ana+billing@mail.example.com "
+            "ip=192.0.2.10",
+            "2019-01-28T09:05:28Z INFO auth: login succeeded user=[EMAIL_1] ip=[IP_ADDRESS_1]",
+        ),
+    ],
+    ids=["pem-key", "log-pairs"],
+)
+def test_a_plus_outside_a_query_or_a_form_body_changes_nothing(text: str, expected: str) -> None:
+    assert not decode(text).changed
+    batch = _plus_engine().pseudonymize([text])
+    assert batch.texts == (expected,)
+    assert _restored(batch) == [text]

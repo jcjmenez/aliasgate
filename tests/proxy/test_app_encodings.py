@@ -181,8 +181,13 @@ ENCODINGS: list[tuple[str, Callable[[str], str]]] = [
     ),
 ]
 
-# Decision 2 of the slice: a + of a text without percent escapes stays a +.
-FORWARDED = {("form", "iban"), ("form", "card")}
+# A value written with + in a query without percent escapes is replaced since slice 34; a range
+# that holds no percent escape keeps its + (slice 29), so the answer restores it with them.
+KEEPS_PLUS = {("form", "iban"), ("form", "card")}
+
+
+def _restored(encoding: str, name: str, value: str) -> str:
+    return value.replace(" ", "+") if (encoding, name) in KEEPS_PLUS else value
 
 
 def _openai(user: str, tool: str | None) -> tuple[str, dict[str, Any]]:
@@ -215,11 +220,16 @@ def _anthropic(user: str, tool: str | None) -> tuple[str, dict[str, Any]]:
 ROUTES = {"openai": _openai, "anthropic": _anthropic}
 
 PLACEMENTS = [
-    pytest.param(route, encode(value), value, fragment, id=f"{encoding}-{name}-{route}")
+    pytest.param(
+        route,
+        encode(value),
+        _restored(encoding, name, value),
+        fragment,
+        id=f"{encoding}-{name}-{route}",
+    )
     for encoding, encode in ENCODINGS
     for name, value, fragment in VALUES
     for route in ROUTES
-    if (encoding, name) not in FORWARDED
 ]
 
 
@@ -254,19 +264,6 @@ async def test_a_value_written_with_an_encoding_does_not_reach_the_upstream(
             assert response.status_code == 200
             assert not _reaches(fragment, sent)
             assert value in _spaces(_answer(route, response))
-
-
-@pytest.mark.parametrize("route", ROUTES)
-@pytest.mark.parametrize(("encoding", "name"), sorted(FORWARDED))
-async def test_an_ascii_value_written_with_plus_in_a_text_without_percent_escapes_is_sent(
-    make_client: ClientFactory, upstream: respx.MockRouter, route: str, encoding: str, name: str
-) -> None:
-    encode = dict(ENCODINGS)[encoding]
-    value, fragment = next((v, f) for n, v, f in VALUES if n == name)
-    async with make_client() as client:
-        response, sent = await _send(client, upstream, route, f"Summarise: {encode(value)}", None)
-    assert response.status_code == 200
-    assert _reaches(fragment, sent)
 
 
 @pytest.mark.parametrize("route", ROUTES)

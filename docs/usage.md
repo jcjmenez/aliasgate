@@ -335,12 +335,15 @@ writes it as `Jos&eacute; P&eacute;rez` or `Jos&#233; P&#233;rez`, and a link as
 `?who=Jos%C3%A9%20P%C3%A9rez`, or `?who=Jos%C3%A9+P%C3%A9rez` as forms write a space. The
 decoded form decodes JSON escapes, percent escapes (UTF-8, or Windows-1252 for bytes that are
 not) and HTML character references (numeric ones, and named ones written with their `;`), and
-reads a `+` between two letters or digits as a space in a text that holds a percent escape. A
+reads a `+` between two letters or digits as a space in a text that holds a percent escape and
+inside a URL query or a form body (`?iban=ES91+2100+…`, `who=Juan+Ruiz+Gil&lang=es`); such a value
+is replaced and restores with its `+`, with a placeholder of its own. A
 value found in either form is replaced whole, escapes included (`{"customer": "[PERSON_1]"}`,
 `?who=[PERSON_1]`), and a document nested inside another, or encoded twice, is decoded up to
 eight levels. A text without `\`, `%` or `&` is read once, as before. Base64, quoted-printable
 (`=C3=A9`), escapes JSON does not define (`\x41`), a named reference without its `;`, and a `+`
-in a text without percent escapes (`?iban=ES91+2100+…`) are read as written.
+in prose, code, base64 or the `key=value` pairs of a log line (`Datos: 4111+1111+…`) are read as
+written.
 
 ### 6.1 Entity types
 

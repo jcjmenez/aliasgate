@@ -21,6 +21,13 @@ change the configuration or the command line.
   its whole range and restored as written.
 - The leak audit reads strings with those forms as ASCII too, so such a value in a field
   forwarded unchanged rejects the request.
+- A value written with `+` for its spaces in a URL query or a form body that holds no percent
+  escape was forwarded: `https://example.com/pay?iban=ES91+2100+0418+4502+0005+1332`,
+  `GET /search?who=Juan+Ruiz+Gil`, `card=4111+1111+1111+1111&amount=10`, as forms, tracking links
+  and logs write them. A `+` between two letters or digits is now also read as a space inside a
+  URL query or a form body; such a value is replaced, restores with its `+` and has a placeholder
+  of its own. A `+` in prose, code, base64 or the `key=value` pairs of a log line is read as
+  written. The leak audit reads them the same way.
 
 ### Changed
 

@@ -118,8 +118,9 @@ fragment that identifies it: its digits, `ruizgil`, `juanruiz`, `nortesur`, `fer
 Each place is 32 requests without the ML layer (eight values, both routes, as a tool result and
 pasted) and 36 with it. On `main`, the ML layer finds the ML-only person in every place, the
 dictionary person in all but the hash route and the organisation in seven of the ten places; no
-rule finds a value written with `+`, not even the phone number. In prose the prototype keeps every `+`, so the six numbers are forwarded, and
-with the ML layer the names are found anyway.
+rule finds a value written with `+`, not even the phone number. In prose the prototype keeps
+every `+`, so every value is forwarded; with the ML layer the person and the organisation are
+found there anyway.
 
 Other findings:
 
@@ -138,6 +139,19 @@ Other findings:
   `+`. `?who=Juan+Ruiz+Gil` and `Juan Ruiz Gil` in one text give `[PERSON_1]` and `[PERSON_2]`
   (decision 2). An address with `+` in a query (`?to=ana+news@example.org&x=1`) is replaced
   whole.
+
+## Decisions made while implementing
+
+None changes the specification. Recorded for the pull request:
+
+- **Two test cases added for mutants that survived**: a text with two queries whose `+` stands in
+  the second (`Ver /?a=1 y /?q=a+b`), against testing only the first form run of a level, and
+  pairs glued to a sign (`id:a=b+c&d=e`), which are no form body, against dropping the
+  lookbehind that makes a form body start a token.
+- **Cost in the worst case**, measured with the rules only: a query of 40,000 characters made of
+  `1+1+1…` takes 2.3 s instead of 0.3 s, since its decoded form is the costliest text of digit
+  groups the rules know (slice 32, `"1 " * 20_000`); a query or a form body of letters, prose
+  with `+` and a text with `C++?` take what they took.
 
 ## Dependencies to add
 
@@ -266,7 +280,7 @@ Decided with the maintainer (decision 1). Nothing else may change.
 
 - Each place of the reproduction table but prose, for each value, as a tool result and pasted:
   the value does not reach the upstream in any form, and the answer restores it with its `+`.
-- Prose: the six numbers are recorded as forwarded.
+- Prose: every value is recorded as forwarded.
 - The audit: an unknown top-level `x_note` holding the URL with the IBAN written with `+`, with the
   IBAN in the user message, is rejected with 500 `leak_audit_failed`.
 - The ML rows, `ml`-marked: the ML-only person in each place but prose, with the ML layer on.

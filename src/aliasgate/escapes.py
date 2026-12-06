@@ -1,8 +1,8 @@
 """Escape sequences, encodings, invisible characters and other forms of characters inside a text
 (architecture §4.6): its decoded form, and the range of the text each character of that form
-came from. JSON string escapes, percent escapes and HTML character references are decoded, runs
-of invisible characters removed, and characters written in another form read as ASCII, together,
-level after level."""
+came from. JSON string escapes, percent escapes and HTML character references are decoded, a `+`
+read as a space where forms write it so, runs of invisible characters removed, and characters
+written in another form read as ASCII, together, level after level."""
 
 import re
 from bisect import bisect_right
@@ -35,7 +35,8 @@ _ENCODED_SEQUENCE: Final = (
     r"|&#[xX](?P<hexadecimal>[0-9A-Fa-f]{1,6});?"
     r"|&(?P<name>[A-Za-z][A-Za-z0-9]{1,31});"
 )
-# In a percent-encoded level, a form's space: a + between two letters or digits.
+# A form's space: a + between two letters or digits (or before a percent escape), read in a
+# percent-encoded level (slice 29) and in a URL query or a form body (slice 34).
 _PLUS_SEQUENCE: Final = r"|(?<=[^\W_])(?P<plus>\+)(?=[^\W_]|%[0-9A-Fa-f]{2})"
 
 # A run of invisible characters, which decodes to nothing.
@@ -53,6 +54,14 @@ _READ_WITH_PLUS: Final = re.compile(
     _JSON_SEQUENCE + _ENCODED_SEQUENCE + _PLUS_SEQUENCE + _INVISIBLE_SEQUENCE + _FOLDED_SEQUENCE
 )
 _PERCENT_ESCAPE: Final = re.compile(r"%[0-9A-Fa-f]{2}")
+# Where forms write a space as +, in a level without percent escapes (slice 34).
+_FORM: Final = re.compile(
+    # a URL query: from a ? to the first whitespace, #, quote, < or >
+    r"\?[^\s#\"'<>]*"
+    # or, at the start of a token, a form body: two or more key=value pairs joined by &
+    r"|(?<![^\s\"'(\[{<,])"
+    r"[A-Za-z0-9_.\-\[\]]+=[^\s&#\"'<>]*(?:&[A-Za-z0-9_.\-\[\]]+=[^\s&#\"'<>]*)+"
+)
 
 _SIMPLE: Final = {
     '"': '"',
@@ -235,11 +244,36 @@ def _characters(match: re.Match[str]) -> list[_Item]:
     return [] if character is None else [(start, end, character)]
 
 
+@dataclass(frozen=True, slots=True)
+class _Spaces:
+    """Where a level reads a `+` as a space: everywhere in a percent-encoded level, else inside
+    its URL queries and form bodies, given by their [start, end) ranges in order."""
+
+    everywhere: bool
+    starts: tuple[int, ...] = ()
+    ends: tuple[int, ...] = ()
+
+    def hold(self, position: int) -> bool:
+        """Whether the `+` at a position of the level is a space."""
+        if self.everywhere:
+            return True
+        k = bisect_right(self.starts, position) - 1
+        return k >= 0 and position < self.ends[k]
+
+
+def _spaces(text: str) -> _Spaces:
+    """Where a level reads a `+` as a space."""
+    if _PERCENT_ESCAPE.search(text) is not None:
+        return _Spaces(everywhere=True)
+    runs = [match.span() for match in _FORM.finditer(text)]
+    return _Spaces(False, tuple(start for start, _ in runs), tuple(end for _, end in runs))
+
+
 def _pattern(text: str, json_only: bool, surface: bool) -> re.Pattern[str]:
     """The sequences one level of `text` decodes."""
     if json_only:
         return _JSON_ONLY
-    plus = _PERCENT_ESCAPE.search(text) is not None
+    plus = "+" in text
     if surface:
         return _ENCODED_WITH_PLUS if plus else _ENCODED
     return _READ_WITH_PLUS if plus else _READ
@@ -253,15 +287,16 @@ def _may_decode(text: str, json_only: bool, surface: bool) -> bool:
         and (
             "%" in text
             or "&" in text
+            or ("+" in text and ("?" in text or "=" in text))
             or (not surface and (holds_invisible(text) or holds_folded(text)))
         )
     )
 
 
 def _decode_level(text: str, json_only: bool, surface: bool) -> tuple[str, _Level] | None:
-    """One level: every sequence replaced by its character, every run of invisible characters
-    removed and every character written in another form read as ASCII unless kept, or None if
-    none decodes."""
+    """One level: every sequence replaced by its character, every `+` that the level reads as a
+    space replaced by one, every run of invisible characters removed and every character written
+    in another form read as ASCII unless kept, or None if none decodes."""
     pieces: list[str] = []
     decoded_at: list[int] = []
     starts: list[int] = []
@@ -269,7 +304,11 @@ def _decode_level(text: str, json_only: bool, surface: bool) -> tuple[str, _Leve
     widths: list[int] = []
     position = 0
     length = 0  # of the decoded form so far
+    # Only a level that holds a + matches one, so `spaces` is set wherever it is read.
+    spaces = _spaces(text) if "+" in text else None
     for match in _pattern(text, json_only, surface).finditer(text):
+        if match.lastgroup == "plus" and spaces is not None and not spaces.hold(match.start()):
+            continue  # a + outside a URL query or a form body stays as written
         # A sequence that stays as written is copied with the text that follows it.
         for start, end, character in _characters(match):
             pieces.append(text[position:start])
@@ -289,7 +328,9 @@ def _decode_level(text: str, json_only: bool, surface: bool) -> tuple[str, _Leve
 
 def decode(text: str, *, json_only: bool = False, surface: bool = False) -> Decoded:
     """The decoded form of a text: its JSON string escapes and, unless `json_only`, its percent
-    escapes and HTML character references decoded and, unless `surface` (the form a span's
+    escapes and HTML character references decoded, a `+` between two letters or digits read as a
+    space in a percent-encoded level, a URL query or a form body, and, unless `surface` (the form
+    a span's
     surface keeps), its invisible characters removed and its characters written in another form
     read as ASCII, level after level, at most MAX_LEVELS times, while a level decodes
     anything."""

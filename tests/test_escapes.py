@@ -1,6 +1,7 @@
 import html
 import json
-from urllib.parse import quote
+import time
+from urllib.parse import quote, quote_plus
 
 import pytest
 from hypothesis import given, settings
@@ -298,7 +299,7 @@ def test_a_plus_between_letters_or_digits_is_a_space_in_a_percent_encoded_level(
 
 
 @pytest.mark.parametrize("text", ["Ana+Ruiz", "C++", "ana+news@example.org", "1+1=2"])
-def test_a_plus_stays_in_a_level_without_percent_escapes(text: str) -> None:
+def test_a_plus_stays_outside_a_percent_encoded_level_a_query_or_a_form_body(text: str) -> None:
     decoded = decode(text)
     assert decoded.text == text
     assert not decoded.changed
@@ -631,3 +632,129 @@ def test_the_decoded_form_holds_no_character_in_another_form_and_maps_back_to_it
         alone = decode(text[start:end]).text
         # A + is a space only in a percent-encoded level, which its range alone may not be.
         assert character in alone or (character == " " and alone == "+")
+
+
+# A + for a space in a URL query or a form body (slice 34) -----------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "https://example.com/pay?iban=ES91+2100&ok=1",
+            "https://example.com/pay?iban=ES91 2100&ok=1",
+        ),
+        ("/search?q=Juan+Ruiz", "/search?q=Juan Ruiz"),
+        ('"GET /pay?iban=ES91+2100 HTTP/1.1"', '"GET /pay?iban=ES91 2100 HTTP/1.1"'),
+        ("https://example.com/#/pay?iban=ES91+2100", "https://example.com/#/pay?iban=ES91 2100"),
+        ("iban=ES91+2100&amount=10", "iban=ES91 2100&amount=10"),
+        ('{"url": "https://example.com/?q=a+b"}', '{"url": "https://example.com/?q=a b"}'),
+        ('<a href="/?q=a+b">x</a>', '<a href="/?q=a b">x</a>'),
+        ("[x](https://example.com/?q=a+b)", "[x](https://example.com/?q=a b)"),
+        ("?tel=+34+612+345+678", "?tel=+34 612 345 678"),
+        ("Ver /?a=1 y /?q=a+b", "Ver /?a=1 y /?q=a b"),
+    ],
+    ids=[
+        "url-query",
+        "relative-url",
+        "request-line",
+        "hash-route",
+        "form-body",
+        "json-document",
+        "html-link",
+        "markdown-link",
+        "leading-plus",
+        "second-query",
+    ],
+)
+def test_a_plus_between_letters_or_digits_is_a_space_in_a_query_or_a_form_body(
+    text: str, expected: str
+) -> None:
+    decoded = decode(text)
+    assert decoded.text == expected
+    for index, character in enumerate(decoded.text):
+        start, end = decoded.original(index, index + 1)
+        assert text[start:end] == ("+" if character == " " and text[start] == "+" else character)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "iban=ES91+2100",
+        "user=ana+billing@mail.example.com ip=192.0.2.1",
+        "y=mx+b",
+        "Datos: 4111+1111",
+        "QUJD+ZGVm==",
+        "x = a+b & y=c+d",
+        "https://example.com/#q=a+b",
+        "/?q=a b+c",
+        "/?q=a#b+c",
+        "/?q=x'a+b",
+        "Do you know C++?",
+        "id:a=b+c&d=e",
+    ],
+    ids=[
+        "lone-pair",
+        "log-pairs",
+        "code",
+        "prose",
+        "base64",
+        "spaced-pairs",
+        "fragment",
+        "after-a-space",
+        "after-a-hash",
+        "after-a-quote",
+        "question",
+        "pairs-glued-to-a-sign",
+    ],
+)
+def test_a_plus_stays_outside_a_query_or_a_form_body(text: str) -> None:
+    decoded = decode(text)
+    assert decoded.text == text
+    assert not decoded.changed
+
+
+def test_a_query_written_with_a_json_escape_reads_its_plus_in_the_next_level() -> None:
+    text = "/" + chr(92) + "u003fq=a+b"
+    assert decode(text).text == "/?q=a b"
+
+
+_ASCII_PHRASE = st.lists(
+    st.text(st.sampled_from("abcdefXYZ0123456789"), min_size=1, max_size=8), min_size=1, max_size=5
+).map(" ".join)
+
+
+@given(_ASCII_PHRASE)
+def test_a_query_or_a_form_body_written_by_quote_plus_decodes_back_to_the_text(text: str) -> None:
+    assert decode(f"?q={quote_plus(text)}").text == f"?q={text}"
+    assert decode(f"q={quote_plus(text)}&lang=es").text == f"q={text}&lang=es"
+
+
+_OUTSIDE_A_FORM = st.text(
+    st.characters(codec="utf-8", exclude_characters="\\%&?").filter(
+        lambda character: not holds_invisible(character) and not holds_folded(character)
+    )
+)
+
+
+@given(_OUTSIDE_A_FORM)
+def test_a_text_without_escapes_queries_or_form_bodies_is_its_own_decoded_form(text: str) -> None:
+    decoded = decode(text)
+    assert decoded.text == text
+    assert not decoded.changed
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "?" + "a+" * 20_000,
+        "a=b&" * 10_000 + "c=d+e",
+        "a=" + "b+" * 20_000,
+        "a " * 20_000 + "?x",
+    ],
+    ids=["long-query", "many-pairs", "long-value", "many-words"],
+)
+def test_finding_queries_and_form_bodies_takes_linear_time(text: str) -> None:
+    start = time.perf_counter()
+    decode(text)
+    assert time.perf_counter() - start < 5.0
