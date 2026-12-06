@@ -2,6 +2,7 @@ import re
 import time
 import unicodedata
 from collections import Counter
+from collections.abc import Callable
 
 import pytest
 from hypothesis import given, settings
@@ -20,6 +21,7 @@ from aliasgate.engine import (
 )
 from aliasgate.escapes import decode
 from aliasgate.eval.metrics import expected_restoration
+from aliasgate.forms import DIGIT_ZEROS, folded
 from aliasgate.invisible import visible
 from aliasgate.mapping import normalize_key
 from aliasgate.names import is_person, name_parts, name_words
@@ -35,6 +37,18 @@ from aliasgate.types import (
 )
 from fakes import FailingDetector, WordListDetector
 from oracles import propagation_oracle
+from test_forms import (
+    DIGIT_FORMS,
+    ESCAPED_WAYS,
+    FORM_VALUES,
+    FORM_WAYS,
+    MATH_BOLD,
+    digits_in,
+    form_context,
+    full_width,
+    ligatures,
+    mathematical,
+)
 from test_invisible import REPRODUCED
 
 WORDS = {"Alice": "PERSON", "Bob": "PERSON", "ACME": "ORG"}
@@ -2641,4 +2655,129 @@ def test_no_digit_of_adjacent_values_is_left_with_invisible_characters_anywhere(
     # A value written twice with other invisible characters restores as the form seen first.
     assert [_folded(visible(restored)) for restored in _restored(engine.pseudonymize([text]))] == [
         _folded(visible(text))
+    ]
+
+
+# Other forms of digits and letters (slice 33) ------------------------------------------------
+
+_FORMS_TERMS = [
+    Term("Ana María López", "PERSON"),
+    Term("Oficina Norte-Sur S.L.", "ORG"),
+]
+
+
+def _forms_engine(**kwargs: object) -> Pseudonymizer:
+    detectors = [DictionaryDetector(_FORMS_TERMS), RuleDetector()]
+    return Pseudonymizer(detectors, person_tokens=True, org_tokens=True, **kwargs)  # type: ignore[arg-type]
+
+
+_WRITTEN_IN_ANOTHER_FORM = [
+    pytest.param(name, value, at, change, id=f"{way}-{name}")
+    for way, change, _ in FORM_WAYS
+    if way not in ESCAPED_WAYS
+    for name, value, at in FORM_VALUES
+    if change(value, at) != value
+]
+
+
+@pytest.mark.parametrize(("name", "value", "at", "change"), _WRITTEN_IN_ANOTHER_FORM)
+def test_a_value_written_in_another_form_is_replaced_whole_and_restored_as_written(
+    name: str, value: str, at: int | None, change: Callable[[str, int | None], str]
+) -> None:
+    written = form_context(name, change(value, at)) + "."
+    plain = _forms_engine().pseudonymize([form_context(name, value) + "."])
+    batch = _forms_engine().pseudonymize([written])
+    assert batch.texts == plain.texts
+    assert _restored(batch) == [written]
+
+
+def test_a_card_in_arabic_indic_digits_and_in_ascii_is_one_entity_restored_as_seen_first() -> None:
+    card = digits_in(DIGIT_FORMS["arabic-indic"], "4111 1111 1111 1111")
+    batch = _forms_engine().pseudonymize([f"Tarjeta {card}.", "Otra vez 4111 1111 1111 1111."])
+    assert batch.texts == ("Tarjeta [CREDIT_CARD_1].", "Otra vez [CREDIT_CARD_1].")
+    assert _restored(batch) == [f"Tarjeta {card}.", f"Otra vez {card}."]
+
+
+def test_a_placeholder_written_in_full_width_forms_becomes_a_literal_restored_as_written() -> None:
+    written = full_width("[PERSON_1]")
+    batch = _forms_engine().pseudonymize(["Ana María López called.", f"ask {written}"])
+    assert batch.texts[1] == "ask [LITERAL_1]"
+    assert _restored(batch)[1] == f"ask {written}"
+
+
+def test_an_allow_list_entry_drops_a_value_written_in_mathematical_letters() -> None:
+    engine = _forms_engine(allow_list=["Ana María López"])
+    text = "Firma: " + mathematical("Ana María López", MATH_BOLD) + "."
+    assert engine.pseudonymize([text]).texts == (text,)
+
+
+def test_characters_in_another_form_outside_every_value_change_nothing_but_themselves() -> None:
+    comma = full_width(",")
+    year = digits_in(DIGIT_FORMS["arabic-indic"], "2024")
+    text = f"Hola{comma} Ana María López{comma} año {year}: 4111 1111 1111 1111."
+    batch = _forms_engine().pseudonymize([text])
+    assert batch.texts == (f"Hola{comma} [PERSON_1]{comma} año {year}: [CREDIT_CARD_1].",)
+    assert _restored(batch) == [text]
+
+
+def _another_form(char: str, choice: int) -> str:
+    """One other form of an ASCII character, picked by `choice`, or the character itself."""
+    if "0" <= char <= "9":
+        zero = DIGIT_ZEROS[choice % len(DIGIT_ZEROS)]
+        return digits_in(zero, char)
+    if char.isascii() and char.isalpha():
+        return [full_width(char), mathematical(char, MATH_BOLD)][choice % 2]
+    if char in "@.+-,:(;":
+        return full_width(char)
+    return char
+
+
+@st.composite
+def _text_in_other_forms(draw: st.DrawFn) -> tuple[str, list[tuple[int, int]]]:
+    """A text of the reproduction's values, words and separators, with characters replaced by
+    another form at random, and the ranges of its values."""
+    pieces = draw(
+        st.lists(
+            st.one_of(
+                st.sampled_from([value for _, value, _ in FORM_VALUES]).map(lambda v: (v, True)),
+                st.sampled_from(["Hola", "pago", "y", "the", "con"]).map(lambda w: (w, False)),
+            ),
+            min_size=1,
+            max_size=6,
+        )
+    )
+    text = ""
+    ranges: list[tuple[int, int]] = []
+    for index, (piece, is_value) in enumerate(pieces):
+        if index:
+            text += draw(st.sampled_from([", ", ". ", "\n", ": ", " (", "; "]))
+        written = piece
+        for letters in ("ffi", "fi", "fl", "ff"):
+            if letters in written and draw(st.booleans()):
+                written = written.replace(letters, ligatures(letters))
+        out = []
+        for char in written:
+            out.append(
+                _another_form(char, draw(st.integers(0, 199))) if draw(st.booleans()) else char
+            )
+        written = "".join(out)
+        if is_value:
+            ranges.append((len(text), len(text) + len(written)))
+        text += written
+    return text, ranges
+
+
+@_PROPERTY
+@given(_text_in_other_forms())
+def test_no_character_of_a_value_written_in_other_forms_is_left(
+    case: tuple[str, list[tuple[int, int]]],
+) -> None:
+    text, ranges = case
+    engine = _forms_engine()
+    covered = {i for span in engine.analyze([text])[0] for i in range(span.start, span.end)}
+    for start, end in ranges:
+        assert all(i in covered for i in range(start, end) if not text[i].isspace()), text
+    # A value written twice in other forms restores as the form seen first.
+    assert [_folded(folded(restored)) for restored in _restored(engine.pseudonymize([text]))] == [
+        _folded(folded(text))
     ]

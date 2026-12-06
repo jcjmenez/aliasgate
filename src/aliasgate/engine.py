@@ -388,13 +388,14 @@ def _misread(decoded: Decoded, span: Span) -> bool:
 
 
 def _decoded_surface(text: str, start: int, end: int) -> str:
-    """The decoded form of a range of a text with its invisible characters kept, so that a value
-    restores as written (architecture §4.6)."""
-    return decode(text[start:end], keep_invisible=True).text
+    """The decoded form of a range of a text with its invisible characters and its characters
+    written in another form kept, so that a value restores as written (architecture §4.6)."""
+    return decode(text[start:end], surface=True).text
 
 
 def _surface(text: str, span: Span) -> str:
-    """A span's surface: the decoded form of its range, invisible characters kept; the range as
+    """A span's surface: the decoded form of its range, invisible characters and characters
+    written in another form kept; the range as
     written for a `LITERAL`, which restores byte for byte; for a `URL`, its range with JSON
     escapes decoded only, since its percent escapes and character references are part of what it
     means."""

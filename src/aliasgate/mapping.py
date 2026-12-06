@@ -5,15 +5,17 @@ from dataclasses import dataclass, field
 from typing import Final
 
 from aliasgate.dashes import hyphen_minus
+from aliasgate.forms import folded
 from aliasgate.invisible import visible
 from aliasgate.placeholders import VARIANT_LETTERS, format_placeholder
 from aliasgate.types import validate_entity_type
 
 
 def normalize_key(surface: str) -> str:
-    """Invisible characters removed, every hyphen and dash read as "-", then NFKC, casefold,
-    collapse whitespace runs to one space, strip."""
-    readable = hyphen_minus(visible(surface))
+    """Invisible characters removed, every hyphen and dash read as "-", every character written
+    in another form read as ASCII, then NFKC, casefold, collapse whitespace runs to one space,
+    strip."""
+    readable = folded(hyphen_minus(visible(surface)))
     return " ".join(unicodedata.normalize("NFKC", readable).casefold().split())
 
 

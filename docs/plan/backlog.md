@@ -324,6 +324,26 @@ layer). Still open after it:
   as such; slice 31 removes them, so a value written in them alone is sent.
 - **An email with a dash inside it** and **digits of other scripts**, above.
 
+**Other forms of digits and letters cut into [slice 33](slice-33-other-forms.md)** (2026-12-06). A
+reproduction through the gateway, eight values written in 17 ways on both routes, found 288 of
+372 requests forwarding a value (290 of 388 with the ML layer): a card, an IBAN, a DNI or an SSN
+written with full-width digits, with Arabic-Indic, Persian, Devanagari, Bengali or Thai digits,
+or with mathematical bold or monospace digits, also one such digit alone, and also as character
+references, JSON escapes or percent escapes; an email with a full-width `＠`; a dictionary term
+written in full-width or mathematical letters, with a ligature (`Oﬁcina`) or with full-width
+dots. Only the phone number was found, since `phonenumbers` reads every decimal digit. Slice 33
+reads the 670 digits of other scripts, the full-width forms, the mathematical letters and digits,
+the letterlike letters and the Latin ligatures as ASCII in the decoded form, keeps them in
+surfaces so that a value restores as written, and has keys and term patterns read them as ASCII:
+the prototype forwards none. Still open after it:
+
+- **Letters of other scripts that look Latin** (`аna.lopez@example.org` with a Cyrillic `а`),
+  which are other letters.
+- **Superscript and circled digits**, Roman numerals and the other compatibility characters
+  slice 33 leaves (`²`, `①`, `Ⅳ`, `º`).
+- **An email with a dash inside it**, **tag characters read as ASCII** and **an invisible
+  character in place of a space**, above.
+
 ## 17. ML false positives on fields forwarded unchanged
 
 **Problem** (found while implementing slice 22). With the ML layer on, a tool described as

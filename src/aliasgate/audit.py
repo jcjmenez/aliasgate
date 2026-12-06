@@ -96,8 +96,9 @@ def _split_whole(payload: object, whole_fields: Collection[str]) -> tuple[object
 
 
 def _forms(text: str) -> tuple[str, ...]:
-    """A string, and its decoded form, without its invisible characters, when it holds escapes,
-    encodings or invisible characters."""
+    """A string, and its decoded form, without its invisible characters and with its characters
+    written in another form read as ASCII, when it holds escapes, encodings, invisible characters
+    or characters written in another form."""
     decoded = decode(text)
     return (text, decoded.text) if decoded.changed else (text,)
 
@@ -123,9 +124,9 @@ def _search(pattern: re.Pattern[str], strings: list[str]) -> bool:
 
 def _fold(text: str) -> str:
     """The text as keys are made (architecture §4.2), without collapsing whitespace, without
-    reading hyphens and dashes as "-" and without removing invisible characters: the pattern of a
-    key matches any hyphen or dash, and the strings folded include the decoded forms, which hold
-    no invisible character."""
+    reading hyphens and dashes as "-", without removing invisible characters and without reading
+    characters written in another form as ASCII: the pattern of a key matches any hyphen or dash,
+    and the strings folded include the decoded forms, which hold neither."""
     return unicodedata.normalize("NFKC", text).casefold()
 
 

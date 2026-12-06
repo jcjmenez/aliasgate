@@ -21,7 +21,7 @@ Three layers, with dependencies pointing only downwards:
 
 | Layer | Package | Knows about | Must not know about |
 |---|---|---|---|
-| Core | `aliasgate.types`, `placeholders`, `dashes`, `invisible`, `mapping`, `names`, `common_words`, `terms`, `escapes`, `resolve`, `engine`, `stream`, `audit`, `detectors.*` | Strings and spans (`audit` walks any JSON value, without knowing its shape) | Provider JSON shapes, HTTP |
+| Core | `aliasgate.types`, `placeholders`, `dashes`, `invisible`, `forms`, `mapping`, `names`, `common_words`, `terms`, `escapes`, `resolve`, `engine`, `stream`, `audit`, `detectors.*` | Strings and spans (`audit` walks any JSON value, without knowing its shape) | Provider JSON shapes, HTTP |
 | Dialects | `aliasgate.dialects.*` | The JSON shape of one provider API | HTTP, sockets |
 | Proxy | `aliasgate.proxy.*`, `config`, `cli`, `metrics` | HTTP, configuration, wiring | Detection internals |
 | Evaluation | `aliasgate.eval.*` | The core, plus configuration and wiring (`config`, `factory`) to build the engine as the gateway does | HTTP, dialects |
@@ -274,8 +274,9 @@ configuration.
 
 ```python
 def normalize_key(surface: str) -> str:
-    # Invisible characters removed, every hyphen and dash read as "-", then NFKC, then
-    # casefold, then collapse every whitespace run to one space, then strip.
+    # Invisible characters removed, every hyphen and dash read as "-", other forms of digits
+    # and letters read as ASCII, then NFKC, then casefold, then collapse every whitespace run to
+    # one space, then strip.
 ```
 
 Two surfaces with the same key are the same entity and share one placeholder. The entity type
@@ -285,7 +286,9 @@ seen. This loss of case variation is accepted and documented. The same holds for
 and dashes: `078-05-1120` and `078–05–1120` are one entity (slice 30), as NFKC already makes a
 value written with a no-break space and with a space one entity. And for invisible characters:
 `López` and `Ló\u00adpez` (with a soft hyphen) are one entity, restored as the form seen first
-(slice 31).
+(slice 31). And for other forms of digits and letters: `٤١١١ ١١١١ ١١١١ ١١١١` (Arabic-Indic
+digits) and `4111 1111 1111 1111`, `ＡＣＭＥ` (full-width) and `ACME`, are one entity, restored
+as the form seen first (slice 33).
 
 **Families and link groups.** Surfaces with different keys can name one entity: a dictionary
 term and its aliases, or a person's or an organisation's full name and its shorter forms. Each
@@ -468,8 +471,9 @@ Given `texts[0..n)`:
    `min_propagation_length`, build a pattern from its canonical surface with
    `build_term_pattern` (`terms.py`): split the surface on whitespace, `re.escape` each token
    but write `-` and every hyphen and dash in it as one character class of all of them
-   (`dashes.ANY_HYPHEN`, slice 30), ignore its invisible characters (slice 31; the decoded
-   form, which is searched too, holds none), join with `\s+`, wrap in `terms.TERM_START`
+   (`dashes.ANY_HYPHEN`, slice 30), ignore its invisible characters (slice 31) and read its
+   characters written in another form as ASCII (slice 33; the decoded form, which is searched
+   too, holds neither), join with `\s+`, wrap in `terms.TERM_START`
    (`(?<!\w)`) and `terms.TERM_END` (`(?!\w|['’]t(?!\w))`), compile with `re.IGNORECASE`. A
    whole term is thus never followed by a word character, nor by `'t` or `’t` that ends a word,
    so `Don` does not match in `Don't` and `Can` not in `can't`, while `Don's` and `Don.` still
@@ -541,7 +545,7 @@ class Decoded:
     def inside_escape(self, position: int) -> bool: ...
     def touches_removed(self, position: int) -> bool: ...
 
-def decode(text: str, *, json_only: bool = False, keep_invisible: bool = False) -> Decoded: ...
+def decode(text: str, *, json_only: bool = False, surface: bool = False) -> Decoded: ...
 ```
 
 - **The decoded form.** One level, read left to right, replaces by its character:
@@ -563,6 +567,18 @@ def decode(text: str, *, json_only: bool = False, keep_invisible: bool = False) 
     they were not there. Escaped (`&shy;`, `\u200b`, `%E2%80%8B`), one level decodes them and
     the next removes them. Removing one can join the pieces of an escape it stood inside
     (`%` + U+00AD + `40` decodes to `@`), as a reader who does not see it reads them.
+  - each character written in another form, by its ASCII form (slice 33, `forms.FOLDS`, 1,445
+    characters): the decimal digits of other scripts (`forms.DIGIT_ZEROS`, 67 runs of ten:
+    Arabic-Indic `٤١١١`, Persian, Devanagari, Bengali, Thai and the others, the full-width and
+    mathematical digits among them), the full-width forms U+FF01 to U+FF5E that Chinese,
+    Japanese and Korean input methods type (`１２３４５６７８Ｚ`, `info＠example.org`), their
+    punctuation included, the mathematical letters and digits that social networks use for bold
+    or monospace text (`𝐀𝐧𝐚`), the letterlike symbols whose compatibility form is one ASCII
+    letter (`ℤ`, the Kelvin sign) and the Latin ligatures that text copied from a PDF carries
+    (`ﬁ` by `fi`, two or three letters). The checksums accept ASCII only and the provider's
+    model reads these forms as the value. Escaped (`&#65300;`), one level decodes the escape and
+    the next reads the character. Superscripts, circled numbers, Roman numerals, `º`, `…` and
+    letters of other scripts that look Latin stay as written.
 
   It leaves everything else as written: a backslash before any other character, an incomplete
   `\u`, a trailing backslash, and a lone surrogate, which a JSON string cannot carry alone and
@@ -576,9 +592,10 @@ def decode(text: str, *, json_only: bool = False, keep_invisible: bool = False) 
   decoding would cost the square of the text's length. Each character of the decoded form
   comes from one range of the text (`original`), composed across levels; a removed run is
   inside the range of a value that spans it and outside the range of a value next to it. A
-  text without `\`, `%`, `&` and invisible characters, or with nothing they start that
-  decodes, is its own decoded form, and nothing below changes for it. With `json_only`, a level
-  decodes JSON escapes only; with `keep_invisible`, it keeps the invisible characters.
+  text without `\`, `%`, `&`, invisible characters and characters written in another form, or
+  with nothing they start that decodes, is its own decoded form, and nothing below changes for
+  it. With `json_only`, a level decodes JSON escapes only; with `surface`, it keeps the invisible
+  characters and the characters written in another form (the form a span's surface takes).
 - **Detection** (step 1). Every detector the text gets runs on both forms; the spans of the
   decoded form are moved to the ranges they came from. A span of the text as written that
   starts or ends strictly inside a decoded escape sequence, and that a moved span overlaps, is
@@ -587,17 +604,23 @@ def decode(text: str, *, json_only: bool = False, keep_invisible: bool = False) 
   invisible characters (`touches_removed`): it read a boundary nobody sees, as the card
   `0 4111 1111 1111 1111` that starts after the soft hyphen of
   `SSN: 078-05-112\u00ad0 4111 1111 1111 1111` and would beat the SSN of the decoded form
-  (slice 31). Then allow list, contextual filter, URL absorption and overlap
-  resolution run on all spans together. Detecting on the decoded form only would lose what a
+  (slice 31). A character written in another form is one character, so no span of the text as
+  written starts strictly inside it (slice 33). Then allow list, contextual filter, URL
+  absorption and overlap resolution run on all spans together. Detecting on the decoded form only would lose what a
   backslash in a path or in code hides (`C:\Users\bob`, where `\b` decodes to a backspace).
 - **Surfaces** (step 2). A span's surface is the decoded form of its range, decoded on its own
-  with its invisible characters kept, and its key is made from that, so a value written plainly
+  with its invisible characters and its characters written in another form kept, and its key is
+  made from that, so a value written plainly
   and with escapes is one entity, and the answer restores `José Pérez`. Keys and term patterns
   ignore invisible characters, so a value written with and without them is one entity too, and it
   restores as written, as the form seen first: in Persian, Indic scripts and Japanese names these
-  characters are part of the word (slice 31). A `LITERAL` keeps its range as written, so that it
-  restores byte for byte: a placeholder written with escapes, encodings or invisible characters
-  (`[PERSON\u005f1]`, `%5BPERSON_1%5D`, `[PERSON\u200b_1]`), found in the decoded form, becomes
+  characters are part of the word (slice 31). Keys and term patterns read characters written in
+  another form as ASCII, so a card in Arabic-Indic digits and in ASCII is one entity, which
+  restores as written, as the form seen first: whoever writes Arabic-Indic or Devanagari digits
+  gets them back (slice 33). A `LITERAL` keeps its range as written, so that it
+  restores byte for byte: a placeholder written with escapes, encodings, invisible characters or
+  full-width forms (`[PERSON\u005f1]`, `%5BPERSON_1%5D`, `[PERSON\u200b_1]`,
+  `［ＰＥＲＳＯＮ＿１］`), found in the decoded form, becomes
   `[LITERAL_1]` and restores as written. A `URL` keeps its percent escapes and character
   references, which are part of what it means (`a%2Fb` is not `a/b`), and gets only its JSON
   escapes decoded. A `+` read as a space in its text's context stays a `+` in a range that holds
@@ -613,10 +636,13 @@ def decode(text: str, *, json_only: bool = False, keep_invisible: bool = False) 
 - **Replacement** (step 4) replaces the range of the text as written, escape sequences
   included, with the placeholder, which needs no escape inside any JSON string.
 - **Cost.** Detection runs twice on a text that decodes, the ML layer included: a JSON
-  document, an HTML page, a text with percent-encoded links, a text with an invisible character
+  document, an HTML page, a text with percent-encoded links, a text with digits of another
+  script, a Chinese or Japanese text with full-width punctuation, a text with a ligature, a text
+  with an invisible character
   (an emoji written with the variation selector U+FE0F is one). The detection cache keeps the
   decoded form under its own key. Decoding is linear in the text's length per level, and a text
-  without `\`, `%`, `&` and invisible characters costs four searches.
+  without `\`, `%`, `&`, invisible characters and characters written in another form costs five
+  searches.
 
 ## 5. Placeholders and restoration
 
@@ -930,7 +956,7 @@ Exceptions are logged by class name only, and the JSON formatter never renders a
 
 | Check | When | On failure |
 |---|---|---|
-| **Outbound leak audit**: for every non-`LITERAL` entity in the mapping whose key length is ≥ `min_propagation_length`, no **string value, no key and no number anywhere in the outbound body** (not only the slots; a number as `json.dumps` writes it, never a boolean), nor the decoded form of one that holds escapes, encodings or invisible characters (§4.6), which holds no invisible character, contains it, either by the propagation pattern of §4.3 step 3 (whole-term boundaries, case-insensitive) or by its key, with the same boundaries, in the NFKC-normalised, case-folded string; a `capitalised` entity only by a match of the pattern that starts with an upper-case or title-case letter. The string value of the top-level `model` is compared as a whole value instead: it holds an entity only when its key equals the entity's key | after the slots are written, before forwarding | reject with 500 `leak_audit_failed`, nothing is forwarded, metric `aliasgate_leak_audit_failures_total` |
+| **Outbound leak audit**: for every non-`LITERAL` entity in the mapping whose key length is ≥ `min_propagation_length`, no **string value, no key and no number anywhere in the outbound body** (not only the slots; a number as `json.dumps` writes it, never a boolean), nor the decoded form of one that holds escapes, encodings, invisible characters or characters written in another form (§4.6), which holds no invisible character and reads those characters as ASCII, contains it, either by the propagation pattern of §4.3 step 3 (whole-term boundaries, case-insensitive) or by its key, with the same boundaries, in the NFKC-normalised, case-folded string; a `capitalised` entity only by a match of the pattern that starts with an upper-case or title-case letter. The string value of the top-level `model` is compared as a whole value instead: it holds an entity only when its key equals the entity's key | after the slots are written, before forwarding | reject with 500 `leak_audit_failed`, nothing is forwarded, metric `aliasgate_leak_audit_failures_total` |
 | **Unresolved placeholders**: tolerant matches in the response not present in the mapping | after restoring | pass through unchanged, metric `aliasgate_unresolved_placeholders_total` |
 
 The audit searches both ways because the two notions of "the same value" differ. The term
@@ -1014,6 +1040,7 @@ base URLs may carry a base path (§7).
 | Every rule reads the Unicode hyphens as `-` and the rules for numbers the dashes too; an IBAN has a hyphen before every group or none; a hyphen stops a card or an SSN only next to a digit; terms, propagation and the audit match any hyphen or dash where the surface has one; keys read every hyphen and dash as `-` (slice 30) | Every rule reading the dashes; the rules only; one entity per form; an optional hyphen before each IBAN group; today's card and SSN lookarounds | A dash glued to a word is punctuation in prose (`team—support@example.com—for`) but a separator between digit groups; the dictionary is the operator's own list and propagation and the audit must find what detection finds; the same value written two ways should be one entity; the optional form took one UUID in 200 for an IBAN; with the old lookarounds, reading a dash as `-` would have lost `Visa–4111111111111111`. |
 | Every default ignorable code point of Unicode is removed in the decoded form; surfaces keep them, so a value restores as written; keys and term patterns ignore them (slice 31) | All of them but the variation selectors and U+200D, which emoji use; the six characters of backlog §16; surfaces and restored values without them | They are Unicode's own list of what renders as nothing, and a value must not get through because of a character nobody sees: the reproduction forwarded 668 of 736 requests, the prototype 16; the emoji exception would leave a value with one of them inside, and the six would leave the direction marks that chat apps put around phone numbers; the gateway should hand back what it was given, and in Persian, Indic scripts and Japanese names these characters spell the word. Cost: a text with one, an emoji included, runs every detector twice. |
 | A phone number is searched window by window in every run of digit groups that the matcher does not report whole; the rules for numbers also read each dash as a space; overlapping rule spans of numbers become one span (slice 32) | Not searching a run written as one number with thousands separators; reading the hyphen as a space too; keeping the overlap resolution for them | The matcher drops a phone number that shares a candidate with other digits: the reproduction forwarded it in 2,096 of 5,152 requests, the prototype in none; an amount that loses nine digits to a placeholder is a utility cost, a phone number sent is a leak; a hyphen joins the parts of one code (slice 30) while a dash between two numbers separates them; only one of two overlapping values can win the resolution, so the other is sent in part. Cost: numbers of ten digits or more grouped in threes often hold a valid Spanish number (2,238 of 4,000 random amounts); a text made of digit groups takes up to about 1.5 s more per 40,000 characters. |
+| The 670 decimal digits of other scripts, the full-width forms, the mathematical letters and digits, the letterlike letters and the Latin ligatures are read as ASCII in the decoded form, the full-width punctuation in every text; surfaces keep them, so a value restores as written; keys and term patterns read them as ASCII (slice 33) | The digits only; every character whose NFKC form differs; the full-width punctuation only in a text that holds a letter or a digit of the table or `＠`; one entity per form; surfaces read as ASCII | The provider's model reads these forms as the value, and the checksums and patterns of the rules read ASCII only: the reproduction forwarded 288 of 372 requests, the prototype none; the digits alone would leave 80 (identity numbers with a full-width or mathematical letter, names, an email with `＠`, a ligature); the table holds the forms people type and paste and nothing that reads differently once folded (`1º`, `…`); punctuation read only next to a letter would leave a term written with full-width dots; the gateway should hand back what it was given. Cost: a text with one, a Chinese or Japanese text with full-width punctuation included, runs every detector twice. |
 | Python | Go or Rust | The detection ecosystem (GLiNER, Presidio, transformers) is Python. Detection dominates latency, not the proxy. |
 | Starlette + httpx | LiteLLM plugin only | Independent correctness; adapter possible later. |
 | Reject unknown endpoints and uninspectable content | Forward unchanged | Fail closed is the only safe default for this product. |

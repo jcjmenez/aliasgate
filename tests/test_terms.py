@@ -2,8 +2,10 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from aliasgate.forms import folded
 from aliasgate.invisible import visible
 from aliasgate.terms import TERM_END, TERM_START, build_term_pattern
+from test_forms import DIGIT_FORMS, MATH_BOLD, digits_in, ligatures, mathematical
 
 
 @pytest.mark.parametrize("text", ["Juan Pérez", "JUAN  PÉREZ", "juan\npérez", "Juan\t \nPérez"])
@@ -55,9 +57,9 @@ _SURFACES = st.text(alphabet=st.characters(codec="utf-8"), min_size=1, max_size=
 )
 
 
-@given(_SURFACES.filter(lambda s: visible(s).strip() != ""))
-def test_pattern_always_matches_its_own_visible_stripped_surface(surface: str) -> None:
-    assert build_term_pattern(surface).fullmatch(visible(surface).strip()) is not None
+@given(_SURFACES.filter(lambda s: folded(visible(s)).strip() != ""))
+def test_pattern_always_matches_its_own_folded_visible_stripped_surface(surface: str) -> None:
+    assert build_term_pattern(surface).fullmatch(folded(visible(surface)).strip()) is not None
 
 
 @given(st.lists(st.text(alphabet="abcÉé+.(", min_size=1, max_size=5), min_size=1, max_size=4))
@@ -134,3 +136,21 @@ def test_a_term_with_a_soft_hyphen_matches_it_written_without() -> None:
 def test_a_surface_of_invisible_characters_and_whitespace_raises(surface: str) -> None:
     with pytest.raises(ValueError, match="whitespace"):
         build_term_pattern(surface)
+
+
+# Other forms of digits and letters (slice 33) ---------------------------------------------
+
+
+def test_a_term_with_a_ligature_matches_it_written_without() -> None:
+    pattern = build_term_pattern(ligatures("Oficina"))
+    assert pattern.fullmatch("Oficina") is not None
+    assert pattern.fullmatch("oficina") is not None
+
+
+def test_a_term_with_digits_of_another_script_matches_them_written_in_ascii() -> None:
+    written = digits_in(DIGIT_FORMS["arabic-indic"], "4111 1111 1111 1111")
+    assert build_term_pattern(written).fullmatch("4111 1111 1111 1111") is not None
+
+
+def test_a_term_in_mathematical_letters_matches_them_written_in_ascii() -> None:
+    assert build_term_pattern(mathematical("Ana", MATH_BOLD)).fullmatch("ana") is not None

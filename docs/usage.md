@@ -269,8 +269,11 @@ A term matches as a whole term, ignoring case, with any whitespace between its w
 hyphen or dash where it has one: `Ana-María López` also matches `Ana‑María López` and
 `Ana–María López`. A text that writes a term with invisible characters inside it
 (`Ló\u00adpez`, with a soft hyphen) matches too, and a term's own invisible characters are
-ignored. An alias that differs from its term only in case, whitespace, hyphens, dashes or
-invisible characters is an error, since the term already matches it. Where
+ignored. So does a text that writes it in full-width or mathematical letters, with a Latin
+ligature (`Oﬁcina` for `Oficina`) or with digits of another script, and a term's own such
+characters are read as ASCII. An alias that differs from its term only in case, whitespace,
+hyphens, dashes, invisible characters or such forms is an error, since the term already matches
+it. Where
 several terms match at one position, the longest wins; a dictionary match also beats a rule or
 the ML model on the same text. The same term with two types, in one file or across files, is an
 error. List several files under `detection.dictionary.files`; relative paths are resolved
@@ -298,7 +301,8 @@ ignored, as before, but only when neither copy has aliases.
 The **allow list** holds terms that are never replaced, typically your own company's and
 products' names, which the ML model or a dictionary would otherwise replace. A detected value is
 dropped when it is the same as an allow-list entry after normalisation (invisible characters
-removed, every hyphen and dash read as `-`, Unicode NFKC, case folding, whitespace collapsed). It must be the whole value:
+removed, every hyphen and dash read as `-`, other forms of digits and letters read as ASCII,
+Unicode NFKC, case folding, whitespace collapsed). It must be the whole value:
 allowing `ACME` does not keep `ACME Corporation`.
 
 Try both on sample text with `aliasgate demo`, which reads standard input and prints the
@@ -418,6 +422,16 @@ default ignorable code points of Unicode, also when a page or a document writes 
 `4111 11\u200b11 1111 1111` is a card. An invisible character in place of a space reads as no
 space: `Ana\u00adMaría\u00adLópez` is the words written together, which a dictionary term
 `Ana María López` does not match.
+
+Every value is also found written with other forms of its digits and letters: the digits of
+other scripts (Arabic-Indic `٤١١١ ١١١١ ١١١١ ١١١١`, Persian, Devanagari, Bengali, Thai and the
+others), the full-width forms that Chinese, Japanese and Korean input methods type
+(`１２３４５６７８Ｚ`, `info＠example.org`), the mathematical letters and digits that social
+networks use for bold or monospace text (`𝟒𝟏𝟏𝟏 𝟏𝟏𝟏𝟏 𝟏𝟏𝟏𝟏 𝟏𝟏𝟏𝟏`), and the Latin ligatures of
+text copied from a PDF (`ﬁona.ﬂores@example.org`), also when a page writes them escaped
+(`&#65300;`). Each text is read with them as ASCII, as the provider's model reads it.
+Superscripts (`²`), circled numbers (`①`), Roman numerals, `º` and letters of other scripts that
+look Latin (a Cyrillic `а`) are read as written.
 
 ### 6.2 The ML detector
 
@@ -573,10 +587,14 @@ Set `detection.org_tokens: false` (or `ALIASGATE_DETECTION__ORG_TOKENS=false`) t
   not a leak, and it is counted (`aliasgate_unresolved_placeholders_total`).
 - **Case variants merge.** `ACME` and `Acme` in one request are one entity, restored as the
   form seen first. So are hyphen variants: `078-05-1120` and `078–05–1120`, or `Ana-María` and
-  `Ana‑María`, and a value written with and without invisible characters: `López` and
-  `Ló\u00adpez`.
+  `Ana‑María`, a value written with and without invisible characters: `López` and
+  `Ló\u00adpez`, and a value written in another form of its digits or letters and plainly:
+  `٤١١١ ١١١١ ١١١١ ١١١١` and `4111 1111 1111 1111`.
 - **Invisible characters come back as written.** A value with invisible characters inside it is
   replaced over its whole range, and the answer restores it with them, as the form seen first.
+- **Other forms come back as written.** A value written with digits of another script, in
+  full-width or mathematical letters or with a ligature comes back in that form, as the form
+  seen first: whoever writes Arabic-Indic digits gets them back.
 - **Escaped values come back decoded.** A value that a tool result wrote with JSON escapes,
   percent escapes or character references (`Jos\u00e9 P\u00e9rez`, `ana.lopez%40example.org`,
   `Jos&eacute; P&eacute;rez`) is restored in the answer as the characters they stand for
@@ -773,7 +791,8 @@ character references is also searched with them decoded, so `mar\u00eda@example.
 `mar%C3%ADa%40example.com` or `mar&iacute;a&#64;example.com` in a field the gateway forwards
 unchanged is found for `maría@example.com`. A value written with another hyphen or dash is
 found too (`Ana–María López` for `Ana-María López`), and so is one with invisible characters
-inside it (`Ana María Ló\u200bpez`). If one is found, the request is rejected with
+inside it (`Ana María Ló\u200bpez`) or written in another form of its digits or letters
+(`𝐀𝐧𝐚 𝐌𝐚𝐫í𝐚 𝐋ó𝐩𝐞𝐳`, `٤١١١ ١١١١ ١١١١ ١١١١`). If one is found, the request is rejected with
 `leak_audit_failed` and nothing is sent. It is on by default (`policy.leak_audit`).
 
 After restoring, placeholders in the answer that are not in the request's mapping are left as

@@ -44,6 +44,7 @@ Read [AGENTS.md](../../AGENTS.md) first. Its rules apply to every slice.
 | 30 | [slice-30-dashes.md](slice-30-dashes.md) | Values whose groups are joined by a hyphen or a dash | 29 | done |
 | 31 | [slice-31-invisible-characters.md](slice-31-invisible-characters.md) | Values with an invisible character inside | 30 | done |
 | 32 | [slice-32-adjacent-numbers.md](slice-32-adjacent-numbers.md) | Values next to another number | 31 | done |
+| 33 | [slice-33-other-forms.md](slice-33-other-forms.md) | Values written with other forms of digits and letters | 32 | done |
 
 Slices 02 and 03 can be done in either order. Slices 09 and 11 can be done any time after 04.
 The first usable end-to-end product exists after slice 06; the first one worth deploying, after
