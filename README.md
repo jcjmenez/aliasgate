@@ -119,6 +119,7 @@ regulation. Read the [threat model](https://github.com/jcjmenez/aliasgate/blob/m
 | 31 | Values with an invisible character inside | done |
 | 32 | Values next to another number | done |
 | 33 | Values written with other forms of digits and letters | done |
+| 34 | Values written with `+` for spaces in a URL query or a form body | done |
 
 ## Development
 

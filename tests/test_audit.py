@@ -618,3 +618,14 @@ def test_an_entity_written_in_another_form_in_an_unread_field_is_reported(
     assert audit_outbound(body, mapping, min_length=3).leaked_entities == 1
     clean = {"messages": [{"role": "user", "content": "[X]"}], "x_note": unrelated}
     assert audit_outbound(clean, mapping, min_length=3).leaked_entities == 0
+
+
+# A + for a space in a URL query or a form body (slice 34) ------------------------------------
+
+
+def test_an_iban_written_with_plus_in_a_query_in_an_unread_field_is_reported() -> None:
+    mapping = _mapping(("IBAN", "ES91 2100 0418 4502 0005 1332"))
+    url = "https://example.com/pay?iban=ES91+2100+0418+4502+0005+1332&ok=1"
+    assert audit_outbound({"x_note": url}, mapping, min_length=3).leaked_entities == 1
+    prose = "Datos: ES91+2100+0418+4502+0005+1332 gracias"
+    assert audit_outbound({"x_note": prose}, mapping, min_length=3).leaked_entities == 0
