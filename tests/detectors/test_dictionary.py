@@ -7,6 +7,7 @@ from hypothesis import strategies as st
 from aliasgate.detectors.dictionary import MAX_ALIASES, DictionaryDetector, Term
 from aliasgate.mapping import normalize_key
 from aliasgate.types import PRIORITY_DICTIONARY, Span
+from test_forms import DIGIT_FORMS, digits_in, ligatures
 
 
 def _found(detector: DictionaryDetector, text: str) -> list[tuple[str, str]]:
@@ -385,3 +386,34 @@ def test_entries_that_differ_only_in_an_invisible_character_with_two_types_raise
     with pytest.raises(ValueError, match="1 and 2") as excinfo:
         DictionaryDetector([Term("Norte-Sur", "ORG"), Term("Norte-Sur\ufeff", "PROJECT")])
     assert "norte" not in str(excinfo.value).lower()
+
+
+# Other forms of digits and letters (slice 33) ---------------------------------------------
+
+
+def test_a_term_written_with_a_ligature_matches_the_text_without_it() -> None:
+    detector = DictionaryDetector([Term(ligatures("Oficina Norte-Sur S.L."), "ORG")])
+    assert _found(detector, "Paid Oficina Norte-Sur S.L. today.") == [
+        ("Oficina Norte-Sur S.L.", "ORG")
+    ]
+
+
+def test_an_alias_that_differs_from_its_term_only_in_digits_of_another_script_repeats_it() -> None:
+    message = "term 1, alias 1 repeats the term"
+    alias = digits_in(DIGIT_FORMS["arabic-indic"], "Planta 4")
+    with pytest.raises(ValueError, match=re.escape(message)) as excinfo:
+        DictionaryDetector([Term("Planta 4", "ORG", (alias,))])
+    assert str(excinfo.value) == message
+
+
+def test_entries_that_differ_only_in_digits_of_another_script_are_one_term() -> None:
+    written = digits_in(DIGIT_FORMS["devanagari"], "Planta 4")
+    detector = DictionaryDetector([Term("Planta 4", "ORG"), Term(written, "ORG")])
+    assert _found(detector, "Paid Planta 4.") == [("Planta 4", "ORG")]
+
+
+def test_entries_that_differ_only_in_digits_of_another_script_with_two_types_raise() -> None:
+    written = digits_in(DIGIT_FORMS["thai"], "Planta 4")
+    with pytest.raises(ValueError, match="1 and 2") as excinfo:
+        DictionaryDetector([Term("Planta 4", "ORG"), Term(written, "PROJECT")])
+    assert "planta" not in str(excinfo.value).lower()

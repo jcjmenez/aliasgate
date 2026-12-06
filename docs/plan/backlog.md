@@ -335,7 +335,14 @@ dots. Only the phone number was found, since `phonenumbers` reads every decimal 
 reads the 670 digits of other scripts, the full-width forms, the mathematical letters and digits,
 the letterlike letters and the Latin ligatures as ASCII in the decoded form, keeps them in
 surfaces so that a value restores as written, and has keys and term patterns read them as ASCII:
-the prototype forwards none.
+the prototype forwards none. Still open after it:
+
+- **Letters of other scripts that look Latin** (`аna.lopez@example.org` with a Cyrillic `а`),
+  which are other letters.
+- **Superscript and circled digits**, Roman numerals and the other compatibility characters
+  slice 33 leaves (`²`, `①`, `Ⅳ`, `º`).
+- **An email with a dash inside it**, **tag characters read as ASCII** and **an invisible
+  character in place of a space**, above.
 
 ## 17. ML false positives on fields forwarded unchanged
 

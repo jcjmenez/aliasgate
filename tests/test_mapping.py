@@ -9,6 +9,7 @@ from hypothesis import strategies as st
 from aliasgate.dashes import DASHES, HYPHENS
 from aliasgate.mapping import Entity, Mapping, normalize_key
 from aliasgate.placeholders import TOLERANT, parse_match
+from test_forms import DIGIT_FORMS, digits_in, ligatures
 from test_invisible import REPRODUCED
 
 
@@ -494,3 +495,16 @@ def test_a_key_drops_every_invisible_character(char: str) -> None:
 
 def test_a_surface_with_and_without_a_soft_hyphen_has_one_key() -> None:
     assert normalize_key("L\u00f3\u00adpez") == normalize_key("L\u00f3pez")
+
+
+# Other forms of digits and letters (slice 33) ---------------------------------------------
+
+
+@pytest.mark.parametrize("zero", DIGIT_FORMS.values(), ids=DIGIT_FORMS)
+def test_a_key_reads_the_digits_of_each_form_as_ascii(zero: int) -> None:
+    assert normalize_key(digits_in(zero, "4111 1111 1111 1111")) == "4111 1111 1111 1111"
+
+
+def test_a_surface_with_and_without_ligatures_has_one_key() -> None:
+    written = ligatures("fiona.flores@example.org")
+    assert normalize_key(written) == normalize_key("fiona.flores@example.org")

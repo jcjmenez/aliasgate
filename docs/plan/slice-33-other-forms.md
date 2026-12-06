@@ -202,6 +202,19 @@ Other findings:
   only, 0.2 ms plain, 0.8 ms with a full-width digit or with full-width commas; with the ML
   layer, 98 ms, 206 ms and 197 ms.
 
+## Decisions made while implementing
+
+None changes the specification. Recorded for the pull request:
+
+- **The tests that change** are the five listed under "Changed by this slice" and the rename;
+  `main`'s tests run against the new code fail the `full-width` audit case and the three tests
+  that pass `keep_invisible`, while the three properties pass with their usual number of
+  examples, as found while specifying.
+- **Cost in the worst case**, measured with the rules only on texts made of digit groups: a text
+  of 40,000 characters of single Arabic-Indic or full-width digits takes 3.9 s instead of 1.9 s,
+  since it is read twice; the same text in ASCII digits, and a text without characters of the
+  table, take what they took.
+
 ## Dependencies to add
 
 None.

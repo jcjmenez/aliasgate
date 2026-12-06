@@ -7,7 +7,9 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from aliasgate.escapes import MAX_LEVELS, decode
+from aliasgate.forms import folded, holds_folded
 from aliasgate.invisible import holds_invisible, visible
+from test_forms import DIGIT_FORMS, digits_in, full_width, ligatures
 
 
 @pytest.mark.parametrize(
@@ -383,11 +385,14 @@ def _references(text: str) -> str:
 
 @settings(max_examples=300)
 @given(_NOTHING_TO_DECODE)
-def test_percent_encoding_and_html_references_decode_back_to_the_visible_text(text: str) -> None:
-    assert decode(quote(text, safe="")).text == visible(text)
-    assert decode(_references(text)).text == visible(text)
-    assert decode(json.dumps(quote(text, safe=""))[1:-1]).text == visible(text)
-    assert decode(quote(_references(text), safe="")).text == visible(text)
+def test_percent_encoding_and_html_references_decode_back_to_the_visible_folded_text(
+    text: str,
+) -> None:
+    expected = folded(visible(text))
+    assert decode(quote(text, safe="")).text == expected
+    assert decode(_references(text)).text == expected
+    assert decode(json.dumps(quote(text, safe=""))[1:-1]).text == expected
+    assert decode(quote(_references(text), safe="")).text == expected
 
 
 _ENCODED_PIECES = st.sampled_from(
@@ -404,13 +409,13 @@ def test_the_ranges_of_encoded_text_are_contiguous_and_decode_to_their_character
     text: str,
 ) -> None:
     # `%a%64` decodes to `%ad`, then to a soft hyphen, which only a kept form keeps (slice 31).
-    decoded = decode(text, keep_invisible=True)
+    decoded = decode(text, surface=True)
     ranges = [decoded.original(i, i + 1) for i in range(len(decoded.text))]
     ends = [0, *(end for _, end in ranges)]
     assert [start for start, _ in ranges] == ends[:-1]
     assert ends[-1] == len(text)
     for (start, end), character in zip(ranges, decoded.text, strict=True):
-        alone = decode(text[start:end], keep_invisible=True).text
+        alone = decode(text[start:end], surface=True).text
         # A + is a space only in a percent-encoded level, which its range alone may not be.
         assert alone == character or (character == " " and alone == "+")
         assert not any(decoded.inside_escape(position) for position in (start, end))
@@ -457,12 +462,12 @@ def test_an_escaped_invisible_character_is_decoded_then_removed(text: str) -> No
     assert decoded.original(2, 5) == (len(text) - 3, len(text))
 
 
-def test_json_only_and_keep_invisible_keep_the_invisible_characters() -> None:
+def test_json_only_and_surface_keep_the_invisible_characters() -> None:
     assert decode("L\u00f3\u00adpez", json_only=True).text == "L\u00f3\u00adpez"
     assert not decode("L\u00f3\u00adpez", json_only=True).changed
-    kept = decode("L&oacute;\u00adpez", keep_invisible=True)
+    kept = decode("L&oacute;\u00adpez", surface=True)
     assert kept.text == "L\u00f3\u00adpez"
-    assert not decode("\u200b\u00ad", keep_invisible=True).changed
+    assert not decode("\u200b\u00ad", surface=True).changed
     assert not decode("\u200b\u00ad", json_only=True).changed
 
 
@@ -483,12 +488,12 @@ _PLAIN_WITH_INVISIBLE = st.text(
 
 @settings(max_examples=300)
 @given(_PLAIN_WITH_INVISIBLE)
-def test_a_text_without_escapes_decodes_to_its_visible_form(text: str) -> None:
+def test_a_text_without_escapes_decodes_to_its_visible_folded_form(text: str) -> None:
     decoded = decode(text)
-    assert decoded.text == visible(text)
+    assert decoded.text == folded(visible(text))
     for index, character in enumerate(decoded.text):
         start, end = decoded.original(index, index + 1)
-        assert text[start:end] == character
+        assert character in folded(text[start:end])
 
 
 _INVISIBLE_PIECES = st.sampled_from(
@@ -516,7 +521,7 @@ def test_the_decoded_form_holds_no_invisible_character_and_maps_back_to_its_char
 
 def test_removing_an_invisible_character_can_join_the_pieces_of_an_escape() -> None:
     assert decode("ana%\u00ad40example.org").text == "ana@example.org"
-    assert decode("ana%\u00ad40example.org", keep_invisible=True).text == "ana%\u00ad40example.org"
+    assert decode("ana%\u00ad40example.org", surface=True).text == "ana%\u00ad40example.org"
 
 
 def test_touches_removed_is_true_at_either_end_of_a_removed_run_only() -> None:
@@ -536,3 +541,93 @@ def test_touches_removed_at_a_run_right_before_another_sequence_and_across_level
     assert [decoded.touches_removed(position) for position in range(8)] == [
         True, False, False, False, False, False, True, False
     ]  # fmt: skip
+
+
+# Other forms of digits and letters (slice 33) -----------------------------------------------
+
+
+def test_digits_of_another_script_read_as_ascii_and_each_maps_to_its_own_character() -> None:
+    text = digits_in(DIGIT_FORMS["arabic-indic"], "4111 1111")
+    decoded = decode(text)
+    assert decoded.text == "4111 1111"
+    assert decoded.changed
+    assert [decoded.original(i, i + 1) for i in range(9)] == [(i, i + 1) for i in range(9)]
+
+
+def test_a_ligature_reads_as_its_letters_and_each_of_them_maps_back_to_it() -> None:
+    decoded = decode(ligatures("fiona"))
+    assert decoded.text == "fiona"
+    assert decoded.original(0, 1) == (0, 1)
+    assert decoded.original(1, 2) == (0, 1)
+    assert decoded.original(0, 2) == (0, 1)
+    assert decoded.original(1, 5) == (0, 4)
+    assert decoded.original(2, 5) == (1, 4)
+
+
+_FULL_WIDTH_FOUR = full_width("4")
+
+
+@pytest.mark.parametrize(
+    "escape",
+    [
+        "&#65300;",
+        "&#xFF14;",
+        json.dumps(_FULL_WIDTH_FOUR)[1:-1],
+        quote(_FULL_WIDTH_FOUR),
+    ],
+    ids=["decimal-reference", "hexadecimal-reference", "json-escape", "percent"],
+)
+def test_an_escaped_full_width_digit_is_decoded_then_read_as_ascii(escape: str) -> None:
+    text = f"a{escape}z"
+    decoded = decode(text)
+    assert decoded.text == "a4z"
+    assert decoded.original(1, 2) == (1, 1 + len(escape))
+
+
+def test_json_only_and_surface_keep_the_characters_written_in_another_form() -> None:
+    text = full_width("12345678Z") + " " + digits_in(DIGIT_FORMS["devanagari"], "078")
+    assert decode(text, json_only=True).text == text
+    assert not decode(text, json_only=True).changed
+    assert not decode(text, surface=True).changed
+    kept = decode("L&oacute;pez " + text, surface=True)
+    assert kept.text == "L" + chr(0xF3) + "pez " + text
+
+
+def test_inside_escape_and_touches_removed_are_false_around_characters_in_another_form() -> None:
+    text = "ab" + digits_in(DIGIT_FORMS["devanagari"], "078") + ligatures("fi") + "cd"
+    decoded = decode(text)
+    assert decoded.text == "ab078ficd"
+    for position in range(len(text) + 1):
+        assert not decoded.inside_escape(position)
+        assert not decoded.touches_removed(position)
+
+
+def test_a_character_in_another_form_an_invisible_character_and_an_escape_all_decode() -> None:
+    text = _FULL_WIDTH_FOUR + chr(0xAD) + "&#49;" + digits_in(DIGIT_FORMS["arabic-indic"], "11")
+    assert decode(text).text == "4111"
+
+
+_FORM_PIECES = st.sampled_from(
+    [
+        _FULL_WIDTH_FOUR, full_width("Z@."), digits_in(DIGIT_FORMS["arabic-indic"], "1"),
+        digits_in(DIGIT_FORMS["math-bold"], "7"), ligatures("ffi"), chr(0x2124), "&#65300;",
+        "%EF%BC%94", json.dumps(_FULL_WIDTH_FOUR)[1:-1], chr(0xAD), chr(0x200B), "&", "#",
+        "%", "\\", "uff14", "a", "B", "1", " ", "+",
+    ]
+)  # fmt: skip
+
+
+@settings(max_examples=500)
+@given(st.lists(_FORM_PIECES, max_size=24).map("".join))
+def test_the_decoded_form_holds_no_character_in_another_form_and_maps_back_to_it(
+    text: str,
+) -> None:
+    decoded = decode(text)
+    assert not holds_folded(decoded.text)
+    assert not holds_invisible(decoded.text)
+    assert decoded.changed == (decoded.text != text)
+    for index, character in enumerate(decoded.text):
+        start, end = decoded.original(index, index + 1)
+        alone = decode(text[start:end]).text
+        # A + is a space only in a percent-encoded level, which its range alone may not be.
+        assert character in alone or (character == " " and alone == "+")

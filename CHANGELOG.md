@@ -7,6 +7,30 @@ change the configuration or the command line.
 
 ## [Unreleased]
 
+### Fixed
+
+- A value written with other forms of its digits or letters was forwarded: a card, an IBAN, a
+  DNI or an SSN written with the digits of another script (Arabic-Indic `٤١١١ ١١١١ ١١١١ ١١١١`,
+  Persian, Devanagari, Bengali, Thai), with full-width forms (`１２３４５６７８Ｚ`) or with
+  mathematical bold or monospace digits, also with one such digit alone and also escaped
+  (`&#65300;`); an email with a full-width `＠` (`info＠example.org`); a dictionary term written
+  in full-width or mathematical letters (`𝐀𝐧𝐚 𝐌𝐚𝐫í𝐚 𝐋ó𝐩𝐞𝐳`) or with a Latin ligature from a PDF
+  (`Oﬁcina`). Only the phone number was found. Every text is now also read with the 670 decimal
+  digits of other scripts, the full-width forms, the mathematical letters and digits, the
+  letterlike letters and the Latin ligatures as ASCII, and a value found there is replaced over
+  its whole range and restored as written.
+- The leak audit reads strings with those forms as ASCII too, so such a value in a field
+  forwarded unchanged rejects the request.
+
+### Changed
+
+- A value written in another form of its digits or letters and plainly in one request
+  (`٤١١١ ١١١١ ١١١١ ١١١١` and `4111 1111 1111 1111`) is one entity with one placeholder,
+  restored as the form seen first. A dictionary alias that differs from its term only in the
+  digits of another script is now an error at start-up; the term matches it anyway.
+- A text with such a character, a Chinese or Japanese text with full-width punctuation
+  included, is read by every detector twice, as a text with escapes already was.
+
 ## [0.16.0] - 2026-12-05
 
 Values hidden by what is around them. A value with an invisible character inside it, or a phone

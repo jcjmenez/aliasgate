@@ -8,8 +8,10 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from aliasgate.audit import AuditResult, audit_outbound
+from aliasgate.forms import folded as read_as_ascii
 from aliasgate.mapping import Entity, Mapping
 from aliasgate.terms import TERM_END, TERM_START, build_term_pattern, term_body
+from test_forms import DIGIT_FORMS, MATH_BOLD, digits_in, full_width, mathematical
 
 SURFACES = ("Juan Pérez", "ACME Corporation", "juan.perez@example.com")
 
@@ -215,17 +217,25 @@ def test_a_capitalised_entity_is_reported_where_its_word_is_capitalised(text: st
 
 @pytest.mark.parametrize(
     "text",
-    [
-        "la mesa está rota",
-        "mESA",
-        "".join(chr(0xFF21 + ord(char) - ord("A")) for char in "MESA"),
-        "Luci" + chr(0x301) + "a",
-    ],
-    ids=["lower-case", "lower-first", "full-width", "decomposed"],
+    ["la mesa está rota", "mESA", "Luci" + chr(0x301) + "a"],
+    ids=["lower-case", "lower-first", "decomposed"],
 )
 def test_a_capitalised_entity_is_not_reported_for_a_lower_case_or_folded_form(text: str) -> None:
     mapping = _with_capitalised("Mesa", "Lucía")
     assert audit_outbound({"x": text}, mapping, min_length=3) == AuditResult(0, ())
+
+
+@pytest.mark.parametrize(
+    "text",
+    [full_width("MESA"), mathematical("Mesa", MATH_BOLD)],
+    ids=["full-width", "mathematical"],
+)
+def test_a_capitalised_entity_is_reported_written_in_full_width_or_mathematical_capitals(
+    text: str,
+) -> None:
+    # Read as ASCII since slice 33, they start with a capital.
+    mapping = _with_capitalised("Mesa", "Lucía")
+    assert audit_outbound({"x": text}, mapping, min_length=3) == AuditResult(1, ("PERSON",))
 
 
 def test_other_entities_are_audited_exactly_as_before_next_to_capitalised_ones() -> None:
@@ -304,11 +314,13 @@ def _reference(payload: list[str], mapping: Mapping, min_length: int) -> AuditRe
     """Each entity searched on its own, both ways, or only by capitalised matches of its term
     pattern for a capitalised entity: what the audit must be equal to."""
     folded = [unicodedata.normalize("NFKC", text).casefold() for text in payload]
+    # Term patterns read other forms as ASCII, as the decoded forms the audit searches (slice 33).
+    read = [*payload, *(read_as_ascii(text) for text in payload)]
 
     def found(entity: Entity) -> bool:
         matches = [
             match.group()
-            for text in payload
+            for text in read
             for match in build_term_pattern(entity.surface).finditer(text)
         ]
         if entity.capitalised:
@@ -576,4 +588,33 @@ def test_an_entity_with_an_invisible_character_inside_in_an_unread_field_is_repo
     body = {"messages": [{"role": "user", "content": "[X]"}], "x_note": written.format(char)}
     assert audit_outbound(body, mapping, min_length=3).leaked_entities == 1
     clean = {"messages": [{"role": "user", "content": "[X]"}], "x_note": "nothing here"}
+    assert audit_outbound(clean, mapping, min_length=3).leaked_entities == 0
+
+
+# Other forms of digits and letters (slice 33) ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("entity", "written", "unrelated"),
+    [
+        (
+            ("PERSON", "Ana María López"),
+            mathematical("Ana María López", MATH_BOLD),
+            mathematical("Nada que ver", MATH_BOLD),
+        ),
+        (
+            ("CREDIT_CARD", "4111 1111 1111 1111"),
+            digits_in(DIGIT_FORMS["arabic-indic"], "4111 1111 1111 1111"),
+            digits_in(DIGIT_FORMS["arabic-indic"], "Pedido 2024"),
+        ),
+    ],
+    ids=["person", "card"],
+)
+def test_an_entity_written_in_another_form_in_an_unread_field_is_reported(
+    entity: tuple[str, str], written: str, unrelated: str
+) -> None:
+    mapping = _mapping(entity, ("PERSON", "Juan Ruiz"))
+    body = {"messages": [{"role": "user", "content": "[X]"}], "x_note": written}
+    assert audit_outbound(body, mapping, min_length=3).leaked_entities == 1
+    clean = {"messages": [{"role": "user", "content": "[X]"}], "x_note": unrelated}
     assert audit_outbound(clean, mapping, min_length=3).leaked_entities == 0
