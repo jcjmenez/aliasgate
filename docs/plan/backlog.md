@@ -344,6 +344,15 @@ the prototype forwards none. Still open after it:
 - **An email with a dash inside it**, **tag characters read as ASCII** and **an invisible
   character in place of a space**, above.
 
+**Values written with `+` for spaces cut into [slice 34](slice-34-plus-in-queries.md)**
+(2026-12-06). A reproduction through the gateway, eight values written with `+` for their spaces
+in 10 places on both routes, found every one of 320 requests forwarding the value (252 of 360
+with the ML layer): an IBAN, a card, a phone number, a DNI, an SSN or a dictionary term in a URL
+query, a relative URL, a request line, a form body, a hash route or a link, as forms and logs
+write them, and in prose. Slice 29 reads such a `+` as a space only in a level that holds a
+percent escape. Slice 34 also reads it inside a URL query or a form body: the prototype forwards
+the 32 written in prose (24 with the ML layer).
+
 ## 17. ML false positives on fields forwarded unchanged
 
 **Problem** (found while implementing slice 22). With the ML layer on, a tool described as
