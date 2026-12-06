@@ -118,6 +118,7 @@ regulation. Read the [threat model](https://github.com/jcjmenez/aliasgate/blob/m
 | 30 | Values whose groups are joined by a hyphen or a dash | done |
 | 31 | Values with an invisible character inside | done |
 | 32 | Values next to another number | done |
+| 33 | Values written with other forms of digits and letters | planned |
 
 ## Development
 
