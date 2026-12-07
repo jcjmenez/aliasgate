@@ -1140,3 +1140,40 @@ def test_a_tool_use_block_without_a_name_is_restored_only_when_nothing_restricts
     assert DIALECT.restore_response(body, _mapping(), tools) == kept
     restored = body["content"][0]["input"] == {"email": "juan.perez@example.com"}
     assert restored is not bool(kept)
+
+
+# The key each value is stored under (slice 35)
+
+
+def test_tool_input_and_input_example_values_report_their_key_and_nothing_else_does() -> None:
+    use = {
+        "type": "tool_use",
+        "id": "toolu_1",
+        "name": "f",
+        "input": {"ssn": "078051120", "ssns": [219099999]},
+    }
+    result = {"type": "tool_result", "tool_use_id": "toolu_1", "content": '{"ssn": "078051120"}'}
+    tool = {
+        "name": "f",
+        "description": "Look up.",
+        "input_schema": {
+            "type": "object",
+            "properties": {"ssn": {"type": "string", "default": "1"}},
+        },
+        "input_examples": [{"Social Security Number": "078 05 1120"}],
+    }
+    body: dict[str, Any] = {
+        "messages": [
+            {"role": "user", "content": "Look up 078051120."},
+            {"role": "assistant", "content": [use]},
+            {"role": "user", "content": [result]},
+        ],
+        "tools": [tool],
+    }
+    prepared = DIALECT.prepare_request(body, Policy())
+    texts = prepared.texts()
+    assert [(texts[index], key) for index, key in sorted(prepared.keys().items())] == [
+        ("078051120", "ssn"),
+        ("219099999", "ssns"),
+        ("078 05 1120", "Social Security Number"),
+    ]

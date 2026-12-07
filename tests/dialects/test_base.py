@@ -490,6 +490,77 @@ def test_slots_for_keys_and_strings_handles_deep_nesting_without_recursion() -> 
     assert slots[-1].get() == "deep"
 
 
+# The key each value is stored under (slice 35)
+
+
+def test_each_value_of_an_object_member_gets_the_member_key_also_through_lists() -> None:
+    value: dict[str, Any] = {
+        "ssn": "078051120",
+        "n": 219099999,
+        "ssns": ["a", ["b", 7], {"inner": "c"}],
+        "customer": {"name": "x"},
+        "flag": True,
+    }
+    slots, _ = _key_and_string_slots(value)
+    assert [(slot.get(), slot.key) for slot in slots] == [
+        ("ssn", None),
+        ("078051120", "ssn"),
+        ("n", None),
+        ("219099999", "n"),
+        ("ssns", None),
+        ("a", "ssns"),
+        ("b", "ssns"),
+        ("7", "ssns"),
+        ("inner", None),
+        ("c", "inner"),
+        ("customer", None),
+        ("name", None),
+        ("x", "name"),
+        ("flag", None),
+    ]
+
+
+def test_the_items_of_a_list_that_no_member_holds_get_no_key() -> None:
+    slots, _ = _key_and_string_slots(["a", 1, [2], {"k": "v"}])
+    assert [(slot.get(), slot.key) for slot in slots] == [
+        ("a", None),
+        ("1", None),
+        ("2", None),
+        ("k", None),
+        ("v", "k"),
+    ]
+
+
+def test_a_number_stored_under_the_skipped_key_keeps_its_key() -> None:
+    slots, _ = _key_and_string_slots({"description": 219099999}, skip_under="description")
+    assert [(slot.get(), slot.key) for slot in slots] == [
+        ("description", None),
+        ("219099999", "description"),
+    ]
+
+
+def test_slots_of_strings_descriptions_and_schema_values_get_no_key() -> None:
+    container: dict[str, Any] = {"description": "d", "p": {"description": "e", "x": "y"}}
+    schema: dict[str, Any] = {
+        "type": "object",
+        "properties": {
+            "ssn": {"type": "string", "title": "SSN", "default": "078051120", "examples": [1]}
+        },
+    }
+    assert {slot.key for slot in slots_for_json_strings(container)} == {None}
+    assert {slot.key for slot in slots_for_key_strings(container, "description")} == {None}
+    assert {slot.key for slot in slots_for_schema_values(schema)} == {None}
+
+
+def test_prepared_request_keys_maps_the_index_of_each_slot_with_a_key_to_it() -> None:
+    def slot(*, label: bool = False, key: str | None = None) -> Slot:
+        return Slot(lambda: "x", lambda value: None, label=label, key=key)
+
+    slots = [slot(), slot(key="ssn"), slot(label=True), slot(label=True, key="n")]
+    assert PreparedRequest(slots, []).keys() == {1: "ssn", 3: "n"}
+    assert PreparedRequest([slot()], []).keys() == {}
+
+
 def test_a_key_slot_whose_key_is_not_a_string_raises_without_the_key() -> None:
     value: dict[Any, Any] = {7: "x"}
     slots, _ = _key_and_string_slots(value)

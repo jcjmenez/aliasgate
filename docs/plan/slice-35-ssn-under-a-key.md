@@ -67,7 +67,8 @@ These follow from the decisions above or from the existing contracts. They are b
   Only `RuleDetector` implements it. The `Detector` protocol, the dictionary, the literal and the
   ML detectors and the detection cache do not change.
 - **The rules.** `rules.names_ssn(key: str) -> bool` says whether a key names an SSN (decision
-  2); the words of a key are the matches of `[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+`.
+  2); the words of a key are the matches of `[A-Z]+s(?![a-z])|[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+`
+  (changed while implementing, below).
   `RuleDetector.detect_keyed(text, key)` returns the spans of `detect(text)`, plus the bare SSNs
   of the text when NATIONAL_ID is enabled and `names_ssn(key)`; it reads the text exactly as
   `detect` does (spaces, hyphens, dashes, both readings).
@@ -143,6 +144,22 @@ Other findings:
   that calls the tool with `{"ssn": "[NATIONAL_ID_1]"}` gets the SSN back. The same SSN written in
   the user message without a keyword gets the same placeholder, by propagation.
 - **Not prototyped:** the request-wide keyword of decision 1.
+
+## Decisions made while implementing
+
+None changes a decision taken with the maintainer. Recorded for the pull request:
+
+- **An acronym keeps its plural `s` in the words of a key.** The expression first written above,
+  `[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+`, split `customerSSNs` into `customer`, `SS` and `Ns`, so
+  that key named no SSN, against decision 2. The words are now the matches of
+  `[A-Z]+s(?![a-z])|[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+` (`customerSSNs` gives `customer`,
+  `SSNs`; `SSNNumber` still gives `SSN`, `Number`). Found by the mutant that drops `ssns`, which
+  survived: no key of the reproduction needed it.
+- **Three more keys in the rule tests**: `SS#`, which only the keyword search of `names_ssn`
+  reads, and `customerSSNs`, `customerSsns` and `ssnsOnFile`, which only the word `ssns` reads.
+- **Cost in the worst case**: `names_ssn` reads a key of 100,000 characters in a few
+  milliseconds; `detect_keyed` costs what `detect` costs on the same text (the costliest known
+  text of digit groups, `"1 " * 20_000`, 2.0 s either way).
 
 ## Dependencies to add
 

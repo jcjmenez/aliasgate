@@ -7,6 +7,15 @@ change the configuration or the command line.
 
 ## [Unreleased]
 
+### Fixed
+
+- A US SSN without hyphens as the value of an object key that names it was forwarded: tool-call
+  arguments `{"ssn": "078051120"}`, a tool input `{"customer": {"socialSecurityNumber":
+  219099999}}`, input examples and metadata, also in a list under such a key
+  (`{"ssns": ["078 05 1120"]}`). A key names an SSN when it holds `SSN`, `SSNs`, `SS#` or
+  `social security`, or when its words do (`customer_ssn`, `customerSSN`, `ssnNumber`,
+  `Social Security Number`). The same number elsewhere in the request gets the same placeholder.
+
 ## [0.17.0] - 2026-12-06
 
 Values written the way programs and keyboards write them. A card, an IBAN, a DNI, an SSN, an

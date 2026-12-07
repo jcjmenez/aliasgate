@@ -445,6 +445,7 @@ class _Gateway:
             labels=prepared.labels(),
             identifiers=prepared.identifiers(),
             tool_names=prepared.tool_names(),
+            keys=prepared.keys(),
         )
         try:
             batch = await anyio.to_thread.run_sync(pseudonymize)

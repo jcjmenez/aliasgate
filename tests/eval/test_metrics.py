@@ -1,5 +1,6 @@
 from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
+from types import MappingProxyType
 
 import pytest
 from hypothesis import given, settings
@@ -180,9 +181,10 @@ class _TamperingPseudonymizer(Pseudonymizer):
         labels: Collection[int] = (),
         identifiers: Collection[str] = (),
         tool_names: Collection[str] = (),
+        keys: Mapping[int, str] = MappingProxyType({}),
     ) -> PseudonymizedBatch:
         batch = super().pseudonymize(
-            texts, labels=labels, identifiers=identifiers, tool_names=tool_names
+            texts, labels=labels, identifiers=identifiers, tool_names=tool_names, keys=keys
         )
         return PseudonymizedBatch(
             tuple(text + "!" for text in batch.texts), batch.mapping, batch.stats

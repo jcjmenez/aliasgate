@@ -4,6 +4,7 @@ Dialects translate one provider's JSON payloads into slots and back. They know n
 HTTP and perform no I/O.
 """
 
+import dataclasses
 import re
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
@@ -59,11 +60,14 @@ class Slot:
     """One string inside a payload: `get` reads its current value, `set` replaces it.
 
     A label is a short value written as structure rather than prose, such as an object key.
+    `key` is the key of the object member that holds the value, as the request writes it, also
+    for the items of a list that member holds; None for a key and for every other slot.
     """
 
     get: Callable[[], str]
     set: Callable[[str], None]
     label: bool = False
+    key: str | None = None
 
 
 class PreparedRequest:
@@ -97,6 +101,10 @@ class PreparedRequest:
     def texts(self) -> list[str]:
         """The current value of every slot, in slot order."""
         return [slot.get() for slot in self._slots]
+
+    def keys(self) -> dict[int, str]:
+        """The key each value slot is stored under, by slot index."""
+        return {index: slot.key for index, slot in enumerate(self._slots) if slot.key is not None}
 
     def labels(self) -> frozenset[int]:
         """The indexes of the label slots, in slot order; contextual detectors skip them."""
@@ -208,7 +216,9 @@ def number_text(value: object) -> str | None:
     return None
 
 
-def _number_slot(read: Callable[[], Any], write: Callable[[str], None], text: str) -> Slot:
+def _number_slot(
+    read: Callable[[], Any], write: Callable[[str], None], text: str, key: str | None = None
+) -> Slot:
     """A label slot on a number whose text is `text`. Setting that same text leaves the number
     as it is, type included; any other text replaces the number with that string."""
 
@@ -220,15 +230,15 @@ def _number_slot(read: Callable[[], Any], write: Callable[[str], None], text: st
         if value != text:
             write(value)
 
-    return Slot(get, set_value, label=True)
+    return Slot(get, set_value, label=True, key=key)
 
 
 def _key_number_slot(obj: dict[str, Any], key: str, text: str) -> Slot:
     return _number_slot(partial(obj.__getitem__, key), partial(obj.__setitem__, key), text)
 
 
-def _index_number_slot(arr: list[Any], index: int, text: str) -> Slot:
-    return _number_slot(partial(arr.__getitem__, index), partial(arr.__setitem__, index), text)
+def _index_number_slot(arr: list[Any], index: int, text: str, key: str | None = None) -> Slot:
+    return _number_slot(partial(arr.__getitem__, index), partial(arr.__setitem__, index), text, key)
 
 
 # A child of a container: its value, a string slot and a number slot on it, and its key.
@@ -321,7 +331,9 @@ class _Keys:
         def set_value(value: str) -> None:
             self.obj[self.stored[index]] = value
 
-        return Slot(lambda: _string_value(self.obj[self.stored[index]]), set_value)
+        return Slot(
+            lambda: _string_value(self.obj[self.stored[index]]), set_value, key=self.stored[index]
+        )
 
     def number_slot(self, index: int, text: str) -> Slot:
         def read() -> Any:
@@ -330,7 +342,7 @@ class _Keys:
         def write(value: str) -> None:
             self.obj[self.stored[index]] = value
 
-        return _number_slot(read, write, text)
+        return _number_slot(read, write, text, self.stored[index])
 
     def rename(self) -> None:
         """Rename the object's keys in place, in order; never merge two of them."""
@@ -347,7 +359,7 @@ class _Keys:
         self.stored = list(self.names)
 
 
-type _Step = Slot | dict[str, Any] | list[Any]
+type _Step = Slot | tuple[dict[str, Any] | list[Any], str | None]
 
 
 def _object_steps(
@@ -364,17 +376,18 @@ def _object_steps(
         elif (text := number_text(value)) is not None:
             yield keys.number_slot(index, text)
         elif isinstance(value, dict | list):
-            yield value
+            yield value, key
 
 
-def _list_steps(arr: list[Any]) -> Iterator[_Step]:
+def _list_steps(arr: list[Any], holder: str | None) -> Iterator[_Step]:
+    """A list's items, each stored under `holder`, the key of the nearest object member."""
     for index, item in enumerate(arr):
         if isinstance(item, str):
-            yield index_slot(arr, index)
+            yield dataclasses.replace(index_slot(arr, index), key=holder)
         elif (text := number_text(item)) is not None:
-            yield _index_number_slot(arr, index, text)
+            yield _index_number_slot(arr, index, text, holder)
         elif isinstance(item, dict | list):
-            yield item
+            yield item, holder
 
 
 def slots_for_keys_and_strings(
@@ -391,20 +404,23 @@ def slots_for_keys_and_strings(
     Key slots are labels. So are number slots: an integer, or a float with an integral value,
     read as `number_text` gives it, and written back only when its text changes, then as a
     string. A string stored directly under the key `skip_under` is not a slot, but its key is,
-    and so is a number stored there. For every object reached, a step that renames its keys in
+    and so is a number stored there. Every value and number slot of an object member carries
+    the member's key, and so does every item of a list that member holds, through nested lists;
+    an object inside a list starts over with its own members; key slots and the items of a list
+    no member holds carry none. For every object reached, a step that renames its keys in
     place, keeping their order, is appended to `finalizers`; it raises MalformedRequestError
     naming `where`, and no key, when two keys of the object would become the same, and then
     changes nothing in that object. Iterative, so deeply nested input cannot exhaust the
     interpreter stack.
     """
 
-    def steps(value: dict[str, Any] | list[Any]) -> Iterator[_Step]:
+    def steps(value: dict[str, Any] | list[Any], holder: str | None) -> Iterator[_Step]:
         if isinstance(value, dict):
             return _object_steps(value, finalizers, where, skip_under)
-        return _list_steps(value)
+        return _list_steps(value, holder)
 
     slots: list[Slot] = []
-    stack = [steps(container)]
+    stack = [steps(container, None)]
     while stack:
         step = next(stack[-1], None)
         if step is None:
@@ -412,7 +428,7 @@ def slots_for_keys_and_strings(
         elif isinstance(step, Slot):
             slots.append(step)
         else:
-            stack.append(steps(step))
+            stack.append(steps(*step))
     return slots
 
 

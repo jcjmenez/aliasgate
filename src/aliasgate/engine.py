@@ -4,6 +4,7 @@ import dataclasses
 import json
 import re
 import time
+import types
 from bisect import bisect_left
 from collections import Counter, abc
 from collections.abc import Collection, Iterable, Sequence
@@ -32,6 +33,7 @@ from aliasgate.types import (
     TAX_ID,
     URL,
     Detector,
+    KeyedDetector,
     Span,
 )
 
@@ -96,6 +98,10 @@ class _Occupied:
         return True
 
 
+# No text is stored under a key.
+_NO_KEYS: Final[abc.Mapping[int, str]] = types.MappingProxyType({})
+
+
 class Pseudonymizer:
     """Replaces detected values with numbered placeholders, consistently across one batch.
 
@@ -116,7 +122,8 @@ class Pseudonymizer:
     before overlaps are resolved (architecture §3.3). Every
     text is read as written and with its JSON escapes, percent escapes and HTML character
     references decoded; a value found in either form is replaced in the text as written and gets
-    the decoded surface, a URL excepted (architecture §4.6).
+    the decoded surface, a URL excepted (architecture §4.6). A text stored under a key is also
+    read with that key by the detectors that implement `KeyedDetector` (architecture §4.1).
     """
 
     def __init__(
@@ -153,6 +160,7 @@ class Pseudonymizer:
         labels: Collection[int] = (),
         identifiers: Collection[str] = (),
         tool_names: Collection[str] = (),
+        keys: abc.Mapping[int, str] = _NO_KEYS,
     ) -> list[list[Span]]:
         """The spans `pseudonymize` replaces in each text, sorted by start, without replacing.
 
@@ -160,7 +168,7 @@ class Pseudonymizer:
         the entity they are replaced as (that of its first occurrence); propagated spans have
         source "propagation". Takes the same keywords and fails closed like `pseudonymize`.
         """
-        analysis = self._analyze(tuple(texts), labels, identifiers, tool_names)
+        analysis = self._analyze(tuple(texts), labels, identifiers, tool_names, keys)
         return [[span for span, _ in found] for found in analysis[1]]
 
     def pseudonymize(
@@ -170,15 +178,19 @@ class Pseudonymizer:
         labels: Collection[int] = (),
         identifiers: Collection[str] = (),
         tool_names: Collection[str] = (),
+        keys: abc.Mapping[int, str] = _NO_KEYS,
     ) -> PseudonymizedBatch:
         """Pseudonymise all texts of one request as a batch (architecture §4.3).
 
         Contextual detectors do not run on the texts whose indexes are in `labels`; an index
         outside the texts raises ValueError. `identifiers` and `tool_names` are the names the
         request forwards unchanged (architecture §6); with none, the output is as without them.
+        `keys` gives, by index, the key a text is stored under: detectors that implement
+        `KeyedDetector` read it on both forms of that text; an index outside the texts raises
+        ValueError; with none, the output is as without them.
         """
         batch = tuple(texts)
-        mapping, occurrences, seconds = self._analyze(batch, labels, identifiers, tool_names)
+        mapping, occurrences, seconds = self._analyze(batch, labels, identifiers, tool_names, keys)
         counts = Counter(
             (span.entity_type, span.source) for found in occurrences for span, _ in found
         )
@@ -194,6 +206,7 @@ class Pseudonymizer:
         labels: Collection[int],
         identifiers: Collection[str],
         tool_names: Collection[str],
+        keys: abc.Mapping[int, str],
     ) -> tuple[Mapping, list[list[_Occurrence]], dict[str, float]]:
         """Detect, assign placeholders and propagate: everything but the replacement.
 
@@ -203,6 +216,8 @@ class Pseudonymizer:
         label_indexes = frozenset(labels)
         if not all(0 <= index < len(batch) for index in label_indexes):
             raise ValueError("labels must be indexes of the texts")
+        if not all(0 <= index < len(batch) for index in keys):
+            raise ValueError("keys must be indexes of the texts")
         every = self.detectors
         seconds = dict.fromkeys((detector.name for detector in every), 0.0)
         # The keys a contextual detector never reports on its own.
@@ -217,6 +232,7 @@ class Pseudonymizer:
                 self._detectors if index in label_indexes else every,
                 seconds,
                 dropped,
+                keys.get(index),
             )
             for index, text in enumerate(batch)
         ]
@@ -270,13 +286,14 @@ class Pseudonymizer:
         detectors: tuple[Detector, ...],
         seconds: dict[str, float],
         dropped: frozenset[str],
+        key: str | None,
     ) -> list[Span]:
         """Step 1 on both forms of a text (architecture §4.6), in its own coordinates."""
-        found = self._run(text, detectors, seconds)
+        found = self._run(text, detectors, seconds, key)
         if decoded is not None:
             moved = [
                 (dataclasses.replace(span, start=start, end=end), contextual)
-                for span, contextual in self._run(decoded.text, detectors, seconds)
+                for span, contextual in self._run(decoded.text, detectors, seconds, key)
                 for start, end in (decoded.original(span.start, span.end),)
             ]
             # A span of the text as written that cuts an escape sequence, overlapped by a span
@@ -298,7 +315,11 @@ class Pseudonymizer:
         return resolve_overlaps(merge_overlaps(absorb_overlaps(kept, URL), _rule_number))
 
     def _run(
-        self, text: str, detectors: tuple[Detector, ...], seconds: dict[str, float]
+        self,
+        text: str,
+        detectors: tuple[Detector, ...],
+        seconds: dict[str, float],
+        key: str | None,
     ) -> list[tuple[Span, bool]]:
         """Every detector's spans on one form of a text, each with whether its detector is
         contextual."""
@@ -306,7 +327,11 @@ class Pseudonymizer:
         for detector in detectors:
             started = time.perf_counter()
             try:
-                found = list(detector.detect(text))
+                found = list(
+                    detector.detect_keyed(text, key)
+                    if key is not None and isinstance(detector, KeyedDetector)
+                    else detector.detect(text)
+                )
             except Exception as exc:
                 raise DetectionError(detector.name) from exc
             finally:

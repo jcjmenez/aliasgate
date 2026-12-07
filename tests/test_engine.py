@@ -2848,3 +2848,73 @@ def test_a_plus_outside_a_query_or_a_form_body_changes_nothing(text: str, expect
     batch = _plus_engine().pseudonymize([text])
     assert batch.texts == (expected,)
     assert _restored(batch) == [text]
+
+
+# A US SSN without hyphens as the value of a key that names it (slice 35) ----------------------
+
+
+def _rules_engine() -> Pseudonymizer:
+    return Pseudonymizer([RuleDetector()])
+
+
+def test_a_bare_ssn_whose_key_names_an_ssn_is_replaced() -> None:
+    batch = _rules_engine().pseudonymize(["ssn", "078051120"], keys={1: "ssn"})
+    assert batch.texts == ("ssn", "[NATIONAL_ID_1]")
+    assert _restored(batch) == ["ssn", "078051120"]
+
+
+@pytest.mark.parametrize("keys", [{1: "order_id"}, {}], ids=["other-key", "no-key"])
+def test_a_bare_ssn_whose_key_names_no_ssn_is_not_replaced(keys: dict[int, str]) -> None:
+    batch = _rules_engine().pseudonymize(["ssn", "078051120"], keys=keys)
+    assert batch.texts == ("ssn", "078051120")
+
+
+def test_a_bare_ssn_found_under_a_key_is_replaced_elsewhere_in_the_batch() -> None:
+    texts = ["078051120", "Call about 078051120 today."]
+    batch = _rules_engine().pseudonymize(texts, keys={0: "ssn"})
+    assert batch.texts == ("[NATIONAL_ID_1]", "Call about [NATIONAL_ID_1] today.")
+
+
+def test_a_key_is_read_on_the_decoded_form_of_its_text() -> None:
+    value = full_width("078051120")
+    assert _rules_engine().pseudonymize([value]).texts == (value,)
+    batch = _rules_engine().pseudonymize([value], keys={0: "ssn"})
+    assert batch.texts == ("[NATIONAL_ID_1]",)
+    assert _restored(batch) == [value]
+
+
+def test_a_detector_without_detect_keyed_runs_detect_on_a_keyed_text() -> None:
+    assert _engine().pseudonymize(["Alice"], keys={0: "ssn"}).texts == ("[PERSON_1]",)
+
+
+@pytest.mark.parametrize("keys", [{1: "ssn"}, {-1: "ssn"}, {0: "ssn", 5: "ssn"}])
+def test_a_key_outside_the_texts_raises_value_error_without_text(keys: dict[int, str]) -> None:
+    engine = _rules_engine()
+    with pytest.raises(ValueError, match="keys") as excinfo:
+        engine.pseudonymize(["078051120"], keys=keys)
+    assert "078051120" not in str(excinfo.value)
+    with pytest.raises(ValueError, match="keys"):
+        engine.analyze(["078051120"], keys=keys)
+
+
+def test_analyze_with_keys_gives_the_spans_pseudonymize_replaces() -> None:
+    spans = _rules_engine().analyze(["ssn", "078051120"], keys={1: "ssn"})
+    assert [[(span.start, span.end, span.entity_type) for span in found] for found in spans] == [
+        [],
+        [(0, 9, "NATIONAL_ID")],
+    ]
+
+
+_DIGIT_TEXTS = st.lists(st.text(alphabet="0123456789 -SsNn:x", max_size=20), max_size=4)
+
+
+@_PROPERTY
+@given(_DIGIT_TEXTS, st.sampled_from(["order_id", "zip", "id", ""]), st.data())
+def test_keys_that_name_no_ssn_give_the_output_without_keys(
+    texts: list[str], key: str, data: st.DataObject
+) -> None:
+    indexes = data.draw(st.sets(st.integers(0, len(texts) - 1)) if texts else st.just(set()))
+    engine = _rules_engine()
+    plain = engine.pseudonymize(texts)
+    assert engine.pseudonymize(texts, keys={}).texts == plain.texts
+    assert engine.pseudonymize(texts, keys=dict.fromkeys(indexes, key)).texts == plain.texts

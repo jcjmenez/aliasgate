@@ -10,7 +10,13 @@ from hypothesis import strategies as st
 
 from aliasgate.dashes import DASHES, HYPHENS
 from aliasgate.detectors.checksums import es_cif_valid, es_dni_valid, luhn_valid, us_ssn_plausible
-from aliasgate.detectors.rules import _SPACES, DEFAULT_RULE_TYPES, RuleDetector, _national_lengths
+from aliasgate.detectors.rules import (
+    _SPACES,
+    DEFAULT_RULE_TYPES,
+    RuleDetector,
+    _national_lengths,
+    names_ssn,
+)
 from aliasgate.resolve import resolve_overlaps
 from aliasgate.types import PRIORITY_RULE, Span
 
@@ -642,6 +648,89 @@ _PLAUSIBLE_SSNS = st.builds(
 def test_any_plausible_ssn_after_the_keyword_is_detected(digits: str) -> None:
     assert us_ssn_plausible(digits)
     assert _found(DETECTOR, f"SSN: {digits}", "NATIONAL_ID") == [digits]
+
+
+# A US SSN without hyphens as the value of a key that names it (slice 35)
+
+SSN_KEYS = [
+    "ssn", "SSN", "Ssn", "customer_ssn", "customerSSN", "ssn_number", "ssnNumber",
+    "social_security_number", "socialSecurityNumber", "SocialSecurityNumber",
+    "social-security-number", "Social Security Number", "social_security", "SSN#", "SS#",
+    "customerSSNs", "customerSsns", "ssnsOnFile",
+]  # fmt: skip
+OTHER_KEYS = [
+    "order_id", "account", "zip", "id", "tax_id", "tin", "ss_number", "session", "classname",
+    "assn", "",
+]  # fmt: skip
+
+
+def _keyed(detector: RuleDetector, text: str, key: str, entity_type: str) -> list[str]:
+    return [
+        text[span.start : span.end]
+        for span in detector.detect_keyed(text, key)
+        if span.entity_type == entity_type
+    ]
+
+
+@pytest.mark.parametrize("key", SSN_KEYS)
+def test_a_key_whose_words_name_an_ssn_names_an_ssn(key: str) -> None:
+    assert names_ssn(key)
+
+
+@pytest.mark.parametrize("key", OTHER_KEYS)
+def test_a_key_whose_words_name_no_ssn_does_not_name_one(key: str) -> None:
+    assert not names_ssn(key)
+
+
+@pytest.mark.parametrize("key", SSN_KEYS)
+@pytest.mark.parametrize("value", ["078051120", "078 05 1120"])
+def test_a_bare_ssn_under_a_key_that_names_an_ssn_is_a_national_id(key: str, value: str) -> None:
+    spans = [
+        span for span in DETECTOR.detect_keyed(value, key) if span.entity_type == "NATIONAL_ID"
+    ]
+    assert [(value[span.start : span.end], span.score) for span in spans] == [(value, 0.95)]
+
+
+@pytest.mark.parametrize("key", OTHER_KEYS)
+@pytest.mark.parametrize(
+    "text", ["078051120", "078-05-1120", "SSN: 078051120", "4111 1111 1111 1111", "x"]
+)
+def test_under_a_key_that_names_no_ssn_the_spans_are_those_of_detect(key: str, text: str) -> None:
+    assert DETECTOR.detect_keyed(text, key) == DETECTOR.detect(text)
+
+
+@pytest.mark.parametrize("value", ["000051120", "666051120", "900051120", "0780511201"])
+def test_an_implausible_number_under_an_ssn_key_is_not_a_national_id(value: str) -> None:
+    assert _keyed(DETECTOR, value, "ssn", "NATIONAL_ID") == []
+
+
+def test_the_last_four_digits_under_an_ssn_key_are_not_a_national_id() -> None:
+    assert DETECTOR.detect_keyed("1120", "ssn_last4") == []
+
+
+def test_a_hyphenated_ssn_is_a_national_id_under_any_key() -> None:
+    for key in ("ssn", "order_id"):
+        assert _keyed(DETECTOR, "078-05-1120", key, "NATIONAL_ID") == ["078-05-1120"]
+
+
+def test_bare_ssns_under_an_ssn_key_are_not_reported_when_national_ids_are_disabled() -> None:
+    detector = RuleDetector(enabled_types={"EMAIL"}, phone_regions=())
+    assert detector.detect_keyed("078051120", "ssn") == []
+
+
+_KEYS = st.one_of(st.sampled_from(SSN_KEYS + OTHER_KEYS), st.text(max_size=12))
+_NUMBER_TEXTS = st.one_of(_PLAUSIBLE_SSNS, st.text(alphabet="0123456789 -SsNn:x", max_size=24))
+
+
+@given(_NUMBER_TEXTS, _KEYS)
+def test_detect_keyed_holds_every_span_of_detect_and_no_more_under_other_keys(
+    text: str, key: str
+) -> None:
+    plain = DETECTOR.detect(text)
+    keyed = DETECTOR.detect_keyed(text, key)
+    assert set(plain) <= set(keyed)
+    if not names_ssn(key):
+        assert keyed == plain
 
 
 @pytest.mark.parametrize("text", ["Ref 782-77-8477 on file", "Ref (782-77-8477) on file"])

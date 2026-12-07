@@ -375,8 +375,14 @@ The forms each rule recognises:
   whose header says `SSN`, or a keyword on the line before, is enough. JSON keys such as
   `"ssn":` count when the JSON is part of the text. Every plausible nine-digit number of such a
   text is replaced, so an order number or a Spanish mobile written without spaces in it
-  becomes `NATIONAL_ID`. The keyword must be in the same text: a bare number as the value of an
-  `ssn` key in tool-call arguments is not found, because the key and the value are separate.
+  becomes `NATIONAL_ID`. Without hyphens also as the value of an object key that names an SSN
+  in tool-call arguments, tool inputs, input examples and metadata (`{"ssn": "078051120"}`,
+  `{"customer": {"socialSecurityNumber": 219099999}}`, `{"ssns": ["078051120"]}`): the key holds
+  one of the keywords, or its words, split at punctuation and where the case changes, hold
+  `ssn`, `ssns` or `social security` (`customer_ssn`, `customerSSN`, `ssnNumber`,
+  `Social Security Number`). Still read as written: a bare number under any other key (`tin`,
+  `tax_id`, `order_id`), under an object named like an SSN (`{"ssn": {"value": "078051120"}}`),
+  and in the `examples`, `default`, `enum` and `const` of a tool schema.
 - **Email** with letters of any script (`josé@example.com`, `juan@bücher.example`) and with an
   apostrophe inside the local part (`o'connor@example.com`). In scripts written without
   spaces, the replaced span can include the words next to the address.

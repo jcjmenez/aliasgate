@@ -1303,3 +1303,32 @@ def test_an_unknown_placeholder_in_a_kept_call_is_left_as_it_is() -> None:
     body = _answer({"content": None, "tool_calls": [_function("fetch_url", arguments)]})
     assert DIALECT.restore_response(body, _mapping(), FETCH) == 1
     assert body["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"] == arguments
+
+
+# The key each value is stored under (slice 35)
+
+
+def test_argument_and_metadata_values_report_their_key_and_nothing_else_does() -> None:
+    call = _assistant_call('{"ssn": "078051120", "people": [{"socialSecurityNumber": 219099999}]}')
+    parameters = {"type": "object", "properties": {"ssn": {"type": "string", "default": "1"}}}
+    body: dict[str, Any] = {
+        "messages": [
+            {"role": "user", "content": "Look up 078051120."},
+            *call["messages"],
+            {"role": "tool", "tool_call_id": "call_1", "content": '{"ssn": "078051120"}'},
+        ],
+        "metadata": {"customer_ssn": "078051120"},
+        "tools": [
+            {
+                "type": "function",
+                "function": {"name": "f", "description": "Look up.", "parameters": parameters},
+            }
+        ],
+    }
+    prepared = DIALECT.prepare_request(body, Policy())
+    texts = prepared.texts()
+    assert [(texts[index], key) for index, key in sorted(prepared.keys().items())] == [
+        ("078051120", "ssn"),
+        ("219099999", "socialSecurityNumber"),
+        ("078051120", "customer_ssn"),
+    ]
