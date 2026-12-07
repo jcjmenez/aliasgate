@@ -32,6 +32,9 @@ writes it. The most important ones:
 - fail closed;
 - one slice or one focused change per pull request, with tests.
 
+With Claude Code, the skills in `.claude/skills/` walk through these rules: `/slice` takes one
+backlog item to a merged pull request and `/release` prepares and publishes a version.
+
 ## Pull requests
 
 - Branch from `main`, use [Conventional Commits](https://www.conventionalcommits.org/).

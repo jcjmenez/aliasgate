@@ -21,3 +21,6 @@ dictionary*.yaml
 .DS_Store
 .idea/
 .vscode/
+# Claude Code: worktrees and personal settings stay local; .claude/skills is shared.
+.claude/worktrees/
+.claude/settings.local.json
