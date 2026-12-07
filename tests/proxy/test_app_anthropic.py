@@ -944,7 +944,7 @@ _NUMBERS = {
     "ssn": 219099999,
     "qty": 2,
 }
-_REPLACED_DIGITS = ("4111111111111111", "34612345678", "612345678")
+_REPLACED_DIGITS = ("4111111111111111", "34612345678", "612345678", "219099999")
 
 
 def _tool_use(tool_input: dict[str, Any], tool_id: str = "toolu_1") -> dict[str, Any]:
@@ -977,7 +977,7 @@ async def test_numbers_holding_detected_values_in_a_tool_use_input_are_sent_as_p
         "card": "[CREDIT_CARD_1]",
         "phone": "[PHONE_1]",
         "customer": "[PHONE_2]",
-        "ssn": 219099999,
+        "ssn": "[NATIONAL_ID_1]",
         "qty": 2,
     }
 

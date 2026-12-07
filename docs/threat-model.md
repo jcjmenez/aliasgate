@@ -74,7 +74,10 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    1111`), is found, and a dash separates a card or an SSN from a number next to it; still sent
    as written are a card or an SSN joined to another number by a hyphen
    (`612 345 678-4111 1111 1111 1111`, read as part of a longer number), and one written with
-   dashes inside and joined to another number by a dash (`078–05–1120–5`).
+   dashes inside and joined to another number by a dash (`078–05–1120–5`). A US SSN without
+   hyphens is found in a text that names an SSN keyword and as the value of an object key that
+   names one (`{"ssn": "078051120"}` in tool-call arguments); still sent as written is one
+   anywhere else, such as under a key that names no SSN or in the examples of a tool schema.
 2. **Identification by context.** Job titles, rare events, small-town references or combinations
    of facts can identify a person without any detectable entity. No mitigation in the gateway.
 3. **Content the gateway cannot read.** Images, audio and file attachments are rejected by

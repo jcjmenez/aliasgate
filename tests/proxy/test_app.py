@@ -1104,7 +1104,7 @@ _NUMBERS = {
     "ssn": 219099999,
     "qty": 2,
 }
-_REPLACED_DIGITS = ("4111111111111111", "34612345678", "612345678")
+_REPLACED_DIGITS = ("4111111111111111", "34612345678", "612345678", "219099999")
 
 
 def _number_history(arguments: dict[str, Any]) -> dict[str, Any]:
@@ -1137,7 +1137,7 @@ async def test_numbers_holding_detected_values_in_tool_call_arguments_are_sent_a
         "card": "[CREDIT_CARD_1]",
         "phone": "[PHONE_1]",
         "customer": "[PHONE_2]",
-        "ssn": 219099999,
+        "ssn": "[NATIONAL_ID_1]",
         "qty": 2,
     }
 

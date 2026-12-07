@@ -65,6 +65,18 @@ class Detector(Protocol):
     def detect(self, text: str) -> list[Span]: ...
 ```
 
+A detector may also implement an optional protocol, to read the key a text is stored under
+(§4.1, §6):
+
+```python
+@runtime_checkable
+class KeyedDetector(Detector, Protocol):
+    def detect_keyed(self, text: str, key: str) -> list[Span]: ...
+```
+
+`detect_keyed` returns the spans of `detect` and those the key makes certain. Only the rules
+implement it (§3.2); the dictionary, literal and ML detectors and the detection cache do not.
+
 Detectors are synchronous, pure and stateless with respect to the text (the same input gives the
 same output). They may be slow (the ML one is), so the proxy runs detection in a worker thread.
 A detector that fails raises; it never returns a partial result silently.
@@ -116,6 +128,13 @@ of a longer number only when a digit stands on its other side, so `SSN-078-05-11
 but phone numbers also read a text that holds a dash with each dash as a space, and report a
 value found in either reading once: a dash between two numbers separates them, so
 `612 345 678–4111 1111 1111 1111` gives the card, while a hyphen keeps the rule above (slice 32).
+
+Nine digits without hyphens (`078051120`, `078 05 1120`) are a US SSN only in a text that names
+an SSN keyword (`SSN`, `SSNs`, `SS#`, `social security`), anywhere in that text (slice 25), or,
+through `detect_keyed`, in a value whose key names an SSN (slice 35): the key holds such a
+keyword, or its words, split at punctuation and where the case changes, hold `ssn`, `ssns`, or
+`social` followed by `security` (`ssn`, `customer_ssn`, `customerSSN`, `socialSecurityNumber`,
+`Social Security Number`). A key of a taxpayer number (`tin`, `tax_id`) names none.
 
 Phone numbers are read with the matcher of `phonenumbers`, in the regions of `phone_regions`:
 grouped as the region writes them, or valid and written with an international prefix. A match
@@ -213,10 +232,12 @@ class Pseudonymizer:
                  contextual: Sequence[Detector] = ()) -> None: ...
     def pseudonymize(self, texts: Sequence[str], *, labels: Collection[int] = (),
                      identifiers: Collection[str] = (),
-                     tool_names: Collection[str] = ()) -> PseudonymizedBatch: ...
+                     tool_names: Collection[str] = (),
+                     keys: abc.Mapping[int, str] = {}) -> PseudonymizedBatch: ...  # immutable
     def analyze(self, texts: Sequence[str], *, labels: Collection[int] = (),
                 identifiers: Collection[str] = (),
-                tool_names: Collection[str] = ()) -> list[list[Span]]: ...  # spans, not replaced
+                tool_names: Collection[str] = (),
+                keys: abc.Mapping[int, str] = {}) -> list[list[Span]]: ...  # spans, not replaced
     @property
     def detectors(self) -> tuple[Detector, ...]: ...   # run order: literal, detectors, contextual
 
@@ -263,6 +284,15 @@ filter the contextual spans of §3.2, and identifiers are never lower-case forms
 (§4.3, step 2b). With none, the output is the one the engine gives without them. `analyze`
 takes the same keywords. The evaluation harness, `aliasgate demo` and `aliasgate check` pass no
 labels, identifiers or tool names.
+
+`keys` gives, by index, the key each text is stored under, as the dialect reports it (§6): the
+key of the object member that holds a value of tool-call arguments, a tool input, input examples
+or metadata. For a text with a key, every detector that implements `KeyedDetector` (§3.1) runs
+`detect_keyed(text, key)` on both forms of the text (§4.6), and every other detector runs
+`detect`; so the rules find a bare SSN in a value whose key names an SSN (§3.2), and propagation
+replaces it wherever else the request holds it. An index outside the texts raises `ValueError`,
+whose message holds no text. With no keys, the output is the one the engine gave before keys
+existed. The evaluation harness, `aliasgate demo` and `aliasgate check` pass no keys.
 
 `person_tokens` turns on the linking of person names, and `org_tokens` that of organisation
 names (§4.3, steps 2a and 2b). Both keywords default to off, so library callers keep the output
@@ -781,16 +811,26 @@ class Slot:
     get: Callable[[], str]
     set: Callable[[str], None]
     label: bool = False        # a short value written as structure rather than prose
+    key: str | None = None     # the key of the object member that holds the value
 
 class PreparedRequest:
     def __init__(self, slots: list[Slot], finalizers: list[Callable[[], None]], *,
                  identifiers: Iterable[str] = (), tool_names: Iterable[str] = ()) -> None: ...
     def texts(self) -> list[str]: ...
     def labels(self) -> frozenset[int]: ...   # indexes of the label slots
+    def keys(self) -> dict[int, str]: ...     # the key of each slot that has one, by index
     def identifiers(self) -> frozenset[str]: ...  # names forwarded unchanged, tool names included
     def tool_names(self) -> frozenset[str]: ...   # tool and function names, as written
     def apply(self, new_texts: Sequence[str]) -> None: ...
 ```
+
+A value slot inside an object carries the **key** of the member that holds it, as the request
+writes it, before keys are renamed; so does each item of a list that member holds, through nested
+lists, while an object inside a list starts over with its own members. Only the walk of keys and
+values (`base.slots_for_keys_and_strings`) sets it, so the slots with a key are the values and
+numbers of tool-call arguments (OpenAI), tool inputs and input examples (Anthropic) and metadata
+(OpenAI); key slots, message texts, tool results, descriptions and schema values have none. The
+proxy passes `prepared.keys()` to the engine (§4.1).
 
 A prepared request also reports its **identifiers**: the names the body forwards unchanged.
 They are its tool and function names (definitions, calls in the history, the tool choice) and
@@ -1048,6 +1088,7 @@ base URLs may carry a base path (§7).
 | A phone number is searched window by window in every run of digit groups that the matcher does not report whole; the rules for numbers also read each dash as a space; overlapping rule spans of numbers become one span (slice 32) | Not searching a run written as one number with thousands separators; reading the hyphen as a space too; keeping the overlap resolution for them | The matcher drops a phone number that shares a candidate with other digits: the reproduction forwarded it in 2,096 of 5,152 requests, the prototype in none; an amount that loses nine digits to a placeholder is a utility cost, a phone number sent is a leak; a hyphen joins the parts of one code (slice 30) while a dash between two numbers separates them; only one of two overlapping values can win the resolution, so the other is sent in part. Cost: numbers of ten digits or more grouped in threes often hold a valid Spanish number (2,238 of 4,000 random amounts); a text made of digit groups takes up to about 1.5 s more per 40,000 characters. |
 | The 670 decimal digits of other scripts, the full-width forms, the mathematical letters and digits, the letterlike letters and the Latin ligatures are read as ASCII in the decoded form, the full-width punctuation in every text; surfaces keep them, so a value restores as written; keys and term patterns read them as ASCII (slice 33) | The digits only; every character whose NFKC form differs; the full-width punctuation only in a text that holds a letter or a digit of the table or `＠`; one entity per form; surfaces read as ASCII | The provider's model reads these forms as the value, and the checksums and patterns of the rules read ASCII only: the reproduction forwarded 288 of 372 requests, the prototype none; the digits alone would leave 80 (identity numbers with a full-width or mathematical letter, names, an email with `＠`, a ligature); the table holds the forms people type and paste and nothing that reads differently once folded (`1º`, `…`); punctuation read only next to a letter would leave a term written with full-width dots; the gateway should hand back what it was given. Cost: a text with one, a Chinese or Japanese text with full-width punctuation included, runs every detector twice. |
 | A `+` between two letters or digits is also a space inside a URL query or a form body, whatever the level holds; such a value keeps its `+` in its surface and a placeholder of its own (slice 34) | The value of any `key=`; only after a `?`; every `+` between two letters or digits; one entity for the `+` form and the plain one | That is where form encoding defines `+` as a space: the reproduction forwarded 320 of 320 requests, the prototype the 32 written in prose; the `key=value` pairs of logs hold `+` that are not spaces (`user=ana+billing@…`); a form body without `?` is common in logs (64 left by the query alone); base64 secrets and PEM blocks hold `+`, and reading them as spaces would restore a key broken; a URL in the answer must keep its `+`, which one entity would lose when the plain form came first. Cost: a text whose query or form body holds such a `+` runs every detector twice. |
+| The dialect reports the key of each value inside an object, and the rules read a US SSN without hyphens in a value whose key names an SSN: the key holds an SSN keyword, or its words hold `ssn`, `ssns` or `social security` (slice 35) | A request-wide keyword; also the keys of a taxpayer number (`tin`, `tax_id`); only exact keys; any key above the value | The key is the context a reader sees: the reproduction forwarded 574 of 574 requests, with or without ML, the prototype only the 42 in tool schemas, which stay; a request-wide keyword would turn every nine-digit number of an agent with an `ssn` property into an SSN; a TIN is also an EIN, and an ITIN fails the SSN check; exact keys miss `customer_ssn` and `socialSecurityNumber`; a key above the value would take every number under an object named like an SSN. |
 | Python | Go or Rust | The detection ecosystem (GLiNER, Presidio, transformers) is Python. Detection dominates latency, not the proxy. |
 | Starlette + httpx | LiteLLM plugin only | Independent correctness; adapter possible later. |
 | Reject unknown endpoints and uninspectable content | Forward unchanged | Fail closed is the only safe default for this product. |

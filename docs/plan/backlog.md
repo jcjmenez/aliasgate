@@ -148,6 +148,18 @@ line: 38 become 2. Still open after it:
 - A US SSN without hyphens in a text that does not name a keyword, which includes the value of
   an `ssn` key in tool arguments or a tool input: the key and the value are two slots.
 
+**Cut into [slice 35](slice-35-ssn-under-a-key.md)** (2026-12-07). A reproduction through the
+gateway, the SSN written bare, with spaces and as a JSON number under 14 keys that name an SSN, in
+four shapes, as OpenAI tool-call arguments and metadata, as an Anthropic tool input and input
+examples, and in the `examples` and `default` of a tool schema property, forwarded it in all 574
+requests, with or without the ML layer. Slice 35 has the dialect report the key of each value
+inside an object and the rules read a bare SSN in a value whose key names an SSN: the prototype
+forwards the 42 in tool schemas, which it leaves. Still open after it:
+
+- A US SSN without hyphens in a text that names no keyword, under a key that names none (`tin`,
+  `tax_id`, `order_id`), under an object named like an SSN (`{"ssn": {"value": …}}`), or in the
+  `examples`, `default`, `enum` or `const` of a tool schema property.
+
 [Slice 30](slice-30-dashes.md) (2026-12-04) also finds an IBAN written with a hyphen before every
 group, and a card or an SSN right after a word and a hyphen, or followed by one
 (`SSN-078-05-1120`, `Visa-4111111111111111`), which the rules took for part of a longer number.

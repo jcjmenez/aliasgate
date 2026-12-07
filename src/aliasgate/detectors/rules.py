@@ -1,6 +1,7 @@
 """Rule-based detection of structured identifiers, validated by checksums or libraries."""
 
 import ipaddress
+import itertools
 import re
 import string
 import sys
@@ -251,6 +252,22 @@ _RULES: Final[tuple[_Rule, ...]] = (
 # Nine digits without hyphens are an SSN only in a text that names an SSN keyword, anywhere in
 # that text: a table whose header says SSN, a keyword on the line before (slice 25).
 _SSN_KEYWORD: Final = re.compile(r"(?i)(?<![a-z0-9])(?:ssns?|ss\#|social[ \t]+security)(?![a-z])")
+# The words of a key: letters split where the case changes (an acronym keeps its plural `s`, as
+# in `customerSSNs`), and digits.
+_KEY_WORD: Final = re.compile(r"[A-Z]+s(?![a-z])|[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
+
+
+def names_ssn(key: str) -> bool:
+    """Whether a key names an SSN: it holds an SSN keyword as a text would, or its words, split
+    at punctuation and case changes, hold `ssn`, `ssns` or `social` then `security`."""
+    if _SSN_KEYWORD.search(key) is not None:
+        return True
+    words = [word.lower() for word in _KEY_WORD.findall(key)]
+    return any(word in ("ssn", "ssns") for word in words) or any(
+        pair == ("social", "security") for pair in itertools.pairwise(words)
+    )
+
+
 _BARE_SSN: Final = _Rule(
     NATIONAL_ID,
     re.compile(r"(?<!\d)\d{3}[ ]?\d{2}[ ]?\d{4}(?!-?\d)"),
@@ -402,7 +419,8 @@ class RuleDetector:
     between rules are kept, and resolving them is the engine's job (it merges those of numbers),
     with one exception: when URL is enabled, a span that lies entirely inside a URL span is
     dropped, so the URL is replaced whole. A US SSN without hyphens is reported only in a text
-    that names an SSN keyword, wherever the keyword is. Every rule reads the Unicode hyphens as
+    that names an SSN keyword, wherever the keyword is, and, through `detect_keyed`, in a value
+    whose key names an SSN (`names_ssn`). Every rule reads the Unicode hyphens as
     "-", and the rules for numbers (IBAN, card, identifiers, phone numbers) read the dashes as
     "-" too; but for phone numbers, they also read each dash as a space. A phone number is also
     found where it shares a run of digit groups with other numbers.
@@ -432,10 +450,17 @@ class RuleDetector:
         self._bare_ssns = NATIONAL_ID in enabled
         self._phone_regions = regions if PHONE in enabled else ()
 
+    def detect_keyed(self, text: str, key: str) -> list[Span]:
+        """The spans of `detect`, and bare SSNs too when `key` names an SSN."""
+        return self._detect(text, keyed=names_ssn(key))
+
     def detect(self, text: str) -> list[Span]:
         """Spans of every enabled rule, sorted by (start, end); every Unicode space is read as a
         space and every Unicode hyphen as "-", and the rules for numbers read every dash as "-"
         and, in a second reading, as a space, one character for one, which keeps the offsets."""
+        return self._detect(text, keyed=False)
+
+    def _detect(self, text: str, *, keyed: bool) -> list[Span]:
         text = text.translate(_PLAIN)
         numbers = text.translate(_DASHES)
         separated = text.translate(_DASH_SPACES)
@@ -456,7 +481,7 @@ class RuleDetector:
             Span(start, end, PHONE, _PHONE_SCORE, _SOURCE, PRIORITY_RULE)
             for start, end in self._phone_offsets(numbers)
         )
-        if self._bare_ssns and _SSN_KEYWORD.search(text) is not None:
+        if self._bare_ssns and (keyed or _SSN_KEYWORD.search(text) is not None):
             spans.extend(
                 Span(start, end, NATIONAL_ID, _SSN_SCORE, _SOURCE, PRIORITY_RULE)
                 for start, end in _read(_BARE_SSN, readings)

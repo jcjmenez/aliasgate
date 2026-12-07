@@ -2,7 +2,7 @@
 
 import re
 from dataclasses import dataclass
-from typing import Final, Protocol
+from typing import Final, Protocol, runtime_checkable
 
 PRIORITY_LITERAL: Final = 100
 PRIORITY_DICTIONARY: Final = 80
@@ -80,3 +80,10 @@ class Detector(Protocol):
     name: str
 
     def detect(self, text: str) -> list[Span]: ...
+
+
+@runtime_checkable
+class KeyedDetector(Detector, Protocol):
+    """A detector that also reads the key a text is stored under, when it has one."""
+
+    def detect_keyed(self, text: str, key: str) -> list[Span]: ...
