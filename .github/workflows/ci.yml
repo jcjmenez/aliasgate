@@ -16,11 +16,19 @@ concurrency:
 
 jobs:
   check:
+    name: check (${{ matrix.python-version }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.12", "3.13"]
+        # Coverage is measured once, on 3.13: with coverage the 3.12 tests took 11 minutes in
+        # CI against under 3 on 3.13 (2026-12), and 1 minute on 3.12 without it. Every test
+        # still runs on both versions.
+        include:
+          - python-version: "3.12"
+            coverage: false
+          - python-version: "3.13"
+            coverage: true
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -31,4 +39,7 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run ruff check .
       - run: uv run mypy
-      - run: uv run pytest --cov -m "not ml"
+      - if: matrix.coverage
+        run: uv run pytest --cov -m "not ml"
+      - if: ${{ !matrix.coverage }}
+        run: uv run pytest -m "not ml"

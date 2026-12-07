@@ -9,8 +9,9 @@
 #      "release.yml", environment "pypi".
 #   2. In the repository settings, an environment named "pypi" (optionally with required
 #      reviewers and a rule that only v* tags may deploy to it).
-# To release: set the version in pyproject.toml and src/aliasgate/__init__.py, move the
-# changelog's Unreleased entries under the new version, merge, then push the tag vX.Y.Z from main.
+# To release: run tools/prepare_release.py X.Y.Z (it sets the version in every file that names
+# it and moves the changelog's Unreleased entries under the new version), merge, then push the
+# tag vX.Y.Z from main.
 #
 # Third-party actions are pinned by commit; the comment names the release.
 
