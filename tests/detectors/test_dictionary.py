@@ -5,6 +5,8 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from aliasgate.detectors.dictionary import MAX_ALIASES, DictionaryDetector, Term
+from aliasgate.forms import folded
+from aliasgate.invisible import visible
 from aliasgate.mapping import normalize_key
 from aliasgate.types import PRIORITY_DICTIONARY, Span
 from test_forms import DIGIT_FORMS, digits_in, ligatures
@@ -317,6 +319,62 @@ def test_spans_lie_within_the_text_and_cover_a_term(
     for span in spans:
         assert 0 <= span.start < span.end <= len(text)
         assert normalize_key(text[span.start : span.end]) in keys
+
+
+_JOINERS = st.lists(st.sampled_from([" ", "\n", "+"]), min_size=2, max_size=2)
+# The words of _WORDS, and words with an invisible character and with a ligature, whose shape as
+# written differs from the shape a match has.
+_JOINED_TERMS = st.lists(
+    st.lists(
+        st.sampled_from([*_WORDS, "Lo" + chr(0xAD) + "pez", "O" + chr(0xFB01) + "cina"]),
+        min_size=1,
+        max_size=3,
+    ).map(" ".join),
+    min_size=1,
+    max_size=6,
+    unique_by=normalize_key,
+)
+
+
+@given(_JOINED_TERMS, st.lists(_JOINERS, min_size=6, max_size=6))
+def test_a_term_written_with_any_joiners_between_its_words_is_found_once_with_its_type(
+    terms: list[str], joiners: list[list[str]]
+) -> None:
+    detector = DictionaryDetector([Term(term, "ORG") for term in terms])
+    for term, chosen in zip(terms, joiners, strict=False):
+        # As a text reads once its invisible characters and other forms are decoded.
+        words = folded(visible(term)).split(" ")
+        written = words[0] + "".join(j + w for j, w in zip(chosen, words[1:], strict=False))
+        spans = detector.detect(f"<{written}>")
+        assert [(s.start, s.end, s.entity_type) for s in spans] == [(1, 1 + len(written), "ORG")]
+
+
+# A + between the words of a term (slice 36) ---------------------------------------------------
+
+
+def test_a_term_and_an_alias_written_with_plus_between_their_words_are_found() -> None:
+    text = "Pay ACME+Corporation, then ACME+Corp. and Project+Falcon."
+    assert _linked(ALIASED, text) == [
+        ("ACME+Corporation", "ORG", "dictionary:1"),
+        ("ACME+Corp.", "ORG", "dictionary:1"),
+        ("Project+Falcon", "PROJECT", None),
+    ]
+
+
+def test_a_term_with_a_plus_of_its_own_is_found_with_another_between_its_words() -> None:
+    detector = DictionaryDetector([Term("C++ Team", "ORG")])
+    assert _found(detector, "Ask the C+++Team now") == [("C+++Team", "ORG")]
+
+
+def test_a_term_with_an_invisible_character_or_a_ligature_is_found_with_plus_between_words() -> (
+    None
+):
+    soft_hyphen, ligature = chr(0xAD), chr(0xFB01)
+    detector = DictionaryDetector(
+        [Term(f"Ana Maria Lo{soft_hyphen}pez", "PERSON"), Term(f"O{ligature}cina Norte", "ORG")]
+    )
+    text = "Ask Ana+Maria+Lopez at Oficina+Norte."
+    assert _found(detector, text) == [("Ana+Maria+Lopez", "PERSON"), ("Oficina+Norte", "ORG")]
 
 
 def test_a_term_is_not_found_before_an_apostrophe_t_that_ends_the_word() -> None:

@@ -34,9 +34,10 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    (`canal` for `Ana Canal` with a property `canal`), a word the request already sends
    unchanged in its schema; words shorter than `min_propagation_length`;
    nicknames and diminutives (`Bob` for `Robert`); decomposed or full-width forms of a common
-   word, which the leak audit does not catch either; and the words of a detected name that is
-   written in lower case. Organisation name linking replaces the distinctive words of a detected
-   organisation and its name without the legal form, so these are still sent as written: a
+   word, which the leak audit does not catch either; the words of a detected name that is
+   written in lower case; and the words of a name detected only with `+` between them
+   (`Ruiz` after `Juan+Ruiz+Gil`). Organisation name linking replaces the distinctive words of a
+   detected organisation and its name without the legal form, so these are still sent as written: a
    distinctive word that is a common word or a message role (`Stone` for `Stone Logistics Ltd`,
    `User` for `User Group Ltd`), or, in lower case, one of the request's identifiers (`status` for
    `Status Logistics Ltd` with a property `status`); acronyms (`GHS` for `Global Harbour Shipping`);
@@ -54,16 +55,22 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    separates, and a number or a dictionary term written with a Unicode hyphen or dash
    (`078–05–1120`, `Ana‑María López`). Still sent as written are other encodings (base64,
    quoted-printable, escapes that JSON does not define such as `\x41`, `\U0001F600` or
-   `\N{...}`), a named reference written without its `;`, a value written with `+` for its
-   spaces outside a URL query, a form body or a percent-encoded text
-   (`Datos: 4111+1111+1111+1111`), the part of an email
-   before a dash inside it (`ana–lopez@example.org`; a hyphen is read), the rest of a card or a
-   phone number that a dictionary term with digits cuts (`Lote 4111` in
-   `Lote 4111 1111 1111 1111`), and a value nested or encoded more than eight levels deep. A value
-   with invisible characters inside it (a soft hyphen, a zero-width space, a direction mark, a
-   byte order mark, a variation selector) is found, since every text is also read without them;
-   still sent as written are a dictionary
-   term with an invisible character in place of the space between its words
+   `\N{...}`), a named reference written without its `;`, a phone number written with `+` for
+   its spaces outside a URL query, a form body or a percent-encoded text that does not start with
+   a plus sign, national or after an exit code (`tel=612+345+678`, `tel=0034+612+345+678`), a US
+   SSN written so in a text that names no keyword and not under a key that names one
+   (`Datos: 078+05+1120`), the part of an email before a dash inside it
+   (`ana–lopez@example.org`; a hyphen is read), the rest of a card or a phone number that a
+   dictionary term with digits cuts (`Lote 4111` in `Lote 4111 1111 1111 1111`), an email or a
+   secret that a longer card, IBAN or Spanish identifier cuts, which wins
+   (`ana@example.org.ES91 2100 …`, with no space after the dot), the rest of an email, a secret
+   or a value the ML layer finds that an IBAN takes the start of, about one time in 97, since the
+   IBAN rule does not check the length of a country's IBAN (`… 0005 1332 gracias@example.org`
+   becomes `[IBAN_1]@example.org`; an address longer than the IBAN wins and the IBAN is sent),
+   and a value nested or encoded more than eight levels deep. A value with invisible characters
+   inside it (a soft hyphen, a zero-width space, a direction mark, a byte order mark, a variation
+   selector) is found, since every text is also read without them; still sent as written are a
+   dictionary term with an invisible character in place of the space between its words
    (`Ana\u00adMaría\u00adLópez`, read as the words written together) unless the ML layer finds
    it, and a value written in
    Unicode tag characters alone, which some models read as the ASCII they mirror. A value
@@ -127,15 +134,16 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    as they are ([usage](usage.md#fields-forwarded-unchanged)): tool and function names,
    property names, ids, the keys of objects that are not data, and numbers outside the objects
    that hold data. A value detected elsewhere in the request that also appears in one of them,
-   as a value, a key or a number, written plainly, with another hyphen or dash, with invisible
-   characters inside it, in another form of its digits or letters, with JSON
-   escapes, percent escapes or HTML character references, makes the leak audit
-   reject the request; a value that appears
-   only there is sent unchanged. The audit compares `model` as a whole value, so a detected
-   word inside the model id (`claude` in `claude-sonnet-5-5`) is sent; the id does not depend
-   on the text. A tool name written with an underscore that only the ML layer finds in the text
-   is sent as written there too, since the ML layer never reports it; that leaks only a tool
-   named like someone's user name (`juan_perez`), which the tool definitions already send
+   as a value, a key or a number, written plainly, with `+` for its spaces, with another hyphen
+   or dash, with invisible characters inside it, in another form of its digits or letters, with
+   JSON escapes, percent escapes or HTML character references, makes the leak audit reject the
+   request, but a value detected only with `+` for its spaces does not, written plainly there
+   (`card=4111+1111+1111+1111` in the text, `4111 1111 1111 1111` in a field sent as it is); a
+   value that appears only there is sent unchanged. The audit compares `model` as a whole value,
+   so a detected word inside the model id (`claude` in `claude-sonnet-5-5`) is sent; the id does
+   not depend on the text. A tool name written with an underscore that only the ML layer finds in
+   the text is sent as written there too, since the ML layer never reports it; that leaks only a
+   tool named like someone's user name (`juan_perez`), which the tool definitions already send
    unchanged. The end user's approximate location is removed by default
    (`policy.strip_user_location`).
 

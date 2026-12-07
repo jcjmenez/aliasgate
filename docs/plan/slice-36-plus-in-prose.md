@@ -24,7 +24,9 @@ on `main` (slice 35), and in 40 of 48 with the ML layer; the prototype forwards 
 
 ## Depends on
 
-Slice 35 (merged, not yet released). Every earlier slice is merged.
+Slices 35 and 37 (merged, not yet released). Every earlier slice is merged. Slice 37 was cut from
+this slice's security review and merged first (see "Decisions made while implementing"); this
+slice was rebased on it.
 
 ## Decisions taken with the maintainer before implementation (2026-12-07)
 
@@ -96,8 +98,9 @@ These follow from the decisions above or from the existing contracts. They are b
   name found in a URL query has since slice 34.
 - **The audit** does not change: it searches with the term patterns, so it also finds the `+` form
   of a detected value, and the key of a value written with `+`.
-- **What stays as written.** A national phone number written with `+` (`tel=612+345+678`), unless
-  the request also writes it plainly; an SSN written with `+` in a text without a keyword and not
+- **What stays as written.** A phone number written with `+` that does not start with a plus
+  sign, national or after an exit code (`tel=612+345+678`, `tel=0034+612+345+678`), unless the
+  request also writes it plainly; an SSN written with `+` in a text without a keyword and not
   under a key that names one; a `+` with a space or a sign next to it (`4111 + 1111`); a `+` next to
   a letter or digit of another script or form, which the decoded form reads as ASCII only when it
   folds it (slice 33); the words of a name written only with `+` between them, for linking; and
@@ -168,6 +171,102 @@ Other findings:
   examples. The runs above loaded a profile too:
   `settings.register_profile("stress", max_examples=2_000, deadline=None)` and
   `settings.load_profile("stress")`.
+
+## Decisions made while implementing
+
+None changes a decision taken with the maintainer. Recorded for the pull request:
+
+- **An IBAN that takes the word after it, on `main` too.** `Datos: ES91 2100 0418 4502 0005 1332
+  gracias` gives one IBAN that ends after `gracias`: the candidate with the word passes the mod-97
+  check (one word in 97 does), and `iban_valid` checks the length range of all IBANs, not the
+  length of a country's (24 for `ES`). The same holds for the `+` form. It replaces too much, and
+  forwards something when the word starts another value (see the second security review below);
+  this slice leaves it (backlog §9 notes it), and the engine tests of prose write a comma after
+  the value.
+- **The test names.** `test_a_value_written_with_plus_in_prose_is_sent`, which keeps only the
+  national phone number and the SSN, is now
+  `test_a_national_phone_number_or_an_ssn_without_keyword_written_with_plus_in_prose_is_sent`.
+- **Tests added beyond the list**: an SSN written with `+` under its key in a log line
+  (`ssn=078+05+1120`, which names the keyword) in the engine; a national phone number written with
+  `+` and nothing else stays; a number written with `+` under a key that names no SSN
+  (`order=078+05+1120`) is not an SSN.
+- **Mutation: 8 of 10 killed, 2 equivalent.** The seven mutants of the paragraph above are
+  killed but the two that drop a lookaround of `_PLUS_SPACE`, and so are two more: phone numbers
+  that never search the `+` reading, and `_PLUS_DIGIT_SPACE` widened to letters, which survived
+  until `test_an_international_phone_number_written_with_plus_right_after_a_letter_is_found`
+  (`tel+34+612+345+678`: the widened reading turns the sign after the letter into a space, so the
+  number no longer starts with a plus sign). The two lookaround mutants give the same spans on
+  60,000 random texts of value pieces, `+`, spaces, hyphens, dots and brackets: every rule for
+  numbers takes a separator only between two letters or digits, and its boundaries read a `+` and
+  a space alike, so a `+` with a non-alphanumeric neighbour reads the same either way. The
+  lookarounds keep the extra reading from running on such texts, such as every international
+  phone number written with spaces. Run again after the rebase on slice 37: the same. The
+  reading with dashes and `+` both as spaces, added after the second security review:
+  2 of 2 killed, the reading dropped (by the rules and engine tests of a card joined by a dash)
+  and the reading built from the text with dashes as `-` instead (by the rules test).
+- **Found by the security review: the shape of a surface is read as its pattern reads it.**
+  `_shape` first took the surface as written, while the pattern reads it without invisible
+  characters and with other forms as ASCII; a match written with `+` misses the key lookup and
+  takes the shape lookup, so a term with a soft hyphen or a ligature (`Ana María Ló\u00adpez`,
+  `O\ufb01cina Norte`) written with `+` raised the "no term" error and the request was rejected
+  with 500 `pseudonymization_failed`. `_shape` now reads both sides with `folded(visible(…))`; a
+  test and the joiner property, with such words added, cover it.
+- **Found by the security review, decided with the maintainer (2026-12-08): slice 37 first.** A
+  dictionary span that overlaps an email or a secret wins the resolution, and the email or the
+  secret is dropped whole (architecture §3.3), on `main` before slice 37: with `ACME` in the
+  dictionary,
+  `juan.perez@acme.example.com` is sent as `juan.perez@[ORG_1].example.com`, and a PEM key whose
+  base64 holds `+ACME/` is sent but that word. The `+` joiner widens it: `project+falcon@…`, which
+  `main` replaces whole, gives `[PROJECT_1]@ops.example.org`. Slice 37 has an email, a secret or
+  an IBAN absorb a span of a higher layer that cuts it (not every span, as a URL does); this slice
+  is rebased on it
+  (2026-12-08), with a test that `write to project+falcon@ops.example.org` gives
+  `write to [EMAIL_1]` in the engine, where the audit also finds the absorbed term written
+  `Project+Falcon` in a field it does not read, and through the gateway on both routes, as a tool
+  result and pasted. Both fail on the commit before the rebase
+  (`write to [PROJECT_1]@ops.example.org`).
+- **Cost in the worst case**, rules only, 40,000 characters, best of three: addresses with a
+  subaddress 0.10 s (as on `main`, since a `+` between letters no longer triggers the phone
+  search); log lines `tel=+34+612+345+678` 0.29 s; sums `612+345+678` 0.94 s; `"1+" * 20_000`
+  2.04 s, as `"1 " * 20_000` (1.79 s), the costliest text of digit groups the rules know.
+- **Found by the second security review, after the rebase; decided with the maintainer
+  (2026-12-08).** No blocker; three concerns of classes that exist on `main`, and nits.
+  - *A dash and a `+` in one text.* The `+` reading was built from the reading with dashes as
+    `-`, so `612 345 678–4111+1111+1111+1111` sent the card, on `main` too: the card read as
+    glued to the phone number by a hyphen, and the reading with dashes as spaces stopped it at the
+    `+`. Fixed here: a text that holds both a dash and such a `+` is also read with both as
+    spaces, for the rules for numbers. Tests: in the rules, a card and an SSN written with `+`
+    joined to another number by a dash (the card after the dash, `Batch 2024–4111+…` and
+    `SSN: 078+05+1120–5` fail without the reading; the card before an em dash and the SSN after
+    an en dash already passed and stay as guards); in the engine, the card; and
+    `"1–1+" * 5_000` among the linear-time cases of the card. Cost, as above:
+    `"1–1+" * 10_000` 2.13 s (1.87 s before), as `"1+" * 20_000` (2.19 s in the same run).
+  - *A longer number of the same layer that cuts an email or a secret wins* (concern 1):
+    `ana@example.org.ES91+2100+…`, with no space after the dot, is sent as
+    `ana@example.org.[IBAN_1]`, where `main` sent `[EMAIL_1]+2100+…`; with spaces `main` already
+    sends `ana@example.org.[IBAN_1]`. In every case found the text leaked on `main` too, a value
+    for another. Left for a later slice with the country length of an IBAN (backlog §9).
+  - *An IBAN that takes the start of the value after it* (concern 2; the review's second pass
+    corrected the first reading, which had it only with the ML layer). One word in 97 makes the
+    candidate pass mod-97, and `iban_valid` checks no country length. Without ML, an email or a
+    secret right after the IBAN is a rule span of the same layer: `… 1332 gracias@example.org`
+    becomes `[IBAN_1]@example.org`, and a longer address wins and the IBAN is sent whole, on
+    `main` too; with ML, the first word of a name (`… 1332 Ana López`) loses to the IBAN and the
+    rest is sent. Written with `+`, `main` sent the IBAN and this slice sends the email's domain.
+    Decided with the maintainer (2026-12-08): merge this slice and check the country length of
+    an IBAN in the slice right after it (threat model risk 1, backlog §9).
+  - *The audit finds the `+` form of a value detected plainly, not the plain form of a value
+    detected only with `+`* (concern 3): `card=4111+1111+1111+1111` in a message and
+    `4111 1111 1111 1111` in an unknown field sends the plain copy, as `main` sent both. Documented
+    (threat model risk 9) and left for a later slice (backlog §16).
+  - *Nits*, fixed in the docs: a phone number after an exit code written with `+`
+    (`tel=0034+612+345+678`) stays as written, like a national one; the CHANGELOG names the US
+    SSN; risk 1 says an SSN written with `+` under a key that names one is found; architecture
+    §4.6 and usage §6 say that the term patterns accept any one `+` between words and that an
+    email or a key in base64 keeps its `+`; the IBAN note says when it forwards something. From
+    the second pass: architecture §10 gives the cost on a text with a dash too; usage §7 and §9
+    say the audit finds the `+` form of a value detected plainly and not the reverse; usage §6
+    says an email address and a private key keep their `+`, without promising more.
 
 ## Dependencies to add
 
@@ -292,8 +391,9 @@ Decided with the maintainer (decisions 2 and 4). Nothing else may change.
   and in a log line: `ES91+2100+0418+4502+0005+1332`, `GB82+WEST+1234+5698+7654+32`,
   `4111+1111+1111+1111`, `5555+5555+5555+4444`, `12345678+Z`, `12.345.678+Z`, `X+1234567+L`,
   `B+58818501`, `+34+612+345+678`, `+1+415+555+2671`.
-- A US SSN written with `+` is found with a keyword in the text (`SSN 078+05+1120`, `ssn=078+05+1120`)
-  and through `detect_keyed` under `customer_ssn`, and not without (`Datos: 078+05+1120`).
+- A US SSN written with `+` is found with a keyword in the text (`SSN 078+05+1120`,
+  `ssn=078+05+1120`) and through `detect_keyed` under `customer_ssn`, and not without
+  (`Datos: 078+05+1120`).
 - A national phone number written with `+` is not found (`tel=612+345+678`, `Total: 612+345+678`);
   `+34+612+345+678` is found from its plus sign.
 - Invalid values written with `+` are not found: `4111+1111+1111+1112`,
@@ -346,14 +446,15 @@ Decided with the maintainer (decisions 2 and 4). Nothing else may change.
   restores it with its `+`, as a tool result and pasted.
 - The audit: an unknown top-level `x_note` holding the IBAN written with `+` in prose, with the
   IBAN in the user message, is rejected with 500 `leak_audit_failed`.
-- `ml`-marked, with the ML layer on: the six values of the reproduction in prose do not reach the
-  upstream.
+- `ml`-marked, with the ML layer on: each value of the two places above does not reach the
+  upstream (the SSN next to its keyword in prose is the leak probe's, which runs with `--ml`).
 
 Mutation: in turn, drop the `+` reading of the rules for numbers; let phone numbers keep a number
 found in the `+` reading without the plus-sign filter; let `_PLUS_SPACE` take a `+` with a letter
 or digit on one side only (drop either lookaround); drop the `+` alternative of the term joiner;
 let the joiner take a `+` with spaces around it (`\s*\+\s*`); let `_shape` split at whitespace only;
-read the `+` as `-` for the SSN rule. Confirm that a test fails each time.
+read the `+` as `-` for the SSN rule; drop the reading with dashes and `+` both as spaces (added
+after the second security review). Confirm that a test fails each time.
 
 ## Acceptance checklist
 
@@ -369,7 +470,8 @@ read the `+` as `-` for the SSN rule. Confirm that a test fails each time.
 
 ## Out of scope
 
-- A national phone number written with `+` for its spaces (decision 1).
+- A phone number written with `+` for its spaces that does not start with a plus sign, national or
+  after an exit code (decision 1).
 - A US SSN written with `+` in a text that names no keyword, under a key that names none
   (decision 3).
 - Reading a `+` as a space in the decoded form, or one entity for a value written with `+` and

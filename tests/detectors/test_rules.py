@@ -368,6 +368,8 @@ def test_detect_is_deterministic() -> None:
         ("SECRET", (PEM_BEGIN + " AAAA ") * 50_000),
         ("SECRET", PEM_BEGIN + ("\n" + "A" * 64 + " " + "A" * 64) * 20_000),
         ("NATIONAL_ID", "SSN " + " 078051120" * 100_000),
+        ("CREDIT_CARD", "1+" * 10_000),
+        ("CREDIT_CARD", "1\u20131+" * 5_000),
         ("SECRET", "sk-" * 33_000),
         ("SECRET", "ey" + "J." * 50_000),
         ("URL", "http://" * 15_000),
@@ -1270,8 +1272,17 @@ def test_the_example_numbers_of_every_region_pass_the_digit_count_filter(region:
 
 @pytest.mark.parametrize(
     "text",
-    ["1 " * 10_000, "1-" * 10_000, "1\u2013" * 10_000, "12 " * 10_000, "612 345 678 " * 3_000],
-    ids=["ones", "hyphens", "dashes", "twos", "phones"],
+    [
+        "1 " * 10_000,
+        "1-" * 10_000,
+        "1\u2013" * 10_000,
+        "12 " * 10_000,
+        "612 345 678 " * 3_000,
+        "1+" * 10_000,
+        "612+345+678 " * 3_000,
+        "+34+612+345+678 " * 2_500,
+    ],
+    ids=["ones", "hyphens", "dashes", "twos", "phones", "plus-ones", "sums", "plus-phones"],
 )
 def test_the_phone_number_search_takes_linear_time(text: str) -> None:
     detector = RuleDetector(enabled_types={"PHONE"})
@@ -1323,3 +1334,123 @@ def test_a_card_candidate_inside_an_accepted_card_that_ends_with_it_is_not_repor
     # "4111 1111 1111 009" passes the Luhn check too, and ends where the card does.
     card = "1009 4111 1111 1111 009"
     assert _found(DETECTOR, f"Card {card} ok", "CREDIT_CARD") == [card]
+
+
+# Slice 36: a + between two letters or digits, as a space, outside a URL query or a form body.
+
+PLUS_VALUES = [
+    ("IBAN", "ES91 2100 0418 4502 0005 1332"),
+    ("IBAN", "GB82 WEST 1234 5698 7654 32"),
+    ("CREDIT_CARD", "4111 1111 1111 1111"),
+    ("CREDIT_CARD", "5555 5555 5555 4444"),
+    ("NATIONAL_ID", "12345678 Z"),
+    ("NATIONAL_ID", "12.345.678 Z"),
+    ("NATIONAL_ID", "X 1234567 L"),
+    ("TAX_ID", "B 58818501"),
+    ("PHONE", "+34 612 345 678"),
+    ("PHONE", "+1 415 555 2671"),
+]
+PLUS_PLACES = ["Wire it to {} today.", "level=info value={} status=ok", "{}"]
+
+
+@pytest.mark.parametrize("place", PLUS_PLACES)
+@pytest.mark.parametrize(("entity_type", "value"), PLUS_VALUES)
+def test_a_value_written_with_plus_for_its_spaces_is_found_over_its_whole_range(
+    entity_type: str, value: str, place: str
+) -> None:
+    written = value.replace(" ", "+")
+    assert written in _found(DETECTOR, place.format(written), entity_type)
+
+
+@pytest.mark.parametrize("text", ["SSN 078+05+1120 on file.", "level=info ssn=078+05+1120 ok=1"])
+def test_an_ssn_written_with_plus_is_found_in_a_text_that_names_a_keyword(text: str) -> None:
+    assert _found(DETECTOR, text, "NATIONAL_ID") == ["078+05+1120"]
+
+
+def test_an_ssn_written_with_plus_is_found_under_a_key_that_names_an_ssn() -> None:
+    assert _keyed(DETECTOR, "078+05+1120", "customer_ssn", "NATIONAL_ID") == ["078+05+1120"]
+
+
+@pytest.mark.parametrize("text", ["Datos: 078+05+1120 gracias", "order=078+05+1120"])
+def test_an_ssn_written_with_plus_in_a_text_without_a_keyword_is_not_found(text: str) -> None:
+    assert _found(DETECTOR, text, "NATIONAL_ID") == []
+    assert _keyed(DETECTOR, text, "order_id", "NATIONAL_ID") == []
+
+
+@pytest.mark.parametrize(
+    "text", ["tel=612+345+678", "Total: 612+345+678 = ?", "Llama al 612+345+678 hoy"]
+)
+def test_a_national_phone_number_written_with_plus_is_not_found(text: str) -> None:
+    assert _found(DETECTOR, text, "PHONE") == []
+
+
+def test_an_international_phone_number_written_with_plus_is_found_from_its_plus_sign() -> None:
+    text = "tel=+34+612+345+678 ok=1"
+    assert _phones(DETECTOR, text) == [(4, 4 + len("+34+612+345+678"))]
+
+
+def test_an_international_phone_number_written_with_plus_right_after_a_letter_is_found() -> None:
+    # Phone numbers read only a + between two digits, so the sign after the letter stays a sign.
+    text = "tel+34+612+345+678"
+    assert _phones(DETECTOR, text) == [(3, len(text))]
+
+
+@pytest.mark.parametrize(
+    ("entity_type", "written"),
+    [
+        ("CREDIT_CARD", "4111+1111+1111+1112"),
+        ("IBAN", "ES91+2100+0418+4502+0005+1333"),
+        ("NATIONAL_ID", "12345678+A"),
+    ],
+)
+def test_an_invalid_value_written_with_plus_is_not_found(entity_type: str, written: str) -> None:
+    assert _found(DETECTOR, f"Ref {written} ok", entity_type) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "entity_type", "value"),
+    [
+        ("Contacto: 612 345 678\u20134111+1111+1111+1111", "CREDIT_CARD", "4111+1111+1111+1111"),
+        ("Contacto: 4111+1111+1111+1111\u2014612 345 678", "CREDIT_CARD", "4111+1111+1111+1111"),
+        ("SSN: 612 345 678\u2013078+05+1120", "NATIONAL_ID", "078+05+1120"),
+        ("SSN: 078+05+1120\u20135", "NATIONAL_ID", "078+05+1120"),
+        ("Batch 2024\u20134111+1111+1111+1111", "CREDIT_CARD", "4111+1111+1111+1111"),
+    ],
+)
+def test_a_value_written_with_plus_joined_to_another_number_by_a_dash_is_found(
+    text: str, entity_type: str, value: str
+) -> None:
+    # Found by the security review: a dash read as a space and a + read as a space in one reading.
+    assert value in _found(DETECTOR, text, entity_type)
+
+
+def test_a_plus_with_a_space_next_to_it_is_not_a_separator() -> None:
+    assert _found(DETECTOR, "Suma 4111 + 1111 + 1111 + 1111 hoy", "CREDIT_CARD") == []
+
+
+def test_an_address_with_a_subaddress_is_one_email_and_nothing_else() -> None:
+    text = "user=ana+billing@mail.example.com"
+    assert [(s.entity_type, text[s.start : s.end]) for s in DETECTOR.detect(text)] == [
+        ("EMAIL", "ana+billing@mail.example.com")
+    ]
+
+
+@pytest.mark.parametrize("text", ["C++ code", "y=mx+b", "token QUJD+ZGVm== ok", "a+b+c+d"])
+def test_a_plus_in_code_or_base64_gives_nothing(text: str) -> None:
+    assert DETECTOR.detect(text) == []
+
+
+@given(
+    st.sampled_from(PLUS_VALUES),
+    st.lists(st.booleans(), min_size=8, max_size=8),
+    st.sampled_from(PLUS_PLACES),
+)
+def test_a_value_with_any_of_its_spaces_written_as_plus_is_found_whole(
+    typed: tuple[str, str], pluses: list[bool], place: str
+) -> None:
+    entity_type, value = typed
+    pieces = value.split(" ")
+    written = pieces[0] + "".join(
+        ("+" if plus else " ") + piece for plus, piece in zip(pluses, pieces[1:], strict=False)
+    )
+    assert written in _found(DETECTOR, place.format(written), entity_type)

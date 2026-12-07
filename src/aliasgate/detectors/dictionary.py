@@ -6,6 +6,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Final
 
+from aliasgate.forms import folded
+from aliasgate.invisible import visible
 from aliasgate.mapping import normalize_key
 from aliasgate.terms import TERM_END, TERM_START, term_body
 from aliasgate.types import PRIORITY_DICTIONARY, Span, validate_entity_type
@@ -34,8 +36,15 @@ class _Surface:
     link: str | None
 
 
+# What may stand between the words of a match: whitespace, and a + since slice 36.
+_BETWEEN_WORDS: Final = re.compile(r"[\s+]+")
+
+
 def _shape(text: str) -> tuple[int, ...]:
-    return tuple(len(token) for token in text.split())
+    """The lengths of the pieces of `text`, read as term patterns read it (invisible characters
+    ignored, other forms as ASCII), between runs of whitespace and `+`: a match keeps the shape of
+    its surface, whichever of them stand between its words."""
+    return tuple(len(piece) for piece in _BETWEEN_WORDS.split(folded(visible(text))) if piece)
 
 
 def _keys(position: int, term: Term) -> list[str]:
@@ -66,7 +75,7 @@ def _keys(position: int, term: Term) -> list[str]:
 
 class DictionaryDetector:
     """Finds dictionary terms and aliases as whole terms, case-insensitively, with flexible
-    whitespace and any hyphen or dash where a term or alias has one.
+    whitespace or one `+` between words and any hyphen or dash where a term or alias has one.
 
     The same semantics as `build_term_pattern`; where several surfaces match at one position,
     the longest wins. The spans of an entry with aliases carry the link "dictionary:<position>",

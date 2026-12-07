@@ -137,6 +137,12 @@ _DASHES: Final = dict.fromkeys(map(ord, DASHES), "-")
 # They also read each dash as a space: between two numbers a dash separates them (slice 32).
 _DASH_SPACES: Final = dict.fromkeys(map(ord, DASHES), " ")
 _NUMBER_TYPES: Final = frozenset({IBAN, CREDIT_CARD, NATIONAL_ID, TAX_ID})
+# A + between two ASCII letters or digits, which forms and the logs that copy them write for a
+# space: the rules for numbers read it as one (slice 36).
+_PLUS_SPACE: Final = re.compile(r"(?<=[A-Za-z0-9])\+(?=[A-Za-z0-9])")
+# Phone numbers read only a + between two digits, and keep a number found so only when it starts
+# with a plus sign: sums such as 612+345+678 would often read as national phone numbers.
+_PLUS_DIGIT_SPACE: Final = re.compile(r"(?<=[0-9])\+(?=[0-9])")
 
 _RULES: Final[tuple[_Rule, ...]] = (
     _Rule(
@@ -422,7 +428,9 @@ class RuleDetector:
     that names an SSN keyword, wherever the keyword is, and, through `detect_keyed`, in a value
     whose key names an SSN (`names_ssn`). Every rule reads the Unicode hyphens as
     "-", and the rules for numbers (IBAN, card, identifiers, phone numbers) read the dashes as
-    "-" too; but for phone numbers, they also read each dash as a space. A phone number is also
+    "-" too; but for phone numbers, they also read each dash as a space. They also read a `+`
+    between two letters or digits as a space, with the dashes read either way, phone numbers
+    only between two digits and in a number that starts with a plus sign. A phone number is also
     found where it shares a run of digit groups with other numbers.
     """
 
@@ -457,14 +465,23 @@ class RuleDetector:
     def detect(self, text: str) -> list[Span]:
         """Spans of every enabled rule, sorted by (start, end); every Unicode space is read as a
         space and every Unicode hyphen as "-", and the rules for numbers read every dash as "-"
-        and, in a second reading, as a space, one character for one, which keeps the offsets."""
+        and, in other readings, every dash as a space, every `+` between two letters or digits as
+        a space (phone numbers: between two digits, after a plus sign), and both at once, one
+        character for one, which keeps the offsets."""
         return self._detect(text, keyed=False)
 
     def _detect(self, text: str, *, keyed: bool) -> list[Span]:
         text = text.translate(_PLAIN)
         numbers = text.translate(_DASHES)
         separated = text.translate(_DASH_SPACES)
-        readings = (numbers,) if separated == text else (numbers, separated)
+        plus = _PLUS_SPACE.sub(" ", numbers)
+        readings = [numbers]
+        if separated != text:
+            readings.append(separated)
+        if plus != numbers:
+            readings.append(plus)
+            if separated != text:
+                readings.append(_PLUS_SPACE.sub(" ", separated))
         spans = [
             Span(start, end, rule.entity_type, rule.score, _SOURCE, PRIORITY_RULE)
             for rule in self._rules
@@ -479,7 +496,7 @@ class RuleDetector:
             )
         spans.extend(
             Span(start, end, PHONE, _PHONE_SCORE, _SOURCE, PRIORITY_RULE)
-            for start, end in self._phone_offsets(numbers)
+            for start, end in self._phones(text, numbers)
         )
         if self._bare_ssns and (keyed or _SSN_KEYWORD.search(text) is not None):
             spans.extend(
@@ -488,6 +505,18 @@ class RuleDetector:
             )
         spans.sort(key=lambda span: (span.start, span.end))
         return _without_spans_inside_urls(spans) if self._urls else spans
+
+    def _phones(self, text: str, numbers: str) -> list[tuple[int, int]]:
+        """The phone numbers of `numbers`, and those of its reading with each + between two
+        digits as a space that start with a plus sign in `text`, each once, in order."""
+        found = self._phone_offsets(numbers)
+        plus = _PLUS_DIGIT_SPACE.sub(" ", numbers)
+        if plus == numbers:
+            return found
+        signed = (
+            offsets for offsets in self._phone_offsets(plus) if text[offsets[0]] in _PLUS_SIGNS
+        )
+        return sorted({*found, *signed})
 
     def _phone_offsets(self, text: str) -> list[tuple[int, int]]:
         """Numbers written with an international prefix (+ or the region's IDD) need only be

@@ -2851,6 +2851,93 @@ def test_a_plus_outside_a_query_or_a_form_body_changes_nothing(text: str, expect
     assert _restored(batch) == [text]
 
 
+# A + for a space in prose or a log line (slice 36) ----------------------------------------------
+
+# The values of slice 34 but the national phone number, which a sum could be (decision 1), and the
+# SSN, which needs its keyword (decision 3): in the log line its key names it.
+_PROSE_PLUS_VALUES = [
+    value for value in _PLUS_VALUES if value[1] not in ("612 345 678", "078 05 1120")
+]
+
+
+@pytest.mark.parametrize(
+    "place",
+    # The comma keeps the IBAN of the reproduction from taking the word after it: "1332 gracias"
+    # passes the mod-97 check, and the rule does not check the length of a country's IBAN.
+    ["Datos: {value}, gracias", "level=info {key}={value} status=ok"],
+    ids=["prose", "log-line"],
+)
+@pytest.mark.parametrize(
+    ("key", "value", "placeholder"), _PROSE_PLUS_VALUES, ids=lambda v: str(v)[:12]
+)
+def test_a_value_written_with_plus_in_prose_or_a_log_line_is_replaced_and_restored_as_written(
+    place: str, key: str, value: str, placeholder: str
+) -> None:
+    text = place.format(key=key, value=value.replace(" ", "+"))
+    batch = _plus_engine().pseudonymize([text])
+    assert batch.texts == (place.format(key=key, value=placeholder),)
+    assert _restored(batch) == [text]
+
+
+def test_an_ssn_written_with_plus_under_its_key_in_a_log_line_is_replaced() -> None:
+    text = "level=info ssn=078+05+1120 status=ok"
+    batch = _plus_engine().pseudonymize([text])
+    assert batch.texts == ("level=info ssn=[NATIONAL_ID_1] status=ok",)
+    assert _restored(batch) == [text]
+
+
+def test_a_value_written_with_plus_in_prose_and_plainly_gets_two_placeholders() -> None:
+    text = "Wire ES91+2100+0418+4502+0005+1332, not ES91 2100 0418 4502 0005 1332."
+    batch = _plus_engine().pseudonymize([text])
+    assert batch.texts == ("Wire [IBAN_1], not [IBAN_2].",)
+    assert _restored(batch) == [text]
+
+
+def test_a_value_written_with_plus_in_a_query_and_in_prose_is_one_entity() -> None:
+    text = "Ver https://example.com/?who=Juan+Ruiz+Gil y pregunta a Juan+Ruiz+Gil hoy"
+    batch = _plus_engine().pseudonymize([text])
+    assert batch.texts == ("Ver https://example.com/?who=[PERSON_1] y pregunta a [PERSON_1] hoy",)
+    assert _restored(batch) == [text]
+
+
+def test_a_national_phone_written_with_plus_is_replaced_by_propagation_of_its_plain_form() -> None:
+    batch = _plus_engine().pseudonymize(["Llama al 612 345 678.", "Total: 612+345+678"])
+    assert batch.texts == ("Llama al [PHONE_1].", "Total: [PHONE_1]")
+    assert _restored(batch) == ["Llama al 612 345 678.", "Total: 612 345 678"]
+
+
+def test_a_national_phone_number_written_with_plus_alone_stays() -> None:
+    batch = _plus_engine().pseudonymize(["Total: 612+345+678 = ?"])
+    assert batch.texts == ("Total: 612+345+678 = ?",)
+
+
+def test_the_words_of_a_name_written_only_with_plus_are_not_linked() -> None:
+    engine = Pseudonymizer([DictionaryDetector(_PLUS_TERMS), RuleDetector()], person_tokens=True)
+    batch = engine.pseudonymize(["Ask Juan+Ruiz+Gil. Later Ruiz called."])
+    assert batch.texts == ("Ask [PERSON_1]. Later Ruiz called.",)
+
+
+def test_a_card_written_with_plus_after_a_phone_number_and_a_dash_is_replaced() -> None:
+    text = "Contacto: 612 345 678\u20134111+1111+1111+1111"
+    batch = _plus_engine().pseudonymize([text])
+    assert batch.texts == ("Contacto: [PHONE_1]\u2013[CREDIT_CARD_1]",)
+    assert _restored(batch) == [text]
+
+
+def test_a_term_written_with_plus_inside_an_address_is_absorbed_by_the_address() -> None:
+    # Found by the security review: the + joiner let the term cut the address, which slice 37
+    # now has absorb it; the term stays an entity, which the audit finds written with + too.
+    engine = Pseudonymizer(
+        [DictionaryDetector([Term("Project Falcon", "PROJECT")]), RuleDetector()]
+    )
+    text = "write to project+falcon@ops.example.org"
+    batch = engine.pseudonymize([text])
+    assert batch.texts == ("write to [EMAIL_1]",)
+    assert _restored(batch) == [text]
+    audit = audit_outbound({"x_note": "Project+Falcon"}, batch.mapping, min_length=3)
+    assert audit.leaked_entities == 1
+
+
 # A US SSN without hyphens as the value of a key that names it (slice 35) ----------------------
 
 

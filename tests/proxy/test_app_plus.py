@@ -1,5 +1,5 @@
-"""Values written with + for their spaces in a URL query or a form body, through the gateway, on
-both routes (slice 34).
+"""Values written with + for their spaces in a URL query or a form body (slice 34), and in prose or
+a log line (slice 36), through the gateway, on both routes.
 
 Each value is written in each place of the reproduction in the slice file, once as a tool result
 and once pasted into the user message. The upstream answer echoes every placeholder it received.
@@ -31,8 +31,11 @@ TERMS = [
 ]
 
 
-def _config(tmp_path: Path, *, ml: bool = False) -> Settings:
-    (tmp_path / "dictionary.yaml").write_text(yaml.safe_dump({"terms": TERMS}), encoding="utf-8")
+def _config(
+    tmp_path: Path, *, ml: bool = False, terms: list[dict[str, str]] | None = None
+) -> Settings:
+    dictionary = {"terms": TERMS if terms is None else terms}
+    (tmp_path / "dictionary.yaml").write_text(yaml.safe_dump(dictionary), encoding="utf-8")
     config = {"detection": {"dictionary": {"files": ["dictionary.yaml"]}, "ml": {"enabled": ml}}}
     path = tmp_path / "aliasgate.yaml"
     path.write_text(yaml.safe_dump(config), encoding="utf-8")
@@ -141,8 +144,20 @@ PLACES: list[tuple[str, Callable[[str, str], str]]] = [
     ("markdown-link", lambda k, v: f"[pagar](https://example.com/?{k}={_plus(v)})"),
     ("hash-route", lambda k, v: f"https://example.com/#/pay?{k}={_plus(v)}"),
 ]
-# A + in prose stays a +, so every value written there is sent.
+# In prose and in a log line the rules for numbers read a + between two letters or digits as a
+# space, and terms accept one between their words (slice 36): every value is replaced there but a
+# national phone number, which a sum could be, and, in prose, the SSN, whose keyword is missing.
 PROSE: Callable[[str, str], str] = lambda _, v: f"Datos: {_plus(v)} gracias"  # noqa: E731
+LOG_LINE: Callable[[str, str], str] = lambda k, v: f"level=info {k}={_plus(v)} status=ok"  # noqa: E731
+SENT_IN_PROSE = ("phone", "ssn")
+
+PROSE_PLACEMENTS = [
+    pytest.param(route, write(key, value), _plus(value), fragments, id=f"{place}-{name}-{route}")
+    for place, write in (("prose", PROSE), ("log-line", LOG_LINE))
+    for name, key, value, fragments in VALUES
+    if name != "phone" and not (place == "prose" and name == "ssn")
+    for route in ("openai", "anthropic")
+]
 
 
 def _openai(user: str, tool: str | None) -> tuple[str, dict[str, Any]]:
@@ -215,9 +230,31 @@ async def test_a_value_written_with_plus_in_a_query_or_a_form_body_does_not_reac
             assert restored in _answer(route, response)
 
 
+@pytest.mark.parametrize(("route", "text", "restored", "fragments"), PROSE_PLACEMENTS)
+async def test_a_value_written_with_plus_in_prose_or_a_log_line_does_not_reach_the_upstream(
+    make_client: ClientFactory,
+    upstream: respx.MockRouter,
+    route: str,
+    text: str,
+    restored: str,
+    fragments: tuple[str, ...],
+) -> None:
+    async with make_client() as client:
+        for user, tool in (("Summarise the page.", text), (f"Summarise this: {text}", None)):
+            response, sent = await _send(client, upstream, route, user, tool)
+            assert response.status_code == 200
+            assert not _reaches(fragments, sent)
+            assert restored in _answer(route, response)
+
+
+SENT_VALUES = [value for value in VALUES if value[0] in SENT_IN_PROSE]
+
+
 @pytest.mark.parametrize("route", ROUTES)
-@pytest.mark.parametrize(("name", "key", "value", "fragments"), VALUES, ids=[v[0] for v in VALUES])
-async def test_a_value_written_with_plus_in_prose_is_sent(
+@pytest.mark.parametrize(
+    ("name", "key", "value", "fragments"), SENT_VALUES, ids=[v[0] for v in SENT_VALUES]
+)
+async def test_a_national_phone_number_or_an_ssn_without_keyword_written_with_plus_in_prose_is_sent(
     make_client: ClientFactory,
     upstream: respx.MockRouter,
     route: str,
@@ -243,6 +280,54 @@ async def test_an_iban_written_with_plus_in_an_unread_field_fails_the_leak_audit
     assert response.status_code == 500
     assert "leak_audit_failed" in response.text  # the code, or Anthropic's message
     assert not upstream.calls
+
+
+@pytest.mark.parametrize("route", ROUTES)
+async def test_an_iban_written_with_plus_in_prose_in_an_unread_field_fails_the_leak_audit(
+    make_client: ClientFactory, upstream: respx.MockRouter, route: str
+) -> None:
+    path, body = ROUTES[route]("Pay to ES91 2100 0418 4502 0005 1332.", None)
+    note = "Datos: ES91+2100+0418+4502+0005+1332 gracias"
+    async with make_client() as client:
+        response = await client.post(path, json={**body, "x_note": note})
+    assert response.status_code == 500
+    assert "leak_audit_failed" in response.text
+    assert not upstream.calls
+
+
+@pytest.mark.parametrize("route", ROUTES)
+async def test_a_term_written_with_plus_inside_an_address_does_not_cut_it(
+    make_client: ClientFactory, upstream: respx.MockRouter, tmp_path: Path, route: str
+) -> None:
+    # Found by the security review: the + joiner let the term cut the address and the rest of it
+    # was sent ([PROJECT_1]@ops.example.org); slice 37 has the address absorb the term.
+    address = "project+falcon@ops.example.org"
+    falcon = _config(tmp_path, terms=[*TERMS, {"term": "Project Falcon", "type": "PROJECT"}])
+    text = f"write to {address}"
+    async with make_client(falcon) as client:
+        for user, tool in (("Summarise the page.", text), (f"Summarise this: {text}", None)):
+            response, sent = await _send(client, upstream, route, user, tool)
+            assert response.status_code == 200
+            assert not _reaches(("projectfalcon", "@ops.example"), sent)
+            assert address in _answer(route, response)
+
+
+@pytest.mark.ml
+@pytest.mark.parametrize(("route", "text", "restored", "fragments"), PROSE_PLACEMENTS)
+async def test_with_the_ml_layer_a_value_written_with_plus_in_prose_or_a_log_line_is_not_sent(
+    make_client: ClientFactory,
+    upstream: respx.MockRouter,
+    tmp_path: Path,
+    route: str,
+    text: str,
+    restored: str,
+    fragments: tuple[str, ...],
+) -> None:
+    pytest.importorskip("gliner")
+    async with make_client(_config(tmp_path, ml=True)) as client:
+        response, sent = await _send(client, upstream, route, f"Summarise this: {text}", None)
+    assert response.status_code == 200
+    assert not _reaches(fragments, sent)
 
 
 @pytest.mark.ml

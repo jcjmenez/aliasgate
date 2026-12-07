@@ -68,6 +68,35 @@ def test_pattern_matches_any_whitespace_between_tokens(tokens: list[str]) -> Non
     assert pattern.fullmatch("\n \t".join(tokens)) is not None
 
 
+# Slice 36: a + between the words of a term, as forms and logs write a space.
+
+
+@pytest.mark.parametrize(
+    "text", ["Juan+Ruiz+Gil", "Juan Ruiz+Gil", "JUAN+RUIZ+GIL", "juan+ruiz\ngil"]
+)
+def test_pattern_matches_a_plus_between_words(text: str) -> None:
+    assert build_term_pattern("Juan Ruiz Gil").fullmatch(text) is not None
+
+
+@pytest.mark.parametrize(
+    "text", ["Juan +Ruiz Gil", "Juan+ Ruiz Gil", "Juan++Ruiz Gil", "JuanRuiz Gil"]
+)
+def test_pattern_does_not_match_a_plus_next_to_a_space_or_two_of_them(text: str) -> None:
+    assert build_term_pattern("Juan Ruiz Gil").search(text) is None
+
+
+@given(
+    st.lists(st.text(alphabet="abcÉé+.(", min_size=1, max_size=5), min_size=1, max_size=4),
+    st.lists(st.sampled_from([" ", "\n\t", "+"]), min_size=3, max_size=3),
+)
+def test_pattern_matches_any_whitespace_run_or_a_plus_between_tokens(
+    tokens: list[str], joiners: list[str]
+) -> None:
+    pattern = build_term_pattern(" ".join(tokens))
+    joined = tokens[0] + "".join(j + t for j, t in zip(joiners, tokens[1:], strict=False))
+    assert pattern.fullmatch(joined) is not None
+
+
 # Slice 17: a whole term is never followed by 't and the end of a word.
 
 

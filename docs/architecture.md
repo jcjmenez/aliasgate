@@ -129,6 +129,17 @@ but phone numbers also read a text that holds a dash with each dash as a space, 
 value found in either reading once: a dash between two numbers separates them, so
 `612 345 678–4111 1111 1111 1111` gives the card, while a hyphen keeps the rule above (slice 32).
 
+The rules for numbers also read a text that holds a `+` between two ASCII letters or digits with
+each such `+` as a space, one character for one, and report a value found in either reading
+once, so a value copied out of a form or a URL is found in prose and in log lines too
+(`Wire it to ES91+2100+0418+4502+0005+1332`, `card=4111+1111+1111+1111`, `dni=12345678+Z`,
+slice 36). They read it with the dashes read either way, so a dash still separates two numbers
+(`612 345 678–4111+1111+1111+1111`). Phone numbers read only a `+` between two digits, and keep
+a number found so only when it starts with a plus sign (`tel=+34+612+345+678`): sums such as
+`612+345+678` would often read as national phone numbers. A US SSN written so is the form
+without hyphens (`SSN 078+05+1120`), found only as the paragraph below says. The decoded form
+(§4.6) keeps such a `+`, so the surface keeps it.
+
 Nine digits without hyphens (`078051120`, `078 05 1120`) are a US SSN only in a text that names
 an SSN keyword (`SSN`, `SSNs`, `SS#`, `social security`), anywhere in that text (slice 25), or,
 through `detect_keyed`, in a value whose key names an SSN (slice 35): the key holds such a
@@ -518,7 +529,8 @@ Given `texts[0..n)`:
    but write `-` and every hyphen and dash in it as one character class of all of them
    (`dashes.ANY_HYPHEN`, slice 30), ignore its invisible characters (slice 31) and read its
    characters written in another form as ASCII (slice 33; the decoded form, which is searched
-   too, holds neither), join with `\s+`, wrap in `terms.TERM_START`
+   too, holds neither), join with `(?:\s+|\+)`, any whitespace run or one `+` as forms write a
+   space (slice 36), wrap in `terms.TERM_START`
    (`(?<!\w)`) and `terms.TERM_END` (`(?!\w|['’]t(?!\w))`), compile with `re.IGNORECASE`. A
    whole term is thus never followed by a word character, nor by `'t` or `’t` that ends a word,
    so `Don` does not match in `Don't` and `Can` not in `can't`, while `Don's` and `Don.` still
@@ -608,7 +620,10 @@ def decode(text: str, *, json_only: bool = False, surface: bool = False) -> Deco
     inside a form body, two or more `key=value` pairs joined by `&` at the start of a token
     (`iban=ES91+2100+…&amount=10`), since that is where forms write a space as `+` (slice 34).
     Elsewhere a `+` stays: in prose, code, base64 and PEM blocks, and in the `key=value` pairs
-    separated by spaces that logs write (`user=ana+billing@mail.example.com`);
+    separated by spaces that logs write (`user=ana+billing@mail.example.com`). The rules for
+    numbers still read a `+` between two letters or digits there as a space, and the term
+    patterns one `+` between words, on their own (§3.2, §4.3 step 3, slice 36), so such a value
+    keeps its `+` in its surface;
   - each run of invisible characters, by nothing (slice 31): Unicode's default ignorable code
     points (`invisible.RANGES`, 4,174 code points in 17 ranges), the soft hyphen that
     hyphenation inserts, the zero-width space that pages put inside long strings, the zero-width
@@ -1104,6 +1119,7 @@ base URLs may carry a base path (§7).
 | The 670 decimal digits of other scripts, the full-width forms, the mathematical letters and digits, the letterlike letters and the Latin ligatures are read as ASCII in the decoded form, the full-width punctuation in every text; surfaces keep them, so a value restores as written; keys and term patterns read them as ASCII (slice 33) | The digits only; every character whose NFKC form differs; the full-width punctuation only in a text that holds a letter or a digit of the table or `＠`; one entity per form; surfaces read as ASCII | The provider's model reads these forms as the value, and the checksums and patterns of the rules read ASCII only: the reproduction forwarded 288 of 372 requests, the prototype none; the digits alone would leave 80 (identity numbers with a full-width or mathematical letter, names, an email with `＠`, a ligature); the table holds the forms people type and paste and nothing that reads differently once folded (`1º`, `…`); punctuation read only next to a letter would leave a term written with full-width dots; the gateway should hand back what it was given. Cost: a text with one, a Chinese or Japanese text with full-width punctuation included, runs every detector twice. |
 | A `+` between two letters or digits is also a space inside a URL query or a form body, whatever the level holds; such a value keeps its `+` in its surface and a placeholder of its own (slice 34) | The value of any `key=`; only after a `?`; every `+` between two letters or digits; one entity for the `+` form and the plain one | That is where form encoding defines `+` as a space: the reproduction forwarded 320 of 320 requests, the prototype the 32 written in prose; the `key=value` pairs of logs hold `+` that are not spaces (`user=ana+billing@…`); a form body without `?` is common in logs (64 left by the query alone); base64 secrets and PEM blocks hold `+`, and reading them as spaces would restore a key broken; a URL in the answer must keep its `+`, which one entity would lose when the plain form came first. Cost: a text whose query or form body holds such a `+` runs every detector twice. |
 | The dialect reports the key of each value inside an object, and the rules read a US SSN without hyphens in a value whose key names an SSN: the key holds an SSN keyword, or its words hold `ssn`, `ssns` or `social security` (slice 35) | A request-wide keyword; also the keys of a taxpayer number (`tin`, `tax_id`); only exact keys; any key above the value | The key is the context a reader sees: the reproduction forwarded 574 of 574 requests, with or without ML, the prototype only the 42 in tool schemas, which stay; a request-wide keyword would turn every nine-digit number of an agent with an `ssn` property into an SSN; a TIN is also an EIN, and an ITIN fails the SSN check; exact keys miss `customer_ssn` and `socialSecurityNumber`; a key above the value would take every number under an object named like an SSN. |
+| The rules for numbers also read a `+` between two letters or digits as a space, phone numbers only between two digits and in a number that starts with a plus sign; term patterns (dictionary, propagation, audit) accept a `+` between words; the decoded form, surfaces and keys do not change (slice 36) | The decoded form; every phone number; no phone number; only the value of a `key=`; the `+` read as a hyphen for the SSN; the dictionary alone | The reproduction forwarded 48 of 48 requests (40 with ML), the prototype none; a `+` read in the decoded form changes surfaces and would break a PEM key; sums of three or four three-digit groups often read as phone numbers (635 and 1,119 of 2,000), while check digits keep sums out of the other rules but one card in ten; an SSN read with hyphens would take 89% of sums grouped 3-2-4; the audit must find what detection finds. Cost: the rules for numbers run once more on a text with such a `+`, twice more on one that also holds a dash, the phone search once more on a text with one between two digits. |
 | An email, a secret or an IBAN that a span of a higher layer cuts absorbs it, the cut judged against the lowest-ranked span of the type, and the absorbed span stays an entity without an occurrence; a span that covers the whole value wins (slice 37) | The email and the secret alone; every rule type; always absorbing, as a URL does; comparing with the first span of the type; dropping the absorbed span | The reproduction forwarded 40 of 40 requests, with or without ML, the prototype none: a dictionary term inside an address or a key won and the rest was sent; these are the rule values that hold words (`GB82 WEST …` too); a term that covers the value forwards nothing and keeps the operator's type and alias variant; the other rule values hold no word, and their overlaps with each other are merged since slice 32; a term typed as the value (`EMAIL`) inside it would win against the first span of the type; on `main` the term was an entity, so the audit rejected a request that sent it alone in a field it does not read. |
 | Python | Go or Rust | The detection ecosystem (GLiNER, Presidio, transformers) is Python. Detection dominates latency, not the proxy. |
 | Starlette + httpx | LiteLLM plugin only | Independent correctness; adapter possible later. |
