@@ -7,6 +7,14 @@ change the configuration or the command line.
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-06
+
+Values written the way programs and keyboards write them. A card, an IBAN, a DNI, an SSN, an
+email or a dictionary term written with the digits of another script, with full-width forms,
+with mathematical letters or with a Latin ligature, and a value written with `+` for its spaces
+in a URL query or a form body, is found, replaced whole and restored as written. A text with
+such characters is read twice (see Changed).
+
 ### Fixed
 
 - A value written with other forms of its digits or letters was forwarded: a card, an IBAN, a
@@ -516,7 +524,8 @@ it has not run in production yet. Read the threat model before relying on it.
   offline), non-root, with no configuration inside.
 - Documentation: usage, deployment, architecture, threat model, evaluation.
 
-[Unreleased]: https://github.com/jcjmenez/aliasgate/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/jcjmenez/aliasgate/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/jcjmenez/aliasgate/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/jcjmenez/aliasgate/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/jcjmenez/aliasgate/compare/v0.14.0...v0.15.0
 [0.14.0]: https://github.com/jcjmenez/aliasgate/compare/v0.13.0...v0.14.0
