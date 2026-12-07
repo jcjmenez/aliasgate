@@ -28,20 +28,35 @@ code, docs, commits and pull requests in English.
 1. Read [docs/plan/README.md](../../../docs/plan/README.md) and the backlog item. Check that no
    open pull request is something this slice depends on; if one is, say so and offer to merge
    it first.
-2. No slice planned and no item named: probe the open backlog candidates through the gateway
-   with synthetic values (see 2), then ask which item comes next.
+2. No slice planned and no item named: probe every open backlog candidate
+   (`uv run python tools/leak_probe.py`, see 2), then ask which item comes next.
 
 ## 2. Reproduce (before writing anything)
 
-- Build the pseudonymizer once with `build_pseudonymizer(load_settings(...))`, pass it to
-  `create_app(settings, pseudonymizer=..., http_client=...)`, mock both upstreams with respx,
-  and send synthetic values (the table in docs/plan/README.md) in every form the item covers
-  times every route (pasted text, tool arguments, tool results, streaming).
-- Count what reaches the upstream: "main N leaks of M" is the number the slice must take to 0
-  (or to a stated remainder). Measure with ML too
-  (`HF_HUB_OFFLINE=1 uv run --extra ml ...`, `ALIASGATE_DETECTION__ML__ENABLED=true`).
-- Scripts live in the scratchpad and die with the session; record the numbers and the recipe in
-  the slice file, not only the script.
+- Probe with `tools/leak_probe.py`. It builds the gateway in process from real settings (the
+  default rules and a dictionary of two synthetic terms), mocks both upstreams with respx, sends
+  each candidate's synthetic forms in every place it names (pasted text, tool results, OpenAI
+  tool-call arguments and metadata, Anthropic tool inputs and input examples, tool schema
+  values) and counts, per place, the requests whose upstream body still lets a reader recover
+  the value:
+  ```bash
+  uv run python tools/leak_probe.py --list
+  uv run python tools/leak_probe.py <candidate>
+  HF_HUB_OFFLINE=1 uv run --extra ml python tools/leak_probe.py --ml <candidate>
+  ```
+  "main N leaks of M" is the number the slice must take to 0 (or to a stated remainder). A
+  leaked control (a form the gateway already finds) means the probe is broken: exit 1.
+- An item no candidate covers gets a `Candidate` in `tools/leak_probe.py` in the slice's pull
+  request (forms, places, folded fragments that alone identify each value, and a control), so
+  the reproduction stays runnable; `tests/test_leak_probe.py` checks that every candidate
+  builds and that the oracle can read every form as written.
+- To measure another tree (a prototype, or `main` while on the branch), run the probe of the
+  current checkout against that tree's code:
+  `git archive <ref> src | tar -x -C <scratch>`, then
+  `PYTHONPATH=<scratch>/src uv run --no-sync python tools/leak_probe.py <candidate>`.
+- What the probe does not cover (streaming answers, restoration, a new route) needs a scratchpad
+  script built the same way; record the numbers and the recipe in the slice file, not only the
+  script.
 - Prototype on a throwaway branch `proto-NN`. Commit the prototype there before switching
   branches: `git switch` carries uncommitted changes.
 - Stress the prototype's properties at 2,000 examples before writing "Changed by this slice":
@@ -71,9 +86,12 @@ code, docs, commits and pull requests in English.
 
 ## 5. Verify
 
-All of these, and report the numbers in the pull request:
+Commit the implementation first (the `fix:` or `feat:` commit of step 6; amend it later). The
+agents below work on commits, each in its own worktree with its own environment, so the main
+checkout stays usable and its uncommitted changes are invisible to them.
 
-- The four checks. Before committing a slice that adds a module, run ruff without its cache:
+- The four checks, here. Before committing a slice that adds a module, run ruff without its
+  cache:
   ```bash
   uv run ruff format --no-cache --check .
   uv run ruff check --no-cache .
@@ -81,38 +99,36 @@ All of these, and report the numbers in the pull request:
   uv run pytest --cov -m "not ml"
   ```
   Coverage is 100% (branch); keep it there.
-- ML tests: `uv sync --extra ml`, then `HF_HUB_OFFLINE=1 uv run pytest -m ml -q`. A plain
-  `uv sync` removes the extra again.
-- Stress every property the slice touches at 20,000 examples, with a throwaway plugin in the
-  scratchpad loaded with `-p` (put its directory on `PYTHONPATH`):
-  ```python
-  from hypothesis import settings
-
-  _init = settings.__init__
-
-  def _stress(self, *args, **kwargs):  # explicit @settings(max_examples=...) override profiles
-      kwargs["max_examples"] = 20_000
-      kwargs["deadline"] = None
-      _init(self, *args, **kwargs)
-
-  settings.__init__ = _stress
+- Then start the three project agents of `.claude/agents/` together (they run in the
+  background) and report their numbers in the pull request:
+  - **`verifier`** (Sonnet), with `BASE` = `main`'s commit, `HEAD` = the branch's commit, the
+    property tests the slice touches and the slice's leak-probe candidate. It stresses those
+    properties at 20,000 examples, runs the ML tests, compares the six evaluation reports of
+    docs/evaluation.md (three with ML) and the probe's counts on `main` and the branch, and
+    reports numbers only. Detection changes report before and after numbers (CONTRIBUTING.md).
+  - **`mutation-tester`** (Sonnet), with `HEAD`, the slice file's "Mutation" paragraph and the
+    slice's test files. It writes the mutants for `tools/mutants.py` and reports `KILLED` or
+    `SURVIVED` per mutant. A survivor needs a test or a stated reason (equivalent mutant).
+  - **`security-reviewer`** (Opus, read-only): save the diff with
+    `git diff main...HEAD > <scratchpad>/review.diff` and give it that path and the slice file.
+    It checks the hard rules of AGENTS.md and the invariants of docs/threat-model.md. Fix every
+    blocker before asking to push; answer every concern in the pull request.
+- After a fix that follows a finding, commit and run the agent concerned again on the new
+  commit.
+- By hand, without the agents: the stress plugin is in `.claude/agents/verifier.md`, and a
+  mutation run is (the file format is in the tool's docstring)
+  ```bash
+  uv run python tools/mutants.py <mutants.toml> --pytest-arg=-m --pytest-arg="not ml"
   ```
-- Mutation check every safety property: a scratchpad script with (name, file, old, new) tuples
-  applies one mutant, runs the slice's test files with `-x`, restores in `finally`, and reports
-  survivors. Anchors must match the code after `ruff format`. Keep a `.bak` copy and compare it
-  after the run. While it runs, start nothing else that imports `src`. A survivor needs a test
-  or a stated reason (equivalent mutant).
-- Evaluation: the six `python -m aliasgate.eval` commands of docs/evaluation.md (three with ML)
-  on `main` and on the branch, `--format json`, then compare. Detection changes report before
-  and after numbers (CONTRIBUTING.md).
-- The repro of step 2 again: the leak count after the fix.
+  In the main checkout, start nothing else that imports `src` while it runs; ML runs need
+  `uv sync --extra ml`, which a plain `uv sync` or `uv run` removes again.
 - Worst-case timing of any new scanning code on adversarial input. CI is about 4x slower than a
   local run, so keep timing bounds far from both cases.
 
 ## 6. Ship
 
-1. Set the slice status to `done` in docs/plan/README.md and README.md. Commit
-   `fix:` or `feat:` `<what users get> (slice NN)`.
+1. Set the slice status to `done` in docs/plan/README.md and README.md, in the `fix:` or
+   `feat:` commit `<what users get> (slice NN)` made at step 5 (amend it).
 2. Draft the pull request body in the scratchpad: what is new, deviations from the slice file
    with reasons, the acceptance checklist ticked, external facts verified with versions and
    date, verification numbers, notes for later slices.
