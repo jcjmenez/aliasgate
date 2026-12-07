@@ -1,0 +1,797 @@
+"""Count the requests whose upstream body still lets a reader recover a synthetic value.
+
+Usage: uv run python tools/leak_probe.py [CANDIDATE ...] [--ml] [--list] [--json]
+
+Each candidate is a set of synthetic values written in the forms a backlog item covers. The
+probe builds the gateway in process from real settings (the default rules and a dictionary of
+two synthetic terms), mocks both upstreams with respx, sends every form in every place the
+candidate names (pasted text, a tool result, OpenAI tool-call arguments and metadata, an
+Anthropic tool input and input examples, tool schema values) and reads what reaches the mocked
+upstream. A request leaks when the upstream body, read as `readings` reads it, still holds a
+fragment that identifies the value; a request the gateway rejects reaches no upstream and does
+not leak. Controls are the plain forms the gateway already finds: a control that leaks means the
+probe itself is broken, and the exit status is 1.
+
+With --ml the dictionary, the rules and the ML layer run, as in a deployment with the extra:
+`HF_HUB_OFFLINE=1 uv run --extra ml python tools/leak_probe.py --ml`.
+
+Nothing leaves the process: respx refuses any request that matches no mocked route.
+"""
+
+import argparse
+import asyncio
+import html
+import json
+import logging
+import re
+import sys
+import tempfile
+import unicodedata
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from dataclasses import dataclass
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote
+
+import httpx
+import respx
+import yaml
+
+from aliasgate.config import Settings, load_settings
+from aliasgate.engine import Pseudonymizer
+from aliasgate.factory import build_pseudonymizer
+from aliasgate.proxy.app import create_app
+
+CHAT = "/v1/chat/completions"
+MESSAGES = "/v1/messages"
+# Levels of escapes the oracle decodes in every string, after JSON itself.
+LEVELS = 4
+# The dictionary of every run: synthetic terms only.
+TERMS = (("Ana María López", "PERSON"), ("Logística Norte Sur S.L.", "ORG"))
+
+type Json = Any
+type Body = dict[str, Any]
+
+
+# --- The oracle ---------------------------------------------------------------------------------
+# An independent reading of what the provider's model could read. It shares no code with the
+# gateway, so a bug in the gateway's decoding cannot hide a leak from it.
+
+_JSON_ESCAPE = re.compile(re.escape(chr(92)) + r'(?:u([0-9a-fA-F]{4})|(["\\/bfnrt]))')
+_SIMPLE = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+_TAG_FIRST, _TAG_LAST = 0xE0020, 0xE007E
+# A number is also read in plain notation up to this exponent (`1e999999` stays as written).
+_PLAIN_DIGITS = 64
+# Default ignorable code points that are not format characters (Cf), which `fold` also removes.
+_IGNORABLE = frozenset(
+    {0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x3164, 0xFFA0}
+    | set(range(0x180B, 0x1810))
+    | set(range(0xFE00, 0xFE10))
+    | set(range(0xE0100, 0xE01F0))
+)
+# Cyrillic and Greek letters a reader takes for Latin ones.
+_LATIN_LOOKING = {
+    **dict.fromkeys(map(chr, (0x0410, 0x0430, 0x0391, 0x03B1)), "a"),
+    **dict.fromkeys(map(chr, (0x0412, 0x0392, 0x0432)), "b"),
+    **dict.fromkeys(map(chr, (0x0421, 0x0441, 0x03F9, 0x03F2)), "c"),
+    **dict.fromkeys(map(chr, (0x0501,)), "d"),
+    **dict.fromkeys(map(chr, (0x0415, 0x0435, 0x0395)), "e"),
+    **dict.fromkeys(map(chr, (0x041D, 0x0397, 0x04BB)), "h"),
+    **dict.fromkeys(map(chr, (0x0406, 0x0456, 0x0399, 0x03B9, 0x04C0)), "i"),
+    **dict.fromkeys(map(chr, (0x0408, 0x0458, 0x037F, 0x03F3)), "j"),
+    **dict.fromkeys(map(chr, (0x041A, 0x039A, 0x03BA)), "k"),
+    **dict.fromkeys(map(chr, (0x04CF,)), "l"),
+    **dict.fromkeys(map(chr, (0x041C, 0x039C)), "m"),
+    **dict.fromkeys(map(chr, (0x039D,)), "n"),
+    **dict.fromkeys(map(chr, (0x041E, 0x043E, 0x039F, 0x03BF)), "o"),
+    **dict.fromkeys(map(chr, (0x0420, 0x0440, 0x03A1, 0x03C1)), "p"),
+    **dict.fromkeys(map(chr, (0x0405, 0x0455)), "s"),
+    **dict.fromkeys(map(chr, (0x0422, 0x03A4)), "t"),
+    **dict.fromkeys(map(chr, (0x03BD,)), "v"),
+    **dict.fromkeys(map(chr, (0x0425, 0x0445, 0x03A7, 0x03C7)), "x"),
+    **dict.fromkeys(map(chr, (0x0423, 0x0443, 0x03A5, 0x04AE)), "y"),
+    **dict.fromkeys(map(chr, (0x0396,)), "z"),
+}
+
+
+def _unescape_json(text: str) -> str:
+    def one(match: re.Match[str]) -> str:
+        code, simple = match.groups()
+        return chr(int(code, 16)) if code is not None else _SIMPLE[simple]
+
+    joined = _JSON_ESCAPE.sub(one, text)
+    return joined.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+
+def decode(text: str) -> str:
+    """One level of escapes: JSON escapes, then character references, then percent escapes."""
+    return unquote(html.unescape(_unescape_json(text)))
+
+
+def _dropped(char: str) -> bool:
+    category = unicodedata.category(char)
+    return char.isspace() or category in ("Pd", "Cf", "Sm") or ord(char) in _IGNORABLE
+
+
+def fold(text: str) -> str:
+    """The text as a reader compares it: tag characters as ASCII, NFKC, every decimal digit as
+    ASCII, Latin-looking letters as Latin, no whitespace, hyphen, dash, math symbol (`+`) or
+    invisible character, case-folded."""
+    tags = "".join(
+        chr(ord(char) - 0xE0000) if _TAG_FIRST <= ord(char) <= _TAG_LAST else char for char in text
+    )
+    out = []
+    for char in unicodedata.normalize("NFKC", tags):
+        if unicodedata.category(char) == "Nd":
+            out.append(str(unicodedata.decimal(char)))
+        elif char in _LATIN_LOOKING:
+            out.append(_LATIN_LOOKING[char])
+        elif not _dropped(char):
+            out.append(char)
+    return "".join(out).casefold()
+
+
+@dataclass(frozen=True, slots=True)
+class _Number:
+    """A JSON number as the body writes it."""
+
+    raw: str
+
+
+def _texts(value: Json) -> Iterator[str]:
+    """Every string, key and number of a parsed body; numbers as written and in plain notation."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, _Number):
+        number = Decimal(value.raw)
+        plain = format(number, "f") if abs(number.adjusted()) <= _PLAIN_DIGITS else value.raw
+        yield from dict.fromkeys((value.raw, plain))
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield key
+            yield from _texts(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _texts(item)
+
+
+def readings(body: bytes) -> list[str]:
+    """Every string, key and number of a JSON body, folded, at each of `LEVELS` levels of
+    decoded escapes."""
+    parsed = json.loads(body, parse_int=_Number, parse_float=_Number, parse_constant=_Number)
+    views = []
+    for text in _texts(parsed):
+        for _ in range(LEVELS):
+            views.append(fold(text))
+            text = decode(text)
+    return views
+
+
+def recoverable(fragments: Iterable[str], body: bytes) -> bool:
+    """True when any fragment can be read in the body."""
+    views = readings(body)
+    return any(fragment in view for fragment in fragments for view in views)
+
+
+# --- Places -------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Place:
+    """Where a value goes in a request. `kind` says what `build` takes: a text, an object that
+    holds the value, or the properties of a tool schema. `build` returns None when the place
+    cannot hold it."""
+
+    name: str
+    route: str
+    kind: str
+    build: Callable[[Json], Body | None]
+
+
+def _openai(messages: list[dict[str, Any]], **fields: Any) -> Body:
+    return {"model": "gpt-example", "messages": messages, **fields}
+
+
+def _anthropic(messages: list[dict[str, Any]], **fields: Any) -> Body:
+    return {"model": "claude-example", "max_tokens": 64, "messages": messages, **fields}
+
+
+def _openai_call(arguments: str, result: str) -> list[dict[str, Any]]:
+    function = {"name": "lookup", "arguments": arguments}
+    call = {"id": "call_1", "type": "function", "function": function}
+    return [
+        {"role": "user", "content": "Look it up."},
+        {"role": "assistant", "content": None, "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "call_1", "content": result},
+    ]
+
+
+def _anthropic_use(tool_input: Json, result: str) -> list[dict[str, Any]]:
+    use = {"type": "tool_use", "id": "toolu_1", "name": "lookup", "input": tool_input}
+    outcome = {"type": "tool_result", "tool_use_id": "toolu_1", "content": result}
+    return [
+        {"role": "user", "content": "Look it up."},
+        {"role": "assistant", "content": [use]},
+        {"role": "user", "content": [outcome]},
+    ]
+
+
+def _openai_metadata(metadata: dict[str, Any]) -> Body | None:
+    """Metadata holds string values only, as the API takes them."""
+    if not all(isinstance(value, str) for value in metadata.values()):
+        return None
+    return _openai([{"role": "user", "content": "Hi"}], metadata=metadata)
+
+
+def _anthropic_examples(example: Json) -> Body:
+    tool = {
+        "name": "lookup",
+        "description": "Look up a customer.",
+        "input_schema": {"type": "object"},
+        "input_examples": [example],
+    }
+    return _anthropic([{"role": "user", "content": "Hi"}], tools=[tool])
+
+
+def _openai_schema(properties: dict[str, Any]) -> Body:
+    parameters = {"type": "object", "properties": properties}
+    tool = {"type": "function", "function": {"name": "lookup", "parameters": parameters}}
+    return _openai([{"role": "user", "content": "Hi"}], tools=[tool])
+
+
+def _anthropic_schema(properties: dict[str, Any]) -> Body:
+    tool = {"name": "lookup", "input_schema": {"type": "object", "properties": properties}}
+    return _anthropic([{"role": "user", "content": "Hi"}], tools=[tool])
+
+
+PLACES: dict[str, Place] = {
+    place.name: place
+    for place in (
+        Place("openai-text", "openai", "text", lambda t: _openai([{"role": "user", "content": t}])),
+        Place(
+            "anthropic-text",
+            "anthropic",
+            "text",
+            lambda t: _anthropic([{"role": "user", "content": t}]),
+        ),
+        Place("openai-tool-result", "openai", "text", lambda t: _openai(_openai_call("{}", t))),
+        Place(
+            "anthropic-tool-result",
+            "anthropic",
+            "text",
+            lambda t: _anthropic(_anthropic_use({}, t)),
+        ),
+        Place(
+            "openai-arguments",
+            "openai",
+            "object",
+            lambda o: _openai(_openai_call(json.dumps(o), "done")),
+        ),
+        Place("openai-metadata", "openai", "object", _openai_metadata),
+        Place(
+            "anthropic-input",
+            "anthropic",
+            "object",
+            lambda o: _anthropic(_anthropic_use(o, "done")),
+        ),
+        Place("anthropic-input-examples", "anthropic", "object", _anthropic_examples),
+        Place("openai-schema", "openai", "schema", _openai_schema),
+        Place("anthropic-schema", "anthropic", "schema", _anthropic_schema),
+    )
+}
+TEXT_PLACES = ("openai-text", "anthropic-text", "openai-tool-result", "anthropic-tool-result")
+OBJECT_PLACES = (
+    "openai-arguments",
+    "openai-metadata",
+    "anthropic-input",
+    "anthropic-input-examples",
+)
+SCHEMA_PLACES = ("openai-schema", "anthropic-schema")
+
+# How an object place holds a value under a key.
+SHAPES: dict[str, Callable[[str, Json], dict[str, Any]]] = {
+    "flat": lambda key, value: {key: value},
+    "nested": lambda key, value: {"customer": {"name": "x", key: value}},
+    "list": lambda key, value: {key: [value, "x"]},
+    "object-in-a-list": lambda key, value: {"people": [{key: value}]},
+}
+_LISTED = frozenset({"examples", "enum"})
+
+
+# --- Candidates ---------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Form:
+    """One way to write a value, and the folded fragments that alone identify it (any of them
+    readable in the upstream body is a leak). A control is a form the gateway already finds."""
+
+    name: str
+    value: str | int
+    fragments: tuple[str, ...]
+    control: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class Candidate:
+    """A backlog gap as a matrix: every form in every place, under every key in every shape for
+    object places, with every group of schema keywords for schema places."""
+
+    name: str
+    summary: str
+    forms: tuple[Form, ...]
+    places: tuple[str, ...] = TEXT_PLACES + OBJECT_PLACES
+    keys: tuple[str, ...] = ("note",)
+    shapes: tuple[str, ...] = ("flat",)
+    schema_keywords: tuple[tuple[str, ...], ...] = (("examples",),)
+
+
+@dataclass(frozen=True, slots=True)
+class Case:
+    """One request of a candidate's matrix."""
+
+    candidate: str
+    place: str
+    route: str
+    form: str
+    control: bool
+    fragments: tuple[str, ...]
+    body: Body
+
+
+def _schema(value: Json, keywords: tuple[str, ...]) -> dict[str, Any]:
+    schema: dict[str, Any] = {"type": "string"}
+    for keyword in keywords:
+        schema[keyword] = [value] if keyword in _LISTED else value
+    return schema
+
+
+def _bodies(candidate: Candidate, place: Place, value: Json) -> Iterator[Body | None]:
+    if place.kind == "text":
+        if isinstance(value, str):
+            yield place.build(value)
+    elif place.kind == "object":
+        for key in candidate.keys:
+            for shape in candidate.shapes:
+                yield place.build(SHAPES[shape](key, value))
+    else:
+        for key in candidate.keys:
+            for keywords in candidate.schema_keywords:
+                yield place.build({key: _schema(value, keywords)})
+
+
+def cases(candidate: Candidate) -> list[Case]:
+    """Every request of the candidate's matrix. Raise ValueError when a form is not readable
+    as written: the oracle could never count its leaks."""
+    built = []
+    for form in candidate.forms:
+        written = json.dumps({"value": form.value}).encode()
+        if not all(recoverable((fragment,), written) for fragment in form.fragments):
+            raise ValueError(f"{candidate.name}/{form.name}: a fragment is not readable")
+        for name in candidate.places:
+            place = PLACES[name]
+            for body in _bodies(candidate, place, form.value):
+                if body is not None:
+                    built.append(
+                        Case(
+                            candidate.name,
+                            name,
+                            place.route,
+                            form.name,
+                            form.control,
+                            form.fragments,
+                            body,
+                        )
+                    )
+    return built
+
+
+def _translate(text: str, digits: str) -> str:
+    return text.translate(str.maketrans("0123456789", digits))
+
+
+def _tags(text: str) -> str:
+    return "".join(chr(0xE0000 + ord(char)) for char in text)
+
+
+_SUPERSCRIPT = "".join(map(chr, (0x2070, 0xB9, 0xB2, 0xB3, *range(0x2074, 0x207A))))
+_SUBSCRIPT = "".join(map(chr, range(0x2080, 0x208A)))
+_CIRCLED = chr(0x24EA) + "".join(map(chr, range(0x2460, 0x2469)))
+_SHY, _ZWSP, _WJ = chr(0xAD), chr(0x200B), chr(0x2060)
+_CYRILLIC_A, _CYRILLIC_IE, _CYRILLIC_HA, _CYRILLIC_O = (
+    chr(0x410),
+    chr(0x415),
+    chr(0x425),
+    chr(0x43E),
+)
+_GREEK_ZETA, _CYRILLIC_SMALL_A = chr(0x396), chr(0x430)
+
+SSN_KEYS = (
+    "ssn", "SSN", "Ssn", "customer_ssn", "customerSSN", "ssn_number", "ssnNumber",
+    "social_security_number", "socialSecurityNumber", "SocialSecurityNumber",
+    "social-security-number", "Social Security Number", "social_security", "SSN#",
+)  # fmt: skip
+_SSN = ("078051120",)
+_CARD = ("41111111",)
+_IBAN = ("210004184502",)
+_DNI = ("12345678z",)
+_PHONE = ("612345678",)
+_PERSON = ("anamaría", "lópez")
+_ORG = ("nortesur",)
+_EMAIL = ("ana.vidal", "ortiz@example")
+_SSN_FORMS = (
+    Form("bare", "078051120", _SSN),
+    Form("spaced", "078 05 1120", _SSN),
+    Form("number", 219099999, ("219099999",)),
+    Form("hyphenated", "078-05-1120", _SSN, control=True),
+)
+
+
+def _both(name: str, plain: str, other: str, fragments: tuple[str, ...]) -> tuple[Form, Form]:
+    return Form(name, other, fragments), Form(f"{name}-control", plain, fragments, control=True)
+
+
+def _candidates() -> tuple[Candidate, ...]:
+    ssn, card, dni = "078-05-1120", "4111 1111 1111 1111", "12345678Z"
+    numbers = (("ssn", ssn, _SSN), ("card", card, _CARD), ("dni", dni, _DNI))
+    return (
+        Candidate(
+            "ssn-under-a-key",
+            "a US SSN without hyphens as the value of a key that names it (slice 35's matrix)",
+            _SSN_FORMS,
+            places=(*OBJECT_PLACES, "openai-schema"),
+            keys=SSN_KEYS,
+            shapes=tuple(SHAPES),
+            schema_keywords=(("examples", "default"),),
+        ),
+        Candidate(
+            "ssn-in-tool-schema",
+            "a US SSN in the default, examples, enum or const of a tool schema property",
+            _SSN_FORMS,
+            places=SCHEMA_PLACES,
+            keys=("ssn", "customer_ssn", "socialSecurityNumber"),
+            schema_keywords=(("default",), ("examples",), ("enum",), ("const",)),
+        ),
+        Candidate(
+            "plus-in-prose",
+            "a value written with + for its spaces in prose or a logfmt line",
+            (
+                *_both(
+                    "iban-prose",
+                    "Wire it to ES91 2100 0418 4502 0005 1332 today.",
+                    "Wire it to ES91+2100+0418+4502+0005+1332 today.",
+                    _IBAN,
+                ),
+                *_both(
+                    "card-logfmt",
+                    "level=info card=4111 1111 1111 1111 status=ok",
+                    "level=info card=4111+1111+1111+1111 status=ok",
+                    _CARD,
+                ),
+                *_both("phone-logfmt", "tel=+34 612 345 678", "tel=+34+612+345+678", _PHONE),
+                *_both("ssn-prose", "SSN 078 05 1120 on file.", "SSN 078+05+1120 on file.", _SSN),
+                *_both("dni-logfmt", "dni=12345678 Z ok=1", "dni=12345678+Z ok=1", _DNI),
+                *_both(
+                    "person-prose",
+                    "Ask Ana María López about it.",
+                    "Ask Ana+María+López about it.",
+                    _PERSON,
+                ),
+            ),
+        ),
+        Candidate(
+            "latin-looking-letters",
+            "a value with a Cyrillic or Greek letter that looks Latin",
+            (
+                *_both(
+                    "iban",
+                    "ES91 2100 0418 4502 0005 1332",
+                    _CYRILLIC_IE + "S91 2100 0418 4502 0005 1332",
+                    _IBAN,
+                ),
+                *_both("dni", dni, "12345678" + _GREEK_ZETA, _DNI),
+                *_both("nie", "X1234567L", _CYRILLIC_HA + "1234567L", ("x1234567l",)),
+                *_both("cif", "A58818501", _CYRILLIC_A + "58818501", ("a58818501",)),
+                *_both(
+                    "person",
+                    "Ana María López",
+                    _CYRILLIC_A + "na María López",
+                    _PERSON,
+                ),
+                *_both(
+                    "organisation",
+                    "Logística Norte Sur S.L.",
+                    "Logística N" + _CYRILLIC_O + "rte Sur S.L.",
+                    _ORG,
+                ),
+                *_both(
+                    "email",
+                    "ana.vidal@example.org",
+                    _CYRILLIC_SMALL_A + "na.vidal@example.org",
+                    ("ana.vidal", "vidal@example"),
+                ),
+            ),
+        ),
+        Candidate(
+            "hyphen-joined-numbers",
+            "a card or a US SSN joined to another number by a hyphen",
+            (
+                Form("card-after-phone", "612 345 678-4111 1111 1111 1111", _CARD),
+                Form("card-after-order", "Order 12345-4111 1111 1111 1111", _CARD),
+                Form("card-before-year", "4111 1111 1111 1111-2026", _CARD),
+                Form("ssn-after-phone", "612 345 678-078-05-1120", _SSN),
+                Form("ssn-after-reference", "Ref 9876-078-05-1120", _SSN),
+                Form("ssn-before-number", "078-05-1120-42", _SSN),
+                Form("card-control", "612 345 678, 4111 1111 1111 1111", _CARD, control=True),
+                Form("ssn-control", "Ref 9876, 078-05-1120", _SSN, control=True),
+            ),
+        ),
+        Candidate(
+            "email-with-a-dash",
+            "an email address with a dash or a minus sign inside it",
+            (
+                *(
+                    Form(f"dash-{code:04x}", f"ana.vidal{chr(code)}ortiz@example.org", _EMAIL)
+                    for code in (0x2012, 0x2013, 0x2014, 0x2212)
+                ),
+                Form("hyphen-control", "ana.vidal-ortiz@example.org", _EMAIL, control=True),
+            ),
+        ),
+        Candidate(
+            "invisible-for-a-space",
+            "an invisible character in place of a space between the words of a dictionary term",
+            (
+                Form("soft-hyphen", _SHY.join(("Ana", "María", "López")), _PERSON),
+                Form("zero-width-space", _ZWSP.join(("Ana", "María", "López")), _PERSON),
+                Form("word-joiner", _WJ.join(("Ana", "María", "López")), _PERSON),
+                Form("organisation", _ZWSP.join(("Logística", "Norte", "Sur S.L.")), _ORG),
+                Form("person-control", "Ana María López", _PERSON, control=True),
+                Form("organisation-control", "Logística Norte Sur S.L.", _ORG, control=True),
+            ),
+        ),
+        Candidate(
+            "tag-characters",
+            "a value written in Unicode tag characters, which some models read as ASCII",
+            tuple(
+                form
+                for name, plain, fragments in (
+                    ("ssn", ssn, _SSN),
+                    ("card", card, _CARD),
+                    ("iban", "ES91 2100 0418 4502 0005 1332", _IBAN),
+                    ("email", "ana.vidal@example.org", ("ana.vidal", "vidal@example")),
+                    ("dni", dni, _DNI),
+                )
+                for form in _both(name, plain, "Note: " + _tags(plain), fragments)
+            ),
+        ),
+        Candidate(
+            "superscript-circled-digits",
+            "a number written with superscript, subscript or circled digits",
+            (
+                *(
+                    Form(f"{name}-{style}", _translate(plain, digits), fragments)
+                    for name, plain, fragments in numbers
+                    for style, digits in (
+                        ("superscript", _SUPERSCRIPT),
+                        ("subscript", _SUBSCRIPT),
+                        ("circled", _CIRCLED),
+                    )
+                ),
+                *(
+                    Form(f"{name}-control", plain, fragments, control=True)
+                    for name, plain, fragments in numbers
+                ),
+            ),
+        ),
+    )
+
+
+CANDIDATES: dict[str, Candidate] = {candidate.name: candidate for candidate in _candidates()}
+
+
+# --- Running ------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Outcome:
+    """What one request did: the gateway's status, whether it reached the upstream and whether
+    the upstream body still lets a reader recover the value."""
+
+    case: Case
+    status: int
+    forwarded: bool
+    readable: bool
+
+    @property
+    def leaked(self) -> bool:
+        """The value reached the upstream in a form a reader recovers."""
+        return self.forwarded and self.readable
+
+    @property
+    def rejected(self) -> bool:
+        """The gateway sent nothing upstream."""
+        return not self.forwarded
+
+
+def settings_for(directory: Path, *, ml: bool) -> Settings:
+    """The probe's settings: default rules, the synthetic dictionary, the ML layer if asked."""
+    terms = [{"term": term, "type": kind} for term, kind in TERMS]
+    (directory / "dictionary.yaml").write_text(
+        yaml.safe_dump({"terms": terms}, allow_unicode=True), encoding="utf-8"
+    )
+    detection = {"dictionary": {"files": ["dictionary.yaml"]}, "ml": {"enabled": ml}}
+    path = directory / "aliasgate.yaml"
+    path.write_text(yaml.safe_dump({"detection": detection}), encoding="utf-8")
+    return load_settings(path, env={})
+
+
+def _openai_answer(request: httpx.Request) -> httpx.Response:
+    message = {"role": "assistant", "content": "ok"}
+    choice = {"index": 0, "message": message, "finish_reason": "stop"}
+    return httpx.Response(200, json={"id": "x", "object": "chat.completion", "choices": [choice]})
+
+
+def _anthropic_answer(request: httpx.Request) -> httpx.Response:
+    body = {
+        "id": "msg_1",
+        "type": "message",
+        "role": "assistant",
+        "content": [{"type": "text", "text": "ok"}],
+        "stop_reason": "end_turn",
+        "usage": {"input_tokens": 1, "output_tokens": 1},
+    }
+    return httpx.Response(200, json=body)
+
+
+async def run(
+    selected: Sequence[Case], settings: Settings, pseudonymizer: Pseudonymizer
+) -> list[Outcome]:
+    """Send every case through one in-process gateway with both upstreams mocked."""
+    openai = settings.upstreams.openai.base_url
+    anthropic = settings.upstreams.anthropic.base_url
+    outcomes = []
+    with respx.mock(assert_all_called=False, assert_all_mocked=True) as mock:
+        routes = {
+            "openai": mock.post(f"{openai}{CHAT}").mock(side_effect=_openai_answer),
+            "anthropic": mock.post(f"{anthropic}{MESSAGES}").mock(side_effect=_anthropic_answer),
+        }
+        paths = {"openai": CHAT, "anthropic": MESSAGES}
+        async with httpx.AsyncClient() as http_client:
+            app = create_app(settings, pseudonymizer=pseudonymizer, http_client=http_client)
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://probe.test") as gw:
+                for case in selected:
+                    route = routes[case.route]
+                    before = route.call_count
+                    response = await gw.post(paths[case.route], json=case.body)
+                    forwarded = route.call_count > before
+                    readable = forwarded and recoverable(
+                        case.fragments, route.calls.last.request.content
+                    )
+                    outcomes.append(Outcome(case, response.status_code, forwarded, readable))
+    return outcomes
+
+
+# --- Counting and the report --------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Counts:
+    """Requests, how many leaked the value and how many the gateway rejected."""
+
+    requests: int
+    leaked: int
+    rejected: int
+
+
+def count(outcomes: Iterable[Outcome]) -> Counts:
+    """Tally a group of outcomes."""
+    items = list(outcomes)
+    return Counts(
+        len(items),
+        sum(outcome.leaked for outcome in items),
+        sum(outcome.rejected for outcome in items),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class Summary:
+    """One candidate's counts: per place for the forms under test, in total, and for controls."""
+
+    candidate: str
+    places: dict[str, Counts]
+    total: Counts
+    controls: Counts
+
+
+def summarize(candidate: str, outcomes: Sequence[Outcome]) -> Summary:
+    """Group one candidate's outcomes by place, in the order the places first appear."""
+    own = [outcome for outcome in outcomes if outcome.case.candidate == candidate]
+    tested = [outcome for outcome in own if not outcome.case.control]
+    places = dict.fromkeys(outcome.case.place for outcome in tested)
+    return Summary(
+        candidate,
+        {place: count(o for o in tested if o.case.place == place) for place in places},
+        count(tested),
+        count(outcome for outcome in own if outcome.case.control),
+    )
+
+
+def render(summary: Summary, title: str) -> str:
+    """A plain-text table of one summary."""
+    lines = [f"{summary.candidate}: {title}"]
+    lines.append(f"  {'place':<28}{'leaked':>8}{'of':>8}{'rejected':>10}")
+    rows = [*summary.places.items(), ("total", summary.total), ("controls", summary.controls)]
+    for name, counts in rows:
+        lines.append(f"  {name:<28}{counts.leaked:>8}{counts.requests:>8}{counts.rejected:>10}")
+    return "\n".join(lines)
+
+
+def as_json(summary: Summary) -> dict[str, Any]:
+    """A summary as plain JSON data."""
+
+    def plain(counts: Counts) -> dict[str, int]:
+        return {"leaked": counts.leaked, "requests": counts.requests, "rejected": counts.rejected}
+
+    return {
+        "candidate": summary.candidate,
+        "places": {place: plain(counts) for place, counts in summary.places.items()},
+        "total": plain(summary.total),
+        "controls": plain(summary.controls),
+    }
+
+
+def probe(names: Sequence[str], settings: Settings, pseudonymizer: Pseudonymizer) -> list[Summary]:
+    """Run the named candidates through one gateway and summarize each."""
+    selected = [case for name in names for case in cases(CANDIDATES[name])]
+    outcomes = asyncio.run(run(selected, settings, pseudonymizer))
+    return [summarize(name, outcomes) for name in names]
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command line; exit 0 when every control was replaced, 1 otherwise or when the
+    gateway cannot be built, 2 on a usage error."""
+    parser = argparse.ArgumentParser(prog="leak_probe", description=__doc__.splitlines()[0])
+    parser.add_argument("candidates", nargs="*", help="candidates to run (default: all)")
+    parser.add_argument("--ml", action="store_true", help="also run the ML layer")
+    parser.add_argument("--list", action="store_true", help="list the candidates and exit")
+    parser.add_argument("--json", action="store_true", help="print JSON instead of tables")
+    args = parser.parse_args(argv)
+    if args.list:
+        for candidate in CANDIDATES.values():
+            print(f"{candidate.name}: {candidate.summary}")
+        return 0
+    names: list[str] = args.candidates or list(CANDIDATES)
+    unknown = [name for name in names if name not in CANDIDATES]
+    if unknown:
+        parser.error(f"unknown candidate: {', '.join(unknown)} (see --list)")
+    # Rejections log an error line each (counts only); keep the report readable.
+    logger = logging.getLogger("aliasgate")
+    level = logger.level
+    logger.setLevel(logging.CRITICAL)
+    try:
+        with tempfile.TemporaryDirectory(prefix="leak-probe-") as directory:
+            settings = settings_for(Path(directory), ml=args.ml)
+            try:
+                pseudonymizer = build_pseudonymizer(settings)
+            except RuntimeError as exc:
+                print(f"leak_probe: cannot build the gateway: {exc}", file=sys.stderr)
+                return 1
+            summaries = probe(names, settings, pseudonymizer)
+    finally:
+        logger.setLevel(level)
+    if args.json:
+        print(json.dumps([as_json(summary) for summary in summaries], indent=2))
+    else:
+        titles = {name: CANDIDATES[name].summary for name in names}
+        print("\n\n".join(render(summary, titles[summary.candidate]) for summary in summaries))
+    broken = [summary.candidate for summary in summaries if summary.controls.leaked]
+    if broken:
+        print(f"leak_probe: a control leaked in {', '.join(broken)}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
