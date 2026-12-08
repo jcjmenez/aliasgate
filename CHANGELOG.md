@@ -7,6 +7,13 @@ change the configuration or the command line.
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-08
+
+Values that their surroundings used to hide. A US SSN without hyphens as the value of a key that
+names it (`{"ssn": "078051120"}`), a value written with `+` for its spaces in prose or a log
+line (`card=4111+1111+1111+1111`, `Ana+María+López`), and an email address, a private key or an
+IBAN with a dictionary term inside it are found and replaced whole.
+
 ### Fixed
 
 - A US SSN without hyphens as the value of an object key that names it was forwarded: tool-call
@@ -547,7 +554,8 @@ it has not run in production yet. Read the threat model before relying on it.
   offline), non-root, with no configuration inside.
 - Documentation: usage, deployment, architecture, threat model, evaluation.
 
-[Unreleased]: https://github.com/jcjmenez/aliasgate/compare/v0.17.0...HEAD
+[Unreleased]: https://github.com/jcjmenez/aliasgate/compare/v0.18.0...HEAD
+[0.18.0]: https://github.com/jcjmenez/aliasgate/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/jcjmenez/aliasgate/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/jcjmenez/aliasgate/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/jcjmenez/aliasgate/compare/v0.14.0...v0.15.0
