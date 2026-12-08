@@ -323,6 +323,80 @@ def test_absorb_replaces_each_group_with_a_url_by_one_url_span(spans: list[Span]
     assert absorbed == sorted(absorbed, key=lambda span: (span.start, span.end))
 
 
+# Absorbed only when a higher layer cuts the value (slice 37) ------------------------------------
+
+
+def _email(start: int, end: int) -> Span:
+    return Span(start, end, "EMAIL", 1.0, "rules", 60, None)
+
+
+def _term(start: int, end: int, entity_type: str = "ORG") -> Span:
+    return Span(start, end, entity_type, 1.0, "dictionary", 80, None)
+
+
+def test_a_dictionary_span_inside_an_email_is_absorbed_by_the_email() -> None:
+    email, term = _email(5, 35), _term(15, 25)
+    assert absorb_overlaps([term, email], "EMAIL", only_when_cut=True) == [email]
+
+
+def test_a_dictionary_span_that_starts_before_an_email_is_absorbed_over_both() -> None:
+    term, email = _term(0, 10), _email(5, 35)
+    assert absorb_overlaps([term, email], "EMAIL", only_when_cut=True) == [_email(0, 35)]
+
+
+@pytest.mark.parametrize(("start", "end"), [(5, 35), (0, 40)], ids=["equal", "wider"])
+def test_a_dictionary_span_that_covers_the_email_is_left_to_win(start: int, end: int) -> None:
+    email, term = _email(5, 35), _term(start, end, "PERSON")
+    assert absorb_overlaps([email, term], "EMAIL", only_when_cut=True) == [term, email]
+
+
+def test_a_group_whose_winner_does_not_outrank_the_email_is_left_as_it_is() -> None:
+    email, card = _email(0, 30), Span(10, 45, "CREDIT_CARD", 1.0, "rules", 60, None)
+    assert absorb_overlaps([card, email], "EMAIL", only_when_cut=True) == [email, card]
+
+
+def test_a_dictionary_span_of_the_same_type_inside_the_value_is_absorbed_without_its_link() -> None:
+    email, term = _email(0, 32), Span(10, 32, "EMAIL", 1.0, "dictionary", 80, "dictionary:1")
+    assert absorb_overlaps([email, term], "EMAIL", only_when_cut=True) == [
+        Span(0, 32, "EMAIL", 1.0, "dictionary", 80, None)
+    ]
+
+
+def test_without_only_when_cut_a_covering_term_is_absorbed_as_before() -> None:
+    email, term = _email(5, 35), _term(5, 35, "PERSON")
+    assert absorb_overlaps([term, email], "EMAIL") == [email]
+
+
+@given(_MIXED_SPANS, st.randoms(use_true_random=False))
+def test_absorbing_only_when_cut_does_not_depend_on_the_order_of_the_input(
+    spans: list[Span], rng: random.Random
+) -> None:
+    shuffled = list(spans)
+    rng.shuffle(shuffled)
+    assert absorb_overlaps(shuffled, "EMAIL", only_when_cut=True) == absorb_overlaps(
+        spans, "EMAIL", only_when_cut=True
+    )
+
+
+@given(_MIXED_SPANS)
+def test_absorbing_only_when_cut_absorbs_exactly_the_groups_a_higher_layer_cuts(
+    spans: list[Span],
+) -> None:
+    absorbed = absorb_overlaps(spans, "EMAIL", only_when_cut=True)
+    for group in _groups(spans):
+        emails = [span for span in group if span.entity_type == "EMAIL"]
+        winner = min(group, key=_order_key)
+        start, end = min(s.start for s in group), max(s.end for s in group)
+        covers = winner.start == start and winner.end == end
+        cut = bool(emails) and not covers and winner.priority > min(s.priority for s in emails)
+        if cut:
+            inside = [span for span in absorbed if start <= span.start and span.end <= end]
+            assert [(s.start, s.end, s.entity_type) for s in inside] == [(start, end, "EMAIL")]
+        else:
+            assert all(span in absorbed for span in group)
+    assert absorbed == sorted(absorbed, key=lambda span: (span.start, span.end))
+
+
 # Merging overlapping member spans (slice 32) ---------------------------------------------------
 
 

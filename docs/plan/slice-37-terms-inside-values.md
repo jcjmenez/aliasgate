@@ -43,6 +43,21 @@ merged) is rebased on this one (decision taken with the maintainer on 2026-12-08
    as a URL does, which would turn such an address into `[EMAIL_1]` and change
    `test_dictionary_beats_rules_on_overlap`.
 
+## Decisions taken with the maintainer after the security review (2026-12-08)
+
+4. **A span of the value's own type inside it is absorbed too.** The winner is compared with the
+   lowest-ranked span of the type in the group, not with the first: a dictionary term typed
+   `EMAIL` or `SECRET` inside a rule value of that type (`quintanova.example.com` as `EMAIL` in
+   `ana.ortiz@quintanova.example.com`) is the group's winner and its first span of the type, so
+   comparing with the first left the local part to be sent. Rejected: leaving it as on `main`.
+5. **An absorbed span stays an entity, without an occurrence.** A dictionary term (or literal)
+   that a value absorbs is recorded in the mapping, numbered in the order of the text, audited
+   and propagated, but replaced only as part of the value around it, as a name token can be an
+   entity without an occurrence (architecture §4.3). On `main` the term was an entity, so the
+   audit rejected a request that sent it alone in a field the gateway does not read; without
+   this, the branch would forward that request. Rejected: accepting it, as a URL has done since
+   slice 25.
+
 ## Decisions made while writing this spec
 
 These follow from the decisions above or from the existing contracts. They are binding.
@@ -50,21 +65,25 @@ These follow from the decisions above or from the existing contracts. They are b
 - **Absorbed only when cut by a higher layer.** `resolve.absorb_overlaps` gets a keyword-only
   `only_when_cut: bool = False`. With it, a group of overlapping spans that holds a span of the
   type is replaced by one span of that type over the group only when the group's first span in
-  resolution order has a higher priority than the group's first span of the type, and does not
-  cover the whole group. Every other group is returned as it is: a group the value would win
-  anyway, a group whose winner covers it, and a group of rule spans only, which `merge_overlaps`
-  still merges as slice 32 decided. With `only_when_cut=False` the function is what it is today,
-  so a URL absorbs as before.
+  resolution order has a higher priority than one of the group's spans of the type (decision 4),
+  and does not cover the whole group. Every other group is returned as it is: a group the value
+  would win anyway, a group whose winner covers it, and a group of rule spans only, which
+  `merge_overlaps` still merges as slice 32 decided. With `only_when_cut=False` the function is
+  what it is today, so a URL absorbs as before.
 - **The engine.** After the URL groups, the engine absorbs, in this order, the groups of `SECRET`,
   `EMAIL` and `IBAN` with `only_when_cut=True`, then merges the rule spans of numbers and resolves
   the overlaps (§3.3). A URL that holds an email or a secret has absorbed it already.
 - **The span over a group** is built as for a URL: the score, source and priority of the group's
   first span of the type, and its link only when it covers the group.
-- **The absorbed term.** Inside the value it is part of the value's surface and is not an entity
-  of its own there. Elsewhere in the request it is detected as before, so `Quintanova` alone and
-  `ana.ortiz@quintanova.example.com` give `[ORG_1]` and `[EMAIL_1]`.
+- **The absorbed term** (decision 5). Inside the value it is part of the value's surface. It is
+  also an entity of its own, assigned where it starts among the text's spans (after a resolved
+  span that starts at the same place), so `ana.ortiz@quintanova.example.com and Globex, then
+  Quintanova` gives `[EMAIL_1] and [ORG_2], then [ORG_1]`, as numbering on `main` would.
+  `_detect` returns the resolved spans and these spans: those of a higher layer than the rules
+  that the `SECRET`, `EMAIL` and `IBAN` passes removed.
 - **Propagation, name linking and the audit** do not change: they come after resolution, skip a
-  range that a resolved span covers, and audit the surface of the value, now the whole address.
+  range that a resolved span covers, audit the surface of the value, now the whole address, and
+  search for the absorbed term as for any entity.
 - **What stays as written.** A term that cuts a card, a phone number, a Spanish identifier or an
   IP address (none holds a word); a term inside a URL with `URL` disabled (the URL is no span).
 - **Cost.** Three more linear passes over the spans of a text.
@@ -111,6 +130,34 @@ Other findings:
 - **The evaluation corpora** give identical reports with the rules (no dictionary of the
   corpora holds a word of an address there).
 
+## Decisions made while implementing
+
+None changes the specification. Recorded for the pull request:
+
+- **Found by the security review: decisions 4 and 5** above. The first version compared the
+  winner with the group's first span of the type and dropped the absorbed spans; the property of
+  `tests/test_resolve.py` now states the lowest-ranked span, and tests cover a term of the value's
+  own type, the audit of an absorbed term (also through the gateway) and its numbering.
+- **Other review notes**: a test of a term with digits that cuts a phone number beside the card;
+  the threat model names that gap (risk 1); the `Pseudonymizer` docstring names the new groups;
+  architecture §4.3 step 1 names the groups and the absorbed spans step 2 keeps.
+- **Recorded, not changed (second review)**: an absorbed entity's number shows the provider that
+  the value held it (`[EMAIL_1] and [ORG_2], then [ORG_1]`: `[ORG_1]` came first, unseen, so it
+  was inside the address), which reveals less than `main` (`ana.ortiz@[ORG_1].example.com`);
+  threat model risk 7 says so. An ML span, or a rule span of another type, that a cut group
+  absorbs is neither an occurrence nor an entity: its text is replaced as part of the value, and
+  only the audit of unread fields stops searching for it. A term inside a URL is not kept as an
+  entity either (slice 25; backlog §9).
+- A group whose only higher-ranked span is another rule value (an email and a card) is still left
+  to the resolution and to the merging of numbers, as on `main`.
+- **Mutation: 12 of 12 killed** on the final code, once
+  `test_a_value_absorbed_with_a_term_that_sticks_out_leaves_no_entity_of_its_own` was added: with
+  absorbed spans of any priority, the address whose span a term widened (`ana@example.com Corp`
+  with the term `example.com Corp`) became an entity of its own too, and the next address got
+  `[EMAIL_3]`.
+- **Cost**: 40,000 characters of addresses that each hold a term take 0.03 s through the engine
+  with the dictionary and the rules.
+
 ## Dependencies to add
 
 None.
@@ -124,8 +171,9 @@ None.
 | `tools/leak_probe.py`, `.claude/skills/slice/SKILL.md` | change: the third term, the candidate |
 | `tests/test_resolve.py`, `tests/test_engine.py` | change: new tests |
 | `tests/proxy/test_app_terms_inside_values.py` | create |
-| `docs/architecture.md` | change: §3.3, §10 |
-| `docs/usage.md` | change: §6 (the dictionary beats rules, but inside a value) |
+| `docs/architecture.md` | change: §3.3, §4.3 steps 1 and 2, §10 |
+| `docs/usage.md` | change: §5 (the dictionary beats rules, but inside a value) |
+| `docs/threat-model.md` | change: risk 1 (a term with digits that cuts a number), risk 7 |
 | `docs/plan/README.md`, `docs/plan/backlog.md`, `README.md` | change: status, backlog §9 |
 | `CHANGELOG.md` | change: `Unreleased` entry |
 
@@ -147,7 +195,7 @@ Nothing else changes.
 
 - §3.3 step 1: after the URL paragraph, a paragraph: then (slice 37) each group that holds a
   `SECRET`, an `EMAIL` or an `IBAN` span and whose first span in the order of step 2 has a higher
-  priority than the group's first span of that type, and does not cover the whole group, becomes
+  priority than one of the group's spans of that type, and does not cover the whole group, becomes
   one span of that type over the group, built as a URL group; a dictionary term inside an address,
   a key or an IBAN (`juan.perez@acme.example.com` with `ACME`) would otherwise win, and the rest
   of the value would be forwarded; a term that covers the whole value keeps it. The last
@@ -161,7 +209,7 @@ Nothing else changes.
 
 ### Documentation
 
-- `docs/usage.md` §6, the paragraph on dictionary terms: "a dictionary match also beats a rule or
+- `docs/usage.md` §5, the paragraph on dictionary terms: "a dictionary match also beats a rule or
   the ML model on the same text" gains: "but a term inside an email address, a secret or an IBAN
   is replaced with it, as the value (`juan.perez@acme.example.com` becomes `[EMAIL_1]` with
   `ACME` in the dictionary); a term that is the whole address keeps its own type".
@@ -203,6 +251,10 @@ None.
 - An address listed as a `PERSON` term keeps `[PERSON_1]`, and as an alias of a person keeps the
   alias variant (`[PERSON_1_B]`).
 - A term that cuts a card or a phone number gives what it gives today.
+- A term of the value's own type inside it (`quintanova.example.com` as `EMAIL`, `Quintanova` as
+  `SECRET` inside an `sk-` token) is absorbed too (decision 4).
+- An absorbed term is an entity: the audit reports it alone in an unread field, and it takes its
+  number in the order of the text (decision 5).
 
 `tests/proxy/test_app_terms_inside_values.py`, both routes:
 
@@ -210,12 +262,16 @@ None.
   the upstream, and the answer restores it as written.
 - The audit: an unknown top-level `x_note` holding the address with the term, with the address
   in the user message, is rejected with 500 `leak_audit_failed`.
+- The audit: an unknown top-level `x_note` holding the absorbed term alone, with the address in
+  the user message, is rejected with 500 `leak_audit_failed` (decision 5).
 - `ml`-marked, with the ML layer on: the forms do not reach the upstream.
 
 Mutation: in turn, drop each of `SECRET`, `EMAIL` and `IBAN` from the engine's loop; absorb every
 group (`only_when_cut=False` in the loop); drop the coverage test (absorb a group whose winner
-covers it); drop the priority test (absorb a group of rule spans only); keep the winner's link when
-it does not cover the group. Confirm that a test fails each time.
+covers it); drop the priority test (absorb a group of rule spans only); compare the winner with the
+group's first span of the type instead of its lowest-ranked one; keep the winner's link when it
+does not cover the group; drop the absorbed spans instead of returning them as entities. Confirm
+that a test fails each time.
 
 ## Acceptance checklist
 

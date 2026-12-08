@@ -198,6 +198,16 @@ Input: all spans for one text. Output: a list of non-overlapping spans sorted by
    span covers the whole group. Other groups are unchanged. With `URL` enabled, a dictionary
    term inside a URL, or a value that starts inside it and goes on after it, would otherwise
    make the URL lose, and the values the rule detector dropped inside it would be forwarded.
+   Then (slice 37), with `only_when_cut`, each group that holds a `SECRET`, then an `EMAIL`,
+   then an `IBAN` span, and whose first span in the order of step 2 has a higher priority than
+   one of the group's spans of that type and does not cover the whole group, becomes one span of
+   that type over the group, built as a URL group. These values hold words: a dictionary term
+   inside an address, a key or an IBAN (`juan.perez@acme.example.com` with `ACME`,
+   `GB82 WEST …` with `West`) would otherwise win, and the rest of the value would be forwarded.
+   A group the value wins anyway, a group of rule spans only, and a group whose winner covers it
+   (an address the operator lists as a person, or as an alias of one) are unchanged. The spans
+   of a higher layer than the rules that such a group absorbed are still recorded as entities,
+   without an occurrence (§4.3 step 2), so the audit and propagation search for them as on `main`.
    After that (`merge_overlaps`, slice 32), each group of rule spans (priority 60) of type
    `PHONE`, `CREDIT_CARD`, `IBAN`, `NATIONAL_ID` or `TAX_ID` that overlap one another becomes one
    span over the group, with the type, score, source and priority of its first span in the order
@@ -214,7 +224,8 @@ Input: all spans for one text. Output: a list of non-overlapping spans sorted by
    overlap when `a.start < b.end and b.start < a.end`.
 4. Return accepted spans sorted by `start`.
 
-Apart from URL groups and overlapping rule spans of numbers, there is no merging and no trimming. A lower-priority span that
+Apart from URL groups, the secret, email and IBAN groups a higher layer cuts, and overlapping rule
+spans of numbers, there is no merging and no trimming. A lower-priority span that
 partially overlaps a higher-priority one is discarded entirely.
 
 ## 4. Pseudonymisation engine (`engine.py`)
@@ -378,14 +389,18 @@ Given `texts[0..n)`:
 
 1. **Detect.** For each text, run every detector, on the text and on its decoded form (§4.6),
    concatenate the spans, drop allow-listed spans and the role-word and tool-name spans of
-   contextual detectors (section 3.2), absorb URL groups and resolve overlaps (section 3.3).
+   contextual detectors (section 3.2), absorb URL groups, then the secret, email and IBAN groups
+   that a higher layer cuts, keeping the spans those absorbed for step 2, and resolve overlaps
+   (section 3.3).
 2. **Collect entities and assign placeholders.** Walk the texts in order and the resolved spans
    by `start`. For each span compute the key; the first time a key is seen, record the entity
    `(key, entity_type, surface)` and assign it `[TYPE_N]`, where `N` is the next unused number
    for that type, or, for a span with a link, the placeholder the link's group gives it
    (section 4.2). A span's surface is the decoded form of its range (§4.6). Numbers and variant
    letters therefore follow the order of first
-   **detection** or, for a name token, name part, distinctive word or bare name that nobody
+   **detection** or, for a span that a secret, an email or an IBAN absorbed (§3.3, slice 37),
+   which is walked where it starts among the text's spans and recorded but is not an occurrence,
+   of that absorption, or, for a name token, name part, distinctive word or bare name that nobody
    detected, the order of its first occurrence on its own once its person or organisation exists
    (step 2b). Propagation (step 3) never influences them.
    `LITERAL` spans keep their exact key and ignore links.
@@ -1089,6 +1104,7 @@ base URLs may carry a base path (§7).
 | The 670 decimal digits of other scripts, the full-width forms, the mathematical letters and digits, the letterlike letters and the Latin ligatures are read as ASCII in the decoded form, the full-width punctuation in every text; surfaces keep them, so a value restores as written; keys and term patterns read them as ASCII (slice 33) | The digits only; every character whose NFKC form differs; the full-width punctuation only in a text that holds a letter or a digit of the table or `＠`; one entity per form; surfaces read as ASCII | The provider's model reads these forms as the value, and the checksums and patterns of the rules read ASCII only: the reproduction forwarded 288 of 372 requests, the prototype none; the digits alone would leave 80 (identity numbers with a full-width or mathematical letter, names, an email with `＠`, a ligature); the table holds the forms people type and paste and nothing that reads differently once folded (`1º`, `…`); punctuation read only next to a letter would leave a term written with full-width dots; the gateway should hand back what it was given. Cost: a text with one, a Chinese or Japanese text with full-width punctuation included, runs every detector twice. |
 | A `+` between two letters or digits is also a space inside a URL query or a form body, whatever the level holds; such a value keeps its `+` in its surface and a placeholder of its own (slice 34) | The value of any `key=`; only after a `?`; every `+` between two letters or digits; one entity for the `+` form and the plain one | That is where form encoding defines `+` as a space: the reproduction forwarded 320 of 320 requests, the prototype the 32 written in prose; the `key=value` pairs of logs hold `+` that are not spaces (`user=ana+billing@…`); a form body without `?` is common in logs (64 left by the query alone); base64 secrets and PEM blocks hold `+`, and reading them as spaces would restore a key broken; a URL in the answer must keep its `+`, which one entity would lose when the plain form came first. Cost: a text whose query or form body holds such a `+` runs every detector twice. |
 | The dialect reports the key of each value inside an object, and the rules read a US SSN without hyphens in a value whose key names an SSN: the key holds an SSN keyword, or its words hold `ssn`, `ssns` or `social security` (slice 35) | A request-wide keyword; also the keys of a taxpayer number (`tin`, `tax_id`); only exact keys; any key above the value | The key is the context a reader sees: the reproduction forwarded 574 of 574 requests, with or without ML, the prototype only the 42 in tool schemas, which stay; a request-wide keyword would turn every nine-digit number of an agent with an `ssn` property into an SSN; a TIN is also an EIN, and an ITIN fails the SSN check; exact keys miss `customer_ssn` and `socialSecurityNumber`; a key above the value would take every number under an object named like an SSN. |
+| An email, a secret or an IBAN that a span of a higher layer cuts absorbs it, the cut judged against the lowest-ranked span of the type, and the absorbed span stays an entity without an occurrence; a span that covers the whole value wins (slice 37) | The email and the secret alone; every rule type; always absorbing, as a URL does; comparing with the first span of the type; dropping the absorbed span | The reproduction forwarded 40 of 40 requests, with or without ML, the prototype none: a dictionary term inside an address or a key won and the rest was sent; these are the rule values that hold words (`GB82 WEST …` too); a term that covers the value forwards nothing and keeps the operator's type and alias variant; the other rule values hold no word, and their overlaps with each other are merged since slice 32; a term typed as the value (`EMAIL`) inside it would win against the first span of the type; on `main` the term was an entity, so the audit rejected a request that sent it alone in a field it does not read. |
 | Python | Go or Rust | The detection ecosystem (GLiNER, Presidio, transformers) is Python. Detection dominates latency, not the proxy. |
 | Starlette + httpx | LiteLLM plugin only | Independent correctness; adapter possible later. |
 | Reject unknown endpoints and uninspectable content | Forward unchanged | Fail closed is the only safe default for this product. |

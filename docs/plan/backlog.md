@@ -160,6 +160,18 @@ forwards the 42 in tool schemas, which it leaves. Still open after it:
   `tax_id`, `order_id`), under an object named like an SSN (`{"ssn": {"value": …}}`), or in the
   `examples`, `default`, `enum` or `const` of a tool schema property.
 
+**A dictionary term inside an email, a secret or an IBAN cut into
+[slice 37](slice-37-terms-inside-values.md)** (2026-12-08), found by the security review of
+slice 36. A dictionary span outranks a rule span, so a term inside a value won and the rest of the
+value was forwarded (`juan.perez@[ORG_1].example.com`). The leak probe's
+`term-inside-email-or-secret` candidate, three addresses, a PEM key and an `sk-` token with a term
+inside, forwarded the value in 40 of 40 requests, with or without the ML layer; slice 37 has such a
+value absorb the term, unless the term covers it: the prototype forwards none. Still open after
+it: a term with digits that cuts a card or a phone number (`Lote 4111` in
+`Lote 4111 1111 1111 1111`); and, with `URL` enabled, a term that a URL absorbs is no entity, so
+the audit does not search for it in a field the gateway does not read (slice 37 keeps the terms
+an email, a secret or an IBAN absorbs).
+
 [Slice 30](slice-30-dashes.md) (2026-12-04) also finds an IBAN written with a hyphen before every
 group, and a card or an SSN right after a word and a hyphen, or followed by one
 (`SSN-078-05-1120`, `Visa-4111111111111111`), which the rules took for part of a longer number.

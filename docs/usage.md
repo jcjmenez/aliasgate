@@ -275,9 +275,13 @@ characters are read as ASCII. An alias that differs from its term only in case, 
 hyphens, dashes, invisible characters or such forms is an error, since the term already matches
 it. Where
 several terms match at one position, the longest wins; a dictionary match also beats a rule or
-the ML model on the same text. The same term with two types, in one file or across files, is an
-error. List several files under `detection.dictionary.files`; relative paths are resolved
-against the configuration file's directory.
+the ML model on the same text. A term inside an email address, a secret or an IBAN does not cut
+it: the whole value is replaced as an email, a secret or an IBAN (`juan.perez@acme.example.com`
+becomes `[EMAIL_1]` with `ACME` in the dictionary), and the term is still looked for elsewhere in
+the request; a term that is the whole address keeps its own type. The same term
+with two types, in one file or across files, is an error. List several files under
+`detection.dictionary.files`; relative paths are resolved against the configuration file's
+directory.
 
 **Aliases** are other names of one entry, matched exactly like its term. The term and its
 aliases share one number, and each name gets its own placeholder: the first name seen in a
