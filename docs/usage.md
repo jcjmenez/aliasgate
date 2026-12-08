@@ -265,11 +265,11 @@ terms:
     type: ORG
 ```
 
-A term matches as a whole term, ignoring case, with any whitespace between its words and any
-hyphen or dash where it has one: `Ana-María López` also matches `Ana‑María López` and
-`Ana–María López`. A text that writes a term with invisible characters inside it
-(`Ló\u00adpez`, with a soft hyphen) matches too, and a term's own invisible characters are
-ignored. So does a text that writes it in full-width or mathematical letters, with a Latin
+A term matches as a whole term, ignoring case, with any whitespace or one `+` between its words
+(`Ana+María+López`) and any hyphen or dash where it has one: `Ana-María López` also matches
+`Ana‑María López` and `Ana–María López`. A text that writes a term with invisible characters
+inside it (`Ló\u00adpez`, with a soft hyphen) matches too, and a term's own invisible characters
+are ignored. So does a text that writes it in full-width or mathematical letters, with a Latin
 ligature (`Oﬁcina` for `Oficina`) or with digits of another script, and a term's own such
 characters are read as ASCII. An alias that differs from its term only in case, whitespace,
 hyphens, dashes, invisible characters or such forms is an error, since the term already matches
@@ -345,9 +345,15 @@ is replaced and restores with its `+`, with a placeholder of its own. A
 value found in either form is replaced whole, escapes included (`{"customer": "[PERSON_1]"}`,
 `?who=[PERSON_1]`), and a document nested inside another, or encoded twice, is decoded up to
 eight levels. A text without `\`, `%` or `&` is read once, as before. Base64, quoted-printable
-(`=C3=A9`), escapes JSON does not define (`\x41`), a named reference without its `;`, and a `+`
-in prose, code, base64 or the `key=value` pairs of a log line (`Datos: 4111+1111+…`) are read as
-written.
+(`=C3=A9`), escapes JSON does not define (`\x41`) and a named reference without its `;` are read
+as written. Elsewhere, in prose, code or the `key=value` pairs of a log line, the rules for
+numbers still read a `+` between two letters or digits as a space
+(`Wire it to ES91+2100+…`, `card=4111+1111+1111+1111`), a phone number only when it starts with
+a plus sign (`tel=+34+612+345+678`), and dictionary terms accept one between their words; such a
+value restores with its `+`, with a placeholder of its own. An email address and a private key
+keep their `+` (`ana+billing@mail.example.com` is one address). A phone
+number written with `+` that does not start with a plus sign, national or after an exit code
+(`612+345+678`, `0034+612+345+678`), is read as written, since a sum could be one.
 
 ### 6.1 Entity types
 
@@ -365,14 +371,17 @@ groups in a row, form a valid phone number of a configured region (`961 234 567`
 
 The forms each rule recognises:
 
-- **DNI, NIE and CIF** with or without a hyphen or a space before the control letter, a CIF also
-  after its first letter, and with the digits grouped by dots: `12.345.678-Z`,
-  `X-1.234.567-L`, `B-58.818.501`.
+- **DNI, NIE and CIF** with or without a hyphen, a space or a `+` before the control letter, a
+  CIF also after its first letter, and with the digits grouped by dots: `12.345.678-Z`,
+  `X-1.234.567-L`, `B-58.818.501`, `12345678+Z`.
 - **IBAN** with or without spaces between its groups, or with a hyphen before every group
-  (`ES91-2100-0418-4502-0005-1332`), in any letter case.
+  (`ES91-2100-0418-4502-0005-1332`), or a `+` for each space (`ES91+2100+0418+4502+0005+1332`),
+  in any letter case.
 - **Card and US SSN** also right after a word and a hyphen, or followed by one
   (`SSN-078-05-1120`, `Visa-4111111111111111`); a hyphen with a digit on its other side makes
-  them part of a longer number (`1-078-05-1120`).
+  them part of a longer number (`1-078-05-1120`). A card also with a `+` for each space
+  (`4111+1111+1111+1111`), and an SSN so next to its keyword (`SSN 078+05+1120`), as the form
+  without hyphens below.
 - **US SSN** with hyphens (`078-05-1120`) anywhere. Without hyphens (`078051120`,
   `078 05 1120`) in a text that names one of the keywords `SSN`, `SSNs`, `SS#` or
   `social security`, in any case, anywhere in that text, before or after the number: a table
@@ -403,7 +412,10 @@ The forms each rule recognises:
   a dash: `+34 612 345 678 4111 1111 1111 1111`, `(+34 612 345 678) 12345678Z`,
   `Pedido 4521 612 345 678`, `612 345 678–100234`. Where several phone numbers could start at
   the same digit group, the longest is replaced, so a number of a country whose numbers vary in
-  length can take the digits that follow it (`+49 30 123456 7 2`).
+  length can take the digits that follow it (`+49 30 123456 7 2`). With a `+` for each space
+  only when the number starts with a plus sign (`tel=+34+612+345+678`), since a sum such as
+  `612+345+678` would often read as a phone number; so not after an exit code
+  (`0034+612+345+678`).
 
 Wherever a rule accepts a space between groups (IBAN, card, phone number, DNI, NIE, CIF, SSN), it
 accepts any Unicode space too: a no-break space (U+00A0), a narrow no-break space (U+202F), a
@@ -757,7 +769,8 @@ tools), with `policy.strip_user_location`; search results are then not localised
 forwarded field, in any key or in any number, makes the leak audit reject the request, with one
 exception: `model` is compared as a whole value, so `claude` inside `claude-sonnet-5-5` does not
 count (the model id is the same whatever the text says), while a `model` equal to a detected
-value does.
+value does. A value detected only written with `+` for its spaces is not found written plainly
+there (section 9).
 
 A placeholder can be longer than what it replaces (`Ana` becomes `[PERSON_1]`), so a metadata
 value close to OpenAI's 512-character limit may go over it, and the provider then rejects the
@@ -805,8 +818,11 @@ character references is also searched with them decoded, so `mar\u00eda@example.
 unchanged is found for `maría@example.com`. A value written with another hyphen or dash is
 found too (`Ana–María López` for `Ana-María López`), and so is one with invisible characters
 inside it (`Ana María Ló\u200bpez`) or written in another form of its digits or letters
-(`𝐀𝐧𝐚 𝐌𝐚𝐫í𝐚 𝐋ó𝐩𝐞𝐳`, `٤١١١ ١١١١ ١١١١ ١١١١`). If one is found, the request is rejected with
-`leak_audit_failed` and nothing is sent. It is on by default (`policy.leak_audit`).
+(`𝐀𝐧𝐚 𝐌𝐚𝐫í𝐚 𝐋ó𝐩𝐞𝐳`, `٤١١١ ١١١١ ١١١١ ١١١١`), and so is one written with `+` for its spaces
+(`4111+1111+1111+1111`). A value detected only written with `+` is not found written plainly:
+`card=4111+1111+1111+1111` in a message and `4111 1111 1111 1111` in a field the gateway forwards
+unchanged sends the second. If one is found, the request is rejected with `leak_audit_failed` and
+nothing is sent. It is on by default (`policy.leak_audit`).
 
 After restoring, placeholders in the answer that are not in the request's mapping are left as
 they are and counted as unresolved.

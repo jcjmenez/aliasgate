@@ -15,6 +15,15 @@ change the configuration or the command line.
   (`{"ssns": ["078 05 1120"]}`). A key names an SSN when it holds `SSN`, `SSNs`, `SS#` or
   `social security`, or when its words do (`customer_ssn`, `customerSSN`, `ssnNumber`,
   `Social Security Number`). The same number elsewhere in the request gets the same placeholder.
+- A value written with `+` for its spaces in prose, in the `key=value` pairs of a log line or in
+  code was forwarded: `Wire it to ES91+2100+0418+4502+0005+1332 today.`,
+  `level=info card=4111+1111+1111+1111 status=ok`, `dni=12345678+Z`, `tel=+34+612+345+678`,
+  `SSN 078+05+1120 on file.`, `Ask Ana+María+López`. The rules for IBANs, cards, Spanish
+  identifiers and US SSNs now also read a `+` between two letters or digits as a space, phone
+  numbers only when the number starts with a plus sign, and dictionary terms accept a `+` between
+  their words; such a value is replaced, restores with its `+` and has a placeholder of its own.
+  The leak audit finds these forms too. A phone number written so that does not start with a plus
+  sign (`612+345+678`, `0034+612+345+678`) is still read as written, since a sum could be one.
 - An email address, a private key or token, or an IBAN with a dictionary term inside it was
   forwarded but the term: with `ACME` in the dictionary, `juan.perez@acme.example.com` was sent as
   `juan.perez@[ORG_1].example.com`, a private key whose base64 held `+ACME/` was sent but that

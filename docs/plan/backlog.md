@@ -160,6 +160,21 @@ forwards the 42 in tool schemas, which it leaves. Still open after it:
   `tax_id`, `order_id`), under an object named like an SSN (`{"ssn": {"value": …}}`), or in the
   `examples`, `default`, `enum` or `const` of a tool schema property.
 
+Found while implementing [slice 36](slice-36-plus-in-prose.md) (2026-12-07): an IBAN can take the
+word after it when the word makes the candidate pass the mod-97 check (`ES91 2100 0418 4502 0005
+1332 gracias` is one IBAN), since `iban_valid` checks the length range of all IBANs rather than
+the length of the country's. It replaces too much, and it forwards something when the word is
+the start of another value, about one time in 97, without the ML layer too: an email or a secret
+right after the IBAN, a rule span of the same layer, loses to the longer IBAN and its rest is sent
+(`ES91 2100 0418 4502 0005 1332 gracias@example.org` becomes `[IBAN_1]@example.org`), or wins
+when it is longer and the IBAN is sent whole (`… 1332 gracias.equipo.soporte.clientes@…`); and
+the first word of a name that the ML layer finds loses to the IBAN, a higher layer, and the rest
+of the name is sent (`… 1332 Ana López` when `1332ANA` passes). Found by the security reviews of
+slice 36 (2026-12-08); the maintainer chose to merge slice 36 first and to check the country's
+length in the slice right after it, which closes all of these. That slice must also cover an IBAN
+glued to a word (`…1332gracias`): today it is found with the word one time in 97, and with a
+country length check alone, which has no separator to cut the word off at, it would never be.
+
 **A dictionary term inside an email, a secret or an IBAN cut into
 [slice 37](slice-37-terms-inside-values.md)** (2026-12-08), found by the security review of
 slice 36. A dictionary span outranks a rule span, so a term inside a value won and the rest of the
@@ -171,6 +186,17 @@ it: a term with digits that cuts a card or a phone number (`Lote 4111` in
 `Lote 4111 1111 1111 1111`); and, with `URL` enabled, a term that a URL absorbs is no entity, so
 the audit does not search for it in a field the gateway does not read (slice 37 keeps the terms
 an email, a secret or an IBAN absorbs).
+
+Found by the security review of [slice 36](slice-36-plus-in-prose.md) after its rebase
+(2026-12-08), left by the maintainer for a slice after it: **a card, an IBAN or a Spanish
+identifier that cuts an email or a secret** and is longer wins the resolution, and the email or
+the secret is dropped whole. Both are rule spans of one layer, so slice 37 does not absorb it:
+`ana@example.org.ES91 2100 0418 4502 0005 1332`, with no space after the dot, is sent as
+`ana@example.org.[IBAN_1]`, and an `sk-` token glued to an IBAN by an underscore is sent but the
+IBAN. Slice 36's `+` reading reaches the same texts written with `+`, where `main` sent the
+IBAN's groups instead (`[EMAIL_1]+2100+…`). A fix: count a winner of another type and the same
+priority as a cut for an email and a secret. A candidate for the next slice, with the country
+length of an IBAN above.
 
 [Slice 30](slice-30-dashes.md) (2026-12-04) also finds an IBAN written with a hyphen before every
 group, and a card or an SSN right after a word and a hyphen, or followed by one
@@ -379,6 +405,28 @@ the 32 written in prose (24 with the ML layer). Still open after it:
 
 - **A value written with `+` in prose**, code or the `key=value` pairs of a log line, where a `+`
   is usually a `+`.
+
+**Values written with `+` in prose or a log line cut into [slice 36](slice-36-plus-in-prose.md)**
+(2026-12-07). The leak probe's `plus-in-prose` candidate, six values written with `+` for their
+spaces in prose or a log line (an IBAN, a card, an international phone number, an SSN next to
+its keyword, a DNI and a dictionary person) in eight places on both routes, forwarded the value
+in all 48 requests (40 with the ML layer, which finds the person). Slice 36 has the rules for
+numbers also read a `+` between two letters or digits as a space, phone numbers only between two
+digits and in a number that starts with a plus sign, and the term patterns accept a `+` between
+words: the prototype forwards none. Still open after it:
+
+- **A phone number written with `+` that does not start with a plus sign**: a national one
+  (`tel=612+345+678`), since reading it would take one sum of three three-digit numbers in three
+  for a phone number, and one after an exit code (`tel=0034+612+345+678`,
+  `011+1+415+555+2671`).
+- **A US SSN written with `+` in a text that names no keyword**, under a key that names none
+  (`Datos: 078+05+1120`), as written with spaces.
+- **A value detected only with `+` and written plainly in a field the gateway does not read**
+  (`card=4111+1111+1111+1111` in a message, `4111 1111 1111 1111` in an unknown field): its
+  surface and key keep the `+`, so the leak audit does not search for the plain form; `main`
+  sent both. Found by the security review after the rebase and left by the maintainer for a later
+  slice (2026-12-08). A fix: the term pattern of a detected value also splits a token at a `+`
+  between two letters or digits, which the dictionary's own terms must not do.
 
 ## 17. ML false positives on fields forwarded unchanged
 
