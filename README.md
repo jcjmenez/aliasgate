@@ -121,6 +121,7 @@ regulation. Read the [threat model](https://github.com/jcjmenez/aliasgate/blob/m
 | 33 | Values written with other forms of digits and letters | done |
 | 34 | Values written with `+` for spaces in a URL query or a form body | done |
 | 35 | A US SSN without hyphens as the value of a key that names it | done |
+| 37 | A dictionary term inside an email, a secret or an IBAN | planned |
 
 ## Development
 

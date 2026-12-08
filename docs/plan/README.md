@@ -47,6 +47,7 @@ Read [AGENTS.md](../../AGENTS.md) first. Its rules apply to every slice.
 | 33 | [slice-33-other-forms.md](slice-33-other-forms.md) | Values written with other forms of digits and letters | 32 | done |
 | 34 | [slice-34-plus-in-queries.md](slice-34-plus-in-queries.md) | Values written with `+` for spaces in a URL query or a form body | 33 | done |
 | 35 | [slice-35-ssn-under-a-key.md](slice-35-ssn-under-a-key.md) | A US SSN without hyphens as the value of a key that names it | 34 | done |
+| 37 | [slice-37-terms-inside-values.md](slice-37-terms-inside-values.md) | A dictionary term inside an email, a secret or an IBAN | 35 | planned |
 
 Slices 02 and 03 can be done in either order. Slices 09 and 11 can be done any time after 04.
 The first usable end-to-end product exists after slice 06; the first one worth deploying, after
