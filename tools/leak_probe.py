@@ -4,7 +4,7 @@ Usage: uv run python tools/leak_probe.py [CANDIDATE ...] [--ml] [--list] [--json
 
 Each candidate is a set of synthetic values written in the forms a backlog item covers. The
 probe builds the gateway in process from real settings (the default rules and a dictionary of
-two synthetic terms), mocks both upstreams with respx, sends every form in every place the
+three synthetic terms), mocks both upstreams with respx, sends every form in every place the
 candidate names (pasted text, a tool result, OpenAI tool-call arguments and metadata, an
 Anthropic tool input and input examples, tool schema values) and reads what reaches the mocked
 upstream. A request leaks when the upstream body, read as `readings` reads it, still holds a
@@ -48,7 +48,12 @@ MESSAGES = "/v1/messages"
 # Levels of escapes the oracle decodes in every string, after JSON itself.
 LEVELS = 4
 # The dictionary of every run: synthetic terms only.
-TERMS = (("Ana María López", "PERSON"), ("Logística Norte Sur S.L.", "ORG"))
+TERMS = (
+    ("Ana María López", "PERSON"),
+    ("Logística Norte Sur S.L.", "ORG"),
+    # One word, so that it can stand inside an email address or the base64 of a key.
+    ("Quintanova", "ORG"),
+)
 
 type Json = Any
 type Body = dict[str, Any]
@@ -584,7 +589,43 @@ def _candidates() -> tuple[Candidate, ...]:
                 ),
             ),
         ),
+        Candidate(
+            "term-inside-email-or-secret",
+            "an email address or a secret with a dictionary term inside it",
+            (
+                Form("email-domain", "Write to ana.ortiz@quintanova.example.com today.", _LOCAL),
+                Form(
+                    "email-subaddress", "Write to ana.ortiz+quintanova@example.org today.", _LOCAL
+                ),
+                Form(
+                    "email-local-part", "Write to quintanova-ana.ortiz@example.org today.", _LOCAL
+                ),
+                Form("pem-key", _pem_key(_PEM_HEAD + "+Quintanova/" + _PEM_TAIL), _PEM_BODY),
+                Form("token", "Use " + _token("proj-Quintanova-") + " now.", _TOKEN),
+                Form(
+                    "email-control", "Write to ana.ortiz@example.com today.", _LOCAL, control=True
+                ),
+                Form("pem-control", _pem_key(_PEM_HEAD + _PEM_TAIL), _PEM_BODY, control=True),
+                Form("token-control", "Use " + _token("proj-") + " now.", _TOKEN, control=True),
+            ),
+        ),
     )
+
+
+# Secret-shaped values are assembled at run time, so that no credential-like literal exists in
+# the source tree (docs/plan/README.md, "Secrets").
+_PEM_HEAD, _PEM_TAIL = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC", "BKcwggSjAgEAAoIBAQC7"
+_LOCAL = ("ana.ortiz",)
+_PEM_BODY = (_PEM_HEAD.casefold(),)
+_TOKEN = ("ab1xab1xab1x",)
+
+
+def _pem_key(body: str) -> str:
+    return "-----BEGIN " + "PRIVATE KEY-----\n" + body + "\n-----END " + "PRIVATE KEY-----"
+
+
+def _token(middle: str) -> str:
+    return "sk-" + middle + "Ab1x" * 6
 
 
 CANDIDATES: dict[str, Candidate] = {candidate.name: candidate for candidate in _candidates()}

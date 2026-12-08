@@ -15,6 +15,11 @@ change the configuration or the command line.
   (`{"ssns": ["078 05 1120"]}`). A key names an SSN when it holds `SSN`, `SSNs`, `SS#` or
   `social security`, or when its words do (`customer_ssn`, `customerSSN`, `ssnNumber`,
   `Social Security Number`). The same number elsewhere in the request gets the same placeholder.
+- An email address, a private key or token, or an IBAN with a dictionary term inside it was
+  forwarded but the term: with `ACME` in the dictionary, `juan.perez@acme.example.com` was sent as
+  `juan.perez@[ORG_1].example.com`, a private key whose base64 held `+ACME/` was sent but that
+  word, and `GB82 WEST 1234 5698 7654 32` with `West` was sent but `WEST`. Such a value is now
+  replaced whole, as the value; a term that is the whole address keeps its own type.
 
 ## [0.17.0] - 2026-12-06
 

@@ -34,7 +34,7 @@ code, docs, commits and pull requests in English.
 ## 2. Reproduce (before writing anything)
 
 - Probe with `tools/leak_probe.py`. It builds the gateway in process from real settings (the
-  default rules and a dictionary of two synthetic terms), mocks both upstreams with respx, sends
+  default rules and a dictionary of three synthetic terms), mocks both upstreams with respx, sends
   each candidate's synthetic forms in every place it names (pasted text, tool results, OpenAI
   tool-call arguments and metadata, Anthropic tool inputs and input examples, tool schema
   values) and counts, per place, the requests whose upstream body still lets a reader recover

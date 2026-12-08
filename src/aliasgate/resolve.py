@@ -34,13 +34,18 @@ def resolve_overlaps(spans: Iterable[Span]) -> list[Span]:
     return accepted
 
 
-def absorb_overlaps(spans: Iterable[Span], entity_type: str) -> list[Span]:
+def absorb_overlaps(
+    spans: Iterable[Span], entity_type: str, *, only_when_cut: bool = False
+) -> list[Span]:
     """Replace each group of spans that overlap one another, directly or through other spans,
     and hold a span of `entity_type`, by one span of that type over the whole group.
 
     The span's score, source and priority are those of the group's first span of the type in
-    resolution order (its anchor), and so is its link when the anchor covers the group. Other
-    groups are returned as they are. The result is sorted and does not depend on input order.
+    resolution order (its anchor), and so is its link when the anchor covers the group. With
+    `only_when_cut`, a group is replaced only when its first span in resolution order has a
+    higher priority than one of its spans of the type and does not cover the group: that value
+    would lose to a higher layer and be sent in part (slice 37). Other groups are returned as
+    they are. The result is sorted and does not depend on input order.
     """
     ordered = sorted(
         (span for span in spans if span.start < span.end),
@@ -55,17 +60,27 @@ def absorb_overlaps(spans: Iterable[Span], entity_type: str) -> list[Span]:
             group.append(span)
             group_end = max(group_end, span.end)
             continue
-        absorbed.extend(_absorbed(group, entity_type))
+        absorbed.extend(_absorbed(group, entity_type, only_when_cut))
         group, group_end = [span], span.end
-    absorbed.extend(_absorbed(group, entity_type))
+    absorbed.extend(_absorbed(group, entity_type, only_when_cut))
     return absorbed
 
 
-def _absorbed(group: list[Span], entity_type: str) -> list[Span]:
+def _absorbed(group: list[Span], entity_type: str, only_when_cut: bool) -> list[Span]:
     anchors = [span for span in group if span.entity_type == entity_type]
     if len(group) < 2 or not anchors:
         return group
+    if only_when_cut and not _cut(group, anchors):
+        return group
     return [_over(group, anchors)]
+
+
+def _cut(group: list[Span], anchors: list[Span]) -> bool:
+    """Whether the group's winner outranks one of its spans of the type and leaves part of the
+    group (sorted by start) uncovered."""
+    winner = min(group, key=_resolution_order)
+    covers = winner.start == group[0].start and winner.end == max(span.end for span in group)
+    return winner.priority > min(anchor.priority for anchor in anchors) and not covers
 
 
 def merge_overlaps(spans: Iterable[Span], member: Callable[[Span], bool]) -> list[Span]:

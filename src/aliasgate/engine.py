@@ -22,6 +22,7 @@ from aliasgate.resolve import absorb_overlaps, merge_overlaps, resolve_overlaps
 from aliasgate.terms import build_term_pattern, starts_upper
 from aliasgate.types import (
     CREDIT_CARD,
+    EMAIL,
     IBAN,
     LITERAL,
     NATIONAL_ID,
@@ -30,6 +31,7 @@ from aliasgate.types import (
     PHONE,
     PRIORITY_PROPAGATION,
     PRIORITY_RULE,
+    SECRET,
     TAX_ID,
     URL,
     Detector,
@@ -118,8 +120,9 @@ class Pseudonymizer:
     detected in one text is replaced in a label too (architecture §4.1). The batch's
     `identifiers` are never lower-case forms of a name: a name word whose key is one is replaced
     only where it starts with an upper-case letter, as a common word is. A URL absorbs the spans
-    that overlap it, of any detector, and rule spans of numbers that overlap become one span,
-    before overlaps are resolved (architecture §3.3). Every
+    that overlap it, of any detector; a secret, an email or an IBAN absorbs a span of a higher
+    layer that cuts it, which stays an entity without an occurrence; and rule spans of numbers
+    that overlap become one span, before overlaps are resolved (architecture §3.3). Every
     text is read as written and with its JSON escapes, percent escapes and HTML character
     references decoded; a value found in either form is replaced in the text as written and gets
     the decoded surface, a URL excepted (architecture §4.6). A text stored under a key is also
@@ -225,7 +228,7 @@ class Pseudonymizer:
         # The decoded form of each text that holds escapes or encodings, None for the others,
         # which are processed exactly as before (architecture §4.6).
         forms = [_decoded_or_none(text) for text in batch]
-        resolved = [
+        detected = [
             self._detect(
                 text,
                 forms[index],
@@ -236,6 +239,7 @@ class Pseudonymizer:
             )
             for index, text in enumerate(batch)
         ]
+        resolved = [spans for spans, _ in detected]
         # Name linking and propagation search the decoded form with the detected values masked,
         # as the provider reads the text once they are replaced: a value glued to one of them in
         # the decoded form (`Alice&#65;lice`) is then found too (architecture §4.6).
@@ -260,16 +264,25 @@ class Pseudonymizer:
             else None
         )
         occurrences: list[list[_Occurrence]] = []
-        for index, (text, spans) in enumerate(zip(batch, resolved, strict=True)):
+        for index, (text, (spans, inside)) in enumerate(zip(batch, detected, strict=True)):
             found = []
-            for span in spans:
+            # By start, so that numbering follows the text; an absorbed span is an entity that is
+            # audited and propagated, but is replaced only as part of the value around it.
+            walk = sorted(
+                [(span, True) for span in spans] + [(span, False) for span in inside],
+                key=lambda item: (item[0].start, not item[1]),
+            )
+            for span, occurs in walk:
                 surface = _surface(text, span)
                 entity = (
                     _assign(mapping, span, surface)
                     if linker is None
                     else linker.assign(span, surface)
                 )
-                found.append((dataclasses.replace(span, entity_type=entity.entity_type), entity))
+                if occurs:
+                    found.append(
+                        (dataclasses.replace(span, entity_type=entity.entity_type), entity)
+                    )
             occurrences.append(found)
             if linker is not None and self._propagate:
                 linker.find_words(index)
@@ -287,8 +300,10 @@ class Pseudonymizer:
         seconds: dict[str, float],
         dropped: frozenset[str],
         key: str | None,
-    ) -> list[Span]:
-        """Step 1 on both forms of a text (architecture §4.6), in its own coordinates."""
+    ) -> tuple[list[Span], list[Span]]:
+        """Step 1 on both forms of a text (architecture §4.6), in its own coordinates: the
+        resolved spans, and the spans of a higher layer that a secret, an email or an IBAN
+        absorbed, which become entities without an occurrence (§3.3)."""
         found = self._run(text, detectors, seconds, key)
         if decoded is not None:
             moved = [
@@ -312,7 +327,15 @@ class Pseudonymizer:
             if not (contextual and normalize_key(_surface(text, span)) in dropped)
             and self._keep(span, text)
         )
-        return resolve_overlaps(merge_overlaps(absorb_overlaps(kept, URL), _rule_number))
+        urls = absorb_overlaps(kept, URL)
+        # A value that holds words, cut by a span of a higher layer (a dictionary term), would be
+        # sent but that span: it absorbs the span, which stays an entity (slice 37).
+        absorbed = urls
+        for kind in (SECRET, EMAIL, IBAN):
+            absorbed = absorb_overlaps(absorbed, kind, only_when_cut=True)
+        remaining = set(absorbed)
+        inside = [span for span in urls if span.priority > PRIORITY_RULE and span not in remaining]
+        return resolve_overlaps(merge_overlaps(absorbed, _rule_number)), inside
 
     def _run(
         self,

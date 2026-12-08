@@ -8,6 +8,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from aliasgate.audit import audit_outbound
 from aliasgate.common_words import COMMON_WORDS, ROLE_WORDS
 from aliasgate.dashes import hyphen_minus
 from aliasgate.detectors.dictionary import DictionaryDetector, Term
@@ -2918,3 +2919,116 @@ def test_keys_that_name_no_ssn_give_the_output_without_keys(
     plain = engine.pseudonymize(texts)
     assert engine.pseudonymize(texts, keys={}).texts == plain.texts
     assert engine.pseudonymize(texts, keys=dict.fromkeys(indexes, key)).texts == plain.texts
+
+
+# A dictionary term inside an email, a secret or an IBAN (slice 37) -----------------------------
+
+_INSIDE_TERMS = [Term("Quintanova", "ORG"), Term("West", "ORG"), Term("Lote 4111", "PROJECT")]
+_PEM_HEAD, _PEM_TAIL = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC", "BKcwggSjAgEAAoIBAQC7"
+
+
+def _pem_key(body: str) -> str:
+    return "-----BEGIN " + "PRIVATE KEY-----\n" + body + "\n-----END " + "PRIVATE KEY-----"
+
+
+def _inside_engine(*terms: Term) -> Pseudonymizer:
+    return Pseudonymizer([DictionaryDetector([*_INSIDE_TERMS, *terms]), RuleDetector()])
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Write to ana.ortiz@quintanova.example.com today.", "Write to [EMAIL_1] today."),
+        ("Write to ana.ortiz+quintanova@example.org today.", "Write to [EMAIL_1] today."),
+        ("Write to quintanova-ana.ortiz@example.org today.", "Write to [EMAIL_1] today."),
+        ("key: " + _pem_key(_PEM_HEAD + "+Quintanova/" + _PEM_TAIL), "key: [SECRET_1]"),
+        ("Use " + "sk-" + "proj-Quintanova-" + "Ab1x" * 6 + " now.", "Use [SECRET_1] now."),
+        ("IBAN GB82 WEST 1234 5698 7654 32 ok", "IBAN [IBAN_1] ok"),
+    ],
+    ids=["email-domain", "email-subaddress", "email-local-part", "pem-key", "token", "iban"],
+)
+def test_a_value_with_a_dictionary_term_inside_is_replaced_whole_and_restored_as_written(
+    text: str, expected: str
+) -> None:
+    batch = _inside_engine().pseudonymize([text])
+    assert batch.texts == (expected,)
+    assert _restored(batch) == [text]
+
+
+def test_a_term_inside_an_address_and_alone_gives_an_email_and_the_term() -> None:
+    batch = _inside_engine().pseudonymize(["ana.ortiz@quintanova.example.com and Quintanova"])
+    assert batch.texts == ("[EMAIL_1] and [ORG_1]",)
+
+
+def test_an_address_listed_as_a_person_or_as_an_alias_keeps_its_type_and_variant() -> None:
+    listed = Term("ana.ortiz@example.org", "PERSON")
+    alias = Term("Bea Ruiz", "PERSON", aliases=("bea.ruiz@example.org",))
+    batch = _inside_engine(listed, alias).pseudonymize(
+        ["From ana.ortiz@example.org.", "Bea Ruiz wrote from bea.ruiz@example.org."]
+    )
+    assert batch.texts == ("From [PERSON_1].", "[PERSON_2] wrote from [PERSON_2_B].")
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Lote 4111 1111 1111 1111", "[PROJECT_1] 1111 1111 1111"),
+        ("Lote 612 345 678", "[PROJECT_2] 345 678"),
+    ],
+    ids=["card", "phone"],
+)
+def test_a_term_with_digits_that_cuts_a_card_or_a_phone_number_still_wins(
+    text: str, expected: str
+) -> None:
+    # Out of scope (decision 2): these values hold no word, only a term with digits cuts them.
+    engine = _inside_engine(Term("Lote 612", "PROJECT"))
+    batch = engine.pseudonymize(["Lote 4111", text])
+    assert batch.texts[1] == expected
+
+
+@pytest.mark.parametrize(
+    ("term", "text", "expected"),
+    [
+        (
+            Term("quintanova.example.com", "EMAIL"),
+            "Write to ana.ortiz@quintanova.example.com today.",
+            "Write to [EMAIL_1] today.",
+        ),
+        (
+            Term("Quintanova", "SECRET"),
+            "Use " + "sk-" + "proj-Quintanova-" + "Ab1x" * 6 + " now.",
+            "Use [SECRET_1] now.",
+        ),
+    ],
+    ids=["email", "token"],
+)
+def test_a_term_of_the_value_s_own_type_inside_it_is_absorbed_too(
+    term: Term, text: str, expected: str
+) -> None:
+    batch = Pseudonymizer([DictionaryDetector([term]), RuleDetector()]).pseudonymize([text])
+    assert batch.texts == (expected,)
+    assert _restored(batch) == [text]
+
+
+def test_an_absorbed_term_stays_an_entity_that_the_audit_searches_for() -> None:
+    batch = _inside_engine().pseudonymize(["Write to ana.ortiz@quintanova.example.com today."])
+    assert batch.texts == ("Write to [EMAIL_1] today.",)
+    assert (
+        audit_outbound({"x_note": "Quintanova"}, batch.mapping, min_length=3).leaked_entities == 1
+    )
+
+
+def test_an_absorbed_term_takes_its_number_in_the_order_of_the_text() -> None:
+    engine = _inside_engine(Term("Globex", "ORG"))
+    batch = engine.pseudonymize(["ana.ortiz@quintanova.example.com and Globex, then Quintanova"])
+    assert batch.texts == ("[EMAIL_1] and [ORG_2], then [ORG_1]",)
+
+
+def test_a_value_absorbed_with_a_term_that_sticks_out_leaves_no_entity_of_its_own() -> None:
+    # The term ends after the address, so the address's own span is widened, not kept: only the
+    # term, of a higher layer, stays an entity without an occurrence.
+    engine = Pseudonymizer([DictionaryDetector([Term("example.com Corp", "ORG")]), RuleDetector()])
+    text = "Write to ana@example.com Corp today. Then bob@example.org."
+    batch = engine.pseudonymize([text])
+    assert batch.texts == ("Write to [EMAIL_1] today. Then [EMAIL_2].",)
+    assert _restored(batch) == [text]

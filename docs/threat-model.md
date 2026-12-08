@@ -57,10 +57,12 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    `\N{...}`), a named reference written without its `;`, a value written with `+` for its
    spaces outside a URL query, a form body or a percent-encoded text
    (`Datos: 4111+1111+1111+1111`), the part of an email
-   before a dash inside it (`ana–lopez@example.org`; a hyphen is read), and a value nested or
-   encoded more than eight levels deep. A value with invisible characters inside it (a soft
-   hyphen, a zero-width space, a direction mark, a byte order mark, a variation selector) is
-   found, since every text is also read without them; still sent as written are a dictionary
+   before a dash inside it (`ana–lopez@example.org`; a hyphen is read), the rest of a card or a
+   phone number that a dictionary term with digits cuts (`Lote 4111` in
+   `Lote 4111 1111 1111 1111`), and a value nested or encoded more than eight levels deep. A value
+   with invisible characters inside it (a soft hyphen, a zero-width space, a direction mark, a
+   byte order mark, a variation selector) is found, since every text is also read without them;
+   still sent as written are a dictionary
    term with an invisible character in place of the space between its words
    (`Ana\u00adMaría\u00adLópez`, read as the words written together) unless the ML layer finds
    it, and a value written in
@@ -111,7 +113,9 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    `Johnson` next to `[PERSON_1]` for `Alice Johnson`, `[ORG_1_B]` for `Brightwater` next to
    `[ORG_1]` for `Brightwater Logistics Ltd`). That is intended, since the model needs it.
    Which aliases a dictionary holds is not revealed: letters follow the order of appearance in
-   the request.
+   the request. Numbers follow it too, so a dictionary term that an email address, a secret or
+   an IBAN absorbed takes a number the provider never sees (`[EMAIL_1] and [ORG_2], then
+   [ORG_1]`): it can tell that `[ORG_1]` stood inside `[EMAIL_1]`.
 8. **Unresolved or altered placeholders.** A model may invent `[PERSON_9]` or mangle a
    placeholder beyond the tolerant pattern. The user then sees a placeholder. This is a visible
    failure, not a leak; it is counted in metrics.
