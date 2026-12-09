@@ -50,6 +50,7 @@ Read [AGENTS.md](../../AGENTS.md) first. Its rules apply to every slice.
 | 36 | [slice-36-plus-in-prose.md](slice-36-plus-in-prose.md) | Values written with `+` for spaces in prose or a log line | 35, 37 | done |
 | 37 | [slice-37-terms-inside-values.md](slice-37-terms-inside-values.md) | A dictionary term inside an email, a secret or an IBAN | 35 | done |
 | 38 | [slice-38-iban-length.md](slice-38-iban-length.md) | An IBAN at its country's length, and a value glued to a number | 36, 37 | done |
+| 39 | [slice-39-glued-to-propagated.md](slice-39-glued-to-propagated.md) | A value glued to an occurrence that only propagation finds | 38 | planned |
 
 Slices 02 and 03 can be done in either order. Slices 09 and 11 can be done any time after 04.
 The first usable end-to-end product exists after slice 06; the first one worth deploying, after
