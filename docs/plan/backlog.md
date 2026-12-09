@@ -198,6 +198,27 @@ IBAN's groups instead (`[EMAIL_1]+2100+…`). A fix: count a winner of another t
 priority as a cut for an email and a secret. A candidate for the next slice, with the country
 length of an IBAN above.
 
+**Both cut into [slice 38](slice-38-iban-length.md)** (2026-12-09). The leak probe's
+`iban-and-the-word-after` candidate, an IBAN followed by an address whose local part passes the
+check with it, by a longer address, and glued to four words or suffixes, forwarded the value in 48
+of 48 requests (40 with the ML layer); `value-cut-by-a-number`, an address or an `sk-` token glued
+to an IBAN, a card or a phone number in both orders, forwarded it in 72 of 72 (48 with the ML
+layer): in six of its nine forms the address or the token wins and the number is sent in part,
+the direction the review had not named. Slice 38 gives an IBAN of the 89 registry countries its
+country's length, cuts it there whatever is glued after it, and has an email or a secret absorb a
+value of the rules of another type that cuts it or that it cuts: the prototype forwards none.
+Still open after it:
+
+- An IBAN with a letter or a digit glued before it (`IBANES91…`, a second IBAN glued to a
+  first): the pattern needs a boundary before the country code.
+- The word after an IBAN of a country outside the registry, which keeps the range of 15 to 34
+  characters, still passes the check one time in 97.
+- A span of the ML layer inside an address, a key or an IBAN that a dictionary term cuts is
+  dropped with the group slice 37 absorbs, also where the resolution without that pass would have
+  replaced it (`ana.vidal@quintanova.example.org.ES91 …` with `Quintanova`): the audit no longer
+  finds the model's name alone in a field it does not read. Slice 38 keeps such spans only for the
+  groups its own passes absorb.
+
 [Slice 30](slice-30-dashes.md) (2026-12-04) also finds an IBAN written with a hyphen before every
 group, and a card or an SSN right after a word and a hyphen, or followed by one
 (`SSN-078-05-1120`, `Visa-4111111111111111`), which the rules took for part of a longer number.
@@ -427,6 +448,13 @@ words: the prototype forwards none. Still open after it:
   sent both. Found by the security review after the rebase and left by the maintainer for a later
   slice (2026-12-08). A fix: the term pattern of a detected value also splits a token at a `+`
   between two letters or digits, which the dictionary's own terms must not do.
+- **A percent escape that a replacement next to it leaves at a word boundary.** Found by
+  Hypothesis in `test_no_detected_surface_remains_in_the_output_or_its_fully_decoded_form` while
+  implementing slice 38 (2026-12-09), the same on `main`: `bob%41lice%40Alice%40Bob`, with
+  `Alice` and `Bob` detected, gives `[PERSON_2]%41lice%40[PERSON_1]%40[PERSON_2]`. Decoded,
+  `bobAlice` holds no whole `Alice`, so `%41lice` is no occurrence; propagation replaces `bob`, and
+  the output's decoded form then reads `[PERSON_2]Alice`. The property fails whenever Hypothesis
+  draws such a text (its database keeps the example locally).
 
 ## 17. ML false positives on fields forwarded unchanged
 

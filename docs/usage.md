@@ -278,7 +278,11 @@ several terms match at one position, the longest wins; a dictionary match also b
 the ML model on the same text. A term inside an email address, a secret or an IBAN does not cut
 it: the whole value is replaced as an email, a secret or an IBAN (`juan.perez@acme.example.com`
 becomes `[EMAIL_1]` with `ACME` in the dictionary), and the term is still looked for elsewhere in
-the request; a term that is the whole address keeps its own type. The same term
+the request; a term that is the whole address keeps its own type. In the same way an email
+address or a secret glued to a card, an IBAN, a phone number or an identifier, without a space
+between them, is replaced whole with it as the address or the secret
+(`ana@example.org.4111 1111 1111 1111` becomes `[EMAIL_1]`), and the number is still looked for
+elsewhere in the request. The same term
 with two types, in one file or across files, is an error. List several files under
 `detection.dictionary.files`; relative paths are resolved against the configuration file's
 directory.
@@ -376,7 +380,10 @@ The forms each rule recognises:
   `X-1.234.567-L`, `B-58.818.501`, `12345678+Z`.
 - **IBAN** with or without spaces between its groups, or with a hyphen before every group
   (`ES91-2100-0418-4502-0005-1332`), or a `+` for each space (`ES91+2100+0418+4502+0005+1332`),
-  in any letter case.
+  in any letter case. An IBAN of one of the 89 countries of the SWIFT IBAN Registry has that
+  country's length (24 for `ES`, 22 for `DE` and `GB`), and is found at that length also when
+  letters or digits are glued after it (`ES91 2100 0418 4502 0005 1332hola` gives
+  `[IBAN_1]hola`); an IBAN of any other two letters has 15 to 34 characters.
 - **Card and US SSN** also right after a word and a hyphen, or followed by one
   (`SSN-078-05-1120`, `Visa-4111111111111111`); a hyphen with a digit on its other side makes
   them part of a longer number (`1-078-05-1120`). A card also with a `+` for each space

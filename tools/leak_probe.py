@@ -425,6 +425,11 @@ _PHONE = ("612345678",)
 _PERSON = ("anamaría", "lópez")
 _ORG = ("nortesur",)
 _EMAIL = ("ana.vidal", "ortiz@example")
+# The last twelve digits of the card, which a cut at its first group leaves, and the domain of
+# an address whose local part an IBAN took.
+_CARD_TAIL = ("111111111111",)
+_VIDAL = ("ana.vidal", "vidal@example")
+_DOMAIN = ("@brightwater",)
 _SSN_FORMS = (
     Form("bare", "078051120", _SSN),
     Form("spaced", "078 05 1120", _SSN),
@@ -439,6 +444,7 @@ def _both(name: str, plain: str, other: str, fragments: tuple[str, ...]) -> tupl
 
 def _candidates() -> tuple[Candidate, ...]:
     ssn, card, dni = "078-05-1120", "4111 1111 1111 1111", "12345678Z"
+    iban = "ES91 2100 0418 4502 0005 1332"
     numbers = (("ssn", ssn, _SSN), ("card", card, _CARD), ("dni", dni, _DNI))
     return (
         Candidate(
@@ -607,6 +613,67 @@ def _candidates() -> tuple[Candidate, ...]:
                 ),
                 Form("pem-control", _pem_key(_PEM_HEAD + _PEM_TAIL), _PEM_BODY, control=True),
                 Form("token-control", "Use " + _token("proj-") + " now.", _TOKEN, control=True),
+            ),
+        ),
+        Candidate(
+            "iban-and-the-word-after",
+            "an IBAN glued to a word, or followed by a word that passes the mod-97 check with it",
+            (
+                # `ES91 … 1332 gracias` passes mod-97: one word in 97 does.
+                Form("email-after", f"Datos: {iban} gracias@brightwater.example.org", _DOMAIN),
+                Form(
+                    "long-email-after",
+                    f"Datos: {iban} gracias.equipo.soporte.clientes@example.org",
+                    _IBAN,
+                ),
+                Form("glued-word", f"Datos: {iban}hola", _IBAN),
+                Form("glued-label", f"{iban}Beneficiario: Leire", _IBAN),
+                Form("glued-compact", iban.replace(" ", "") + "Ref", _IBAN),
+                Form("glued-hyphens", iban.replace(" ", "-") + "Ref", _IBAN),
+                Form(
+                    "email-control",
+                    f"Datos: {iban}, gracias@brightwater.example.org",
+                    (*_IBAN, *_DOMAIN),
+                    control=True,
+                ),
+                Form("word-control", f"Datos: {iban} hola", _IBAN, control=True),
+            ),
+        ),
+        Candidate(
+            "value-cut-by-a-number",
+            "an email or a secret glued to a card, an IBAN or a phone number, without a space",
+            (
+                Form("email-then-iban", f"Write to ana.vidal@example.org.{iban} now.", _VIDAL),
+                Form(
+                    "email-then-iban-plus",
+                    "Write to ana.vidal@example.org." + iban.replace(" ", "+") + " now.",
+                    _VIDAL,
+                ),
+                Form("iban-then-email", f"{iban}.ana.vidal@example.org", _VIDAL),
+                Form("iban-then-long-email", f"{iban}.ana.vidal.ortiz.garcia@example.org", _IBAN),
+                Form("token-then-iban", "Use " + _token("") + f"_{iban} now.", _IBAN),
+                Form("email-then-card", f"Write to ana.vidal@example.org.{card} now.", _CARD_TAIL),
+                Form("card-then-email", f"{card}.ana.vidal@example.org", _CARD),
+                Form("token-then-card", "Use " + _token("") + f"_{card} now.", _CARD_TAIL),
+                Form("phone-then-email", "+34 612 345 678.ana.vidal@example.org", ("34612345",)),
+                Form(
+                    "iban-control",
+                    f"Write to ana.vidal@example.org, {iban} now.",
+                    (*_VIDAL, *_IBAN),
+                    control=True,
+                ),
+                Form(
+                    "card-control",
+                    f"{card}, ana.vidal@example.org",
+                    (*_VIDAL, *_CARD),
+                    control=True,
+                ),
+                Form(
+                    "token-control",
+                    "Use " + _token("") + f" {iban} now.",
+                    (*_TOKEN, *_IBAN),
+                    control=True,
+                ),
             ),
         ),
     )

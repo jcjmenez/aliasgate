@@ -5,7 +5,7 @@ import json
 import re
 import time
 import types
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import Counter, abc
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
@@ -121,7 +121,10 @@ class Pseudonymizer:
     `identifiers` are never lower-case forms of a name: a name word whose key is one is replaced
     only where it starts with an upper-case letter, as a common word is. A URL absorbs the spans
     that overlap it, of any detector; a secret, an email or an IBAN absorbs a span of a higher
-    layer that cuts it, which stays an entity without an occurrence; and rule spans of numbers
+    layer that cuts it, and a secret or an email also a span of its layer of another type that
+    cuts it or that it cuts; an absorbed span of a higher layer or a value of the rules of another
+    type, and an absorbed span the resolution would have replaced otherwise, stays an entity
+    without an occurrence; and rule spans of numbers
     that overlap become one span, before overlaps are resolved (architecture §3.3). Every
     text is read as written and with its JSON escapes, percent escapes and HTML character
     references decoded; a value found in either form is replaced in the text as written and gets
@@ -331,11 +334,31 @@ class Pseudonymizer:
         # A value that holds words, cut by a span of a higher layer (a dictionary term), would be
         # sent but that span: it absorbs the span, which stays an entity (slice 37).
         absorbed = urls
+        inside: list[Span] = []
         for kind in (SECRET, EMAIL, IBAN):
-            absorbed = absorb_overlaps(absorbed, kind, only_when_cut=True)
-        remaining = set(absorbed)
-        inside = [span for span in urls if span.priority > PRIORITY_RULE and span not in remaining]
-        return resolve_overlaps(merge_overlaps(absorbed, _rule_number)), inside
+            after = absorb_overlaps(absorbed, kind, only_when_cut=True)
+            inside.extend(
+                span
+                for span in _removed(absorbed, after)
+                if span.priority > PRIORITY_RULE or _other_rule_value(span, kind)
+            )
+            absorbed = after
+        # An email or a secret also absorbs a value of its layer of another type that cuts it or
+        # that it cuts, which would otherwise be sent in part. A value of the rules so absorbed,
+        # and every span the resolution would have replaced without these passes, stay entities
+        # (slice 38).
+        glued = absorbed
+        removed: list[Span] = []
+        for kind in (SECRET, EMAIL):
+            after = absorb_overlaps(glued, kind, only_when_cut=True, same_layer=True)
+            gone = _removed(glued, after)
+            removed.extend(gone)
+            inside.extend(span for span in gone if _other_rule_value(span, kind))
+            glued = after
+        if removed:
+            inside.extend(_replaced_inside(absorbed, glued, removed, set(inside)))
+        inside.sort(key=lambda span: (span.start, span.end))
+        return resolve_overlaps(merge_overlaps(glued, _rule_number)), inside
 
     def _run(
         self,
@@ -420,6 +443,46 @@ def _propagate(
 
 def _rule_number(span: Span) -> bool:
     return span.priority == PRIORITY_RULE and span.entity_type in _RULE_NUMBERS
+
+
+def _removed(before: Sequence[Span], after: Sequence[Span]) -> list[Span]:
+    """The spans of `before` that an absorption pass left out of `after`."""
+    remaining = set(after)
+    return [span for span in before if span not in remaining]
+
+
+def _other_rule_value(span: Span, kind: str) -> bool:
+    """Whether a span is a value of the rules of another type than `kind`."""
+    return span.priority == PRIORITY_RULE and span.entity_type != kind
+
+
+def _replaced_inside(
+    before: Sequence[Span], after: Sequence[Span], removed: Sequence[Span], kept: Collection[Span]
+) -> list[Span]:
+    """The spans that the resolution of `before` accepts inside a group that the passes from
+    `before` to `after` absorbed, but those in `kept`; `removed` are the spans those passes left
+    out. In O(n log n): the absorbed groups do not overlap one another."""
+    starts = sorted(span.start for span in removed)
+    # A group's span is the one span of `after` that a removed span overlaps, and so starts in.
+    groups = sorted(
+        (
+            span
+            for span in after
+            if (index := bisect_left(starts, span.end) - 1) >= 0 and starts[index] >= span.start
+        ),
+        key=lambda span: span.start,
+    )
+    group_starts = [group.start for group in groups]
+
+    def in_a_group(span: Span) -> bool:
+        index = bisect_right(group_starts, span.start) - 1
+        return index >= 0 and span.end <= groups[index].end
+
+    return [
+        span
+        for span in resolve_overlaps(merge_overlaps(before, _rule_number))
+        if span not in kept and in_a_group(span)
+    ]
 
 
 def _overlap(a: Span, b: Span) -> bool:

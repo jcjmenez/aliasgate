@@ -35,7 +35,11 @@ def resolve_overlaps(spans: Iterable[Span]) -> list[Span]:
 
 
 def absorb_overlaps(
-    spans: Iterable[Span], entity_type: str, *, only_when_cut: bool = False
+    spans: Iterable[Span],
+    entity_type: str,
+    *,
+    only_when_cut: bool = False,
+    same_layer: bool = False,
 ) -> list[Span]:
     """Replace each group of spans that overlap one another, directly or through other spans,
     and hold a span of `entity_type`, by one span of that type over the whole group.
@@ -44,8 +48,11 @@ def absorb_overlaps(
     resolution order (its anchor), and so is its link when the anchor covers the group. With
     `only_when_cut`, a group is replaced only when its first span in resolution order has a
     higher priority than one of its spans of the type and does not cover the group: that value
-    would lose to a higher layer and be sent in part (slice 37). Other groups are returned as
-    they are. The result is sorted and does not depend on input order.
+    would lose to a higher layer and be sent in part (slice 37). With `same_layer` too, a group
+    whose first span is of the layer of its spans of the type is also replaced when a span of
+    that layer has another type and the first span does not cover that layer's spans: one value
+    of the two would be sent in part (slice 38). Other groups are returned as they are. The
+    result is sorted and does not depend on input order.
     """
     ordered = sorted(
         (span for span in spans if span.start < span.end),
@@ -60,27 +67,45 @@ def absorb_overlaps(
             group.append(span)
             group_end = max(group_end, span.end)
             continue
-        absorbed.extend(_absorbed(group, entity_type, only_when_cut))
+        absorbed.extend(_absorbed(group, entity_type, only_when_cut, same_layer))
         group, group_end = [span], span.end
-    absorbed.extend(_absorbed(group, entity_type, only_when_cut))
+    absorbed.extend(_absorbed(group, entity_type, only_when_cut, same_layer))
     return absorbed
 
 
-def _absorbed(group: list[Span], entity_type: str, only_when_cut: bool) -> list[Span]:
+def _absorbed(
+    group: list[Span], entity_type: str, only_when_cut: bool, same_layer: bool
+) -> list[Span]:
     anchors = [span for span in group if span.entity_type == entity_type]
     if len(group) < 2 or not anchors:
         return group
-    if only_when_cut and not _cut(group, anchors):
+    if only_when_cut and not _cut(group, anchors, same_layer):
         return group
     return [_over(group, anchors)]
 
 
-def _cut(group: list[Span], anchors: list[Span]) -> bool:
+def _cut(group: list[Span], anchors: list[Span], same_layer: bool) -> bool:
     """Whether the group's winner outranks one of its spans of the type and leaves part of the
-    group (sorted by start) uncovered."""
+    group (sorted by start) uncovered, or, with `same_layer`, is of their layer, which holds a
+    span of another type, and leaves part of that layer's spans uncovered."""
     winner = min(group, key=_resolution_order)
-    covers = winner.start == group[0].start and winner.end == max(span.end for span in group)
-    return winner.priority > min(anchor.priority for anchor in anchors) and not covers
+    floor = min(anchor.priority for anchor in anchors)
+    if winner.priority > floor:
+        return not _covers(winner, group)
+    # Here the winner, which ranks first, is of the layer of every span of the type.
+    layer = [span for span in group if span.priority == floor]
+    entity_type = anchors[0].entity_type
+    return (
+        same_layer
+        and any(span.entity_type != entity_type for span in layer)
+        and not _covers(winner, layer)
+    )
+
+
+def _covers(winner: Span, spans: list[Span]) -> bool:
+    return winner.start <= min(span.start for span in spans) and winner.end >= max(
+        span.end for span in spans
+    )
 
 
 def merge_overlaps(spans: Iterable[Span], member: Callable[[Span], bool]) -> list[Span]:

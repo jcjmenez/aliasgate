@@ -397,6 +397,116 @@ def test_absorbing_only_when_cut_absorbs_exactly_the_groups_a_higher_layer_cuts(
     assert absorbed == sorted(absorbed, key=lambda span: (span.start, span.end))
 
 
+# Absorbed when a value of the same layer and another type cuts it (slice 38) --------------------
+
+
+def _card(start: int, end: int) -> Span:
+    return Span(start, end, "CREDIT_CARD", 1.0, "rules", 60, None)
+
+
+@pytest.mark.parametrize(
+    ("email", "card"),
+    [((0, 20), (16, 35)), ((0, 25), (16, 35)), ((16, 35), (0, 20)), ((10, 35), (0, 20))],
+    ids=["card-wins-after", "email-wins-before", "card-wins-before", "email-wins-after"],
+)
+def test_an_email_and_a_card_of_the_rules_that_cut_each_other_become_one_email(
+    email: tuple[int, int], card: tuple[int, int]
+) -> None:
+    spans = [_email(*email), _card(*card)]
+    start, end = min(email[0], card[0]), max(email[1], card[1])
+    assert absorb_overlaps(spans, "EMAIL", only_when_cut=True, same_layer=True) == [
+        _email(start, end)
+    ]
+
+
+def test_a_card_of_the_rules_inside_an_email_is_left_to_lose() -> None:
+    email, card = _email(0, 40), _card(10, 29)
+    assert absorb_overlaps([card, email], "EMAIL", only_when_cut=True, same_layer=True) == [
+        email,
+        card,
+    ]
+
+
+def test_an_email_that_a_lower_layer_cuts_is_left_as_it_is() -> None:
+    email, person = _email(10, 30), _span(0, 15)
+    assert absorb_overlaps([email, person], "EMAIL", only_when_cut=True, same_layer=True) == [
+        person,
+        email,
+    ]
+
+
+def test_an_email_that_covers_its_layer_is_left_when_only_a_lower_layer_sticks_out() -> None:
+    email, card, person = _email(0, 30), _card(10, 25), _span(25, 40)
+    spans = [email, card, person]
+    assert absorb_overlaps(spans, "EMAIL", only_when_cut=True, same_layer=True) == spans
+
+
+def test_an_email_and_a_card_that_a_lower_layer_cuts_are_absorbed_over_the_whole_group() -> None:
+    email, card, person = _email(0, 20), _card(16, 35), _span(30, 45)
+    absorbed = absorb_overlaps([email, card, person], "EMAIL", only_when_cut=True, same_layer=True)
+    assert absorbed == [_email(0, 45)]
+
+
+def test_two_values_of_the_type_and_the_layer_are_left_as_they_are() -> None:
+    first, second = _email(0, 20), Span(10, 30, "EMAIL", 1.0, "pem", 60, None)
+    assert absorb_overlaps([first, second], "EMAIL", only_when_cut=True, same_layer=True) == [
+        first,
+        second,
+    ]
+
+
+def test_without_same_layer_an_email_and_a_card_that_cut_each_other_are_left_as_they_are() -> None:
+    email, card = _email(0, 20), _card(16, 35)
+    assert absorb_overlaps([email, card], "EMAIL", only_when_cut=True) == [email, card]
+
+
+def test_a_higher_layer_that_cuts_the_email_is_absorbed_with_same_layer_too() -> None:
+    term, email = _term(0, 10), _email(5, 35)
+    assert absorb_overlaps([term, email], "EMAIL", only_when_cut=True, same_layer=True) == [
+        _email(0, 35)
+    ]
+
+
+@given(_MIXED_SPANS, st.randoms(use_true_random=False))
+def test_absorbing_with_same_layer_does_not_depend_on_the_order_of_the_input(
+    spans: list[Span], rng: random.Random
+) -> None:
+    shuffled = list(spans)
+    rng.shuffle(shuffled)
+    assert absorb_overlaps(
+        shuffled, "EMAIL", only_when_cut=True, same_layer=True
+    ) == absorb_overlaps(spans, "EMAIL", only_when_cut=True, same_layer=True)
+
+
+def _covers(winner: Span, spans: list[Span]) -> bool:
+    return winner.start <= min(s.start for s in spans) and winner.end >= max(s.end for s in spans)
+
+
+@given(_MIXED_SPANS)
+def test_absorbing_with_same_layer_absorbs_exactly_the_groups_cut_by_a_layer_or_its_own(
+    spans: list[Span],
+) -> None:
+    absorbed = absorb_overlaps(spans, "EMAIL", only_when_cut=True, same_layer=True)
+    for group in _groups(spans):
+        emails = [span for span in group if span.entity_type == "EMAIL"]
+        winner = min(group, key=_order_key)
+        start, end = min(s.start for s in group), max(s.end for s in group)
+        lowest = min((s.priority for s in emails), default=0)
+        layer = [span for span in group if span.priority == lowest]
+        higher = winner.priority > lowest and not _covers(winner, group)
+        same = (
+            winner.priority == lowest
+            and any(span.entity_type != "EMAIL" for span in layer)
+            and not _covers(winner, layer)
+        )
+        if emails and (higher or same):
+            inside = [span for span in absorbed if start <= span.start and span.end <= end]
+            assert [(s.start, s.end, s.entity_type) for s in inside] == [(start, end, "EMAIL")]
+        else:
+            assert all(span in absorbed for span in group)
+    assert absorbed == sorted(absorbed, key=lambda span: (span.start, span.end))
+
+
 # Merging overlapping member spans (slice 32) ---------------------------------------------------
 
 

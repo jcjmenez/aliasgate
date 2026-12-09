@@ -129,6 +129,14 @@ but phone numbers also read a text that holds a dash with each dash as a space, 
 value found in either reading once: a dash between two numbers separates them, so
 `612 345 678–4111 1111 1111 1111` gives the card, while a hyphen keeps the rule above (slice 32).
 
+An IBAN of one of the 89 countries of the SWIFT IBAN Registry (`checksums.IBAN_LENGTHS`) is valid
+only at that country's length, and an IBAN of any other two letters at 15 to 34 characters, the
+range of all IBANs, which keeps the IBAN-like numbers some countries use outside the registry. The
+letters and digits glued after the last group belong to the candidate, which is cut at its
+country's length when the registry gives one: `ES91 2100 0418 4502 0005 1332hola` gives the IBAN,
+and a word written after an IBAN that passes the mod-97 check with it (one word in 97 does,
+`… 1332 gracias`) is no longer taken with it (slice 38).
+
 The rules for numbers also read a text that holds a `+` between two ASCII letters or digits with
 each such `+` as a space, one character for one, and report a value found in either reading
 once, so a value copied out of a form or a URL is found in prose and in log lines too
@@ -219,6 +227,20 @@ Input: all spans for one text. Output: a list of non-overlapping spans sorted by
    (an address the operator lists as a person, or as an alias of one) are unchanged. The spans
    of a higher layer than the rules that such a group absorbed are still recorded as entities,
    without an occurrence (§4.3 step 2), so the audit and propagation search for them as on `main`.
+   Then too (slice 38), a `SECRET` or an `EMAIL` group whose first span in the order of step 2 is
+   of the layer of its spans of that type becomes such a span when a span of that layer has
+   another type and the first span does not cover the spans of that layer: a card, an IBAN, a
+   phone number or an identifier glued to an address or a key (`ana@example.org.4111 1111 1111
+   1111`, an `sk-` token glued to an IBAN by `_`) would otherwise win, and the rest of the address
+   or the key would be forwarded, or lose, and the rest of the number would be. Spans of a lower
+   layer neither make nor stop such a cut. The rule spans of another type than the value that
+   such a group absorbed, and every span of it that the resolution would have replaced without
+   these two passes (a name the ML layer found in the part of an address that a number beat, or
+   the address's own reading that beat a card), are recorded as entities without an occurrence
+   too, so the audit and propagation lose nothing they searched for before; so is a rule span of
+   another type that a group cut by a higher layer absorbs. An `IBAN` group gets no such pass:
+   the numbers that cut an IBAN are merged with it below, and an address or a key glued to it is
+   absorbed by these passes.
    After that (`merge_overlaps`, slice 32), each group of rule spans (priority 60) of type
    `PHONE`, `CREDIT_CARD`, `IBAN`, `NATIONAL_ID` or `TAX_ID` that overlap one another becomes one
    span over the group, with the type, score, source and priority of its first span in the order
@@ -235,8 +257,9 @@ Input: all spans for one text. Output: a list of non-overlapping spans sorted by
    overlap when `a.start < b.end and b.start < a.end`.
 4. Return accepted spans sorted by `start`.
 
-Apart from URL groups, the secret, email and IBAN groups a higher layer cuts, and overlapping rule
-spans of numbers, there is no merging and no trimming. A lower-priority span that
+Apart from URL groups, the secret, email and IBAN groups a higher layer cuts, the secret and email
+groups a value of the rules of another type cuts, and overlapping rule spans of numbers, there is
+no merging and no trimming. A lower-priority span that
 partially overlaps a higher-priority one is discarded entirely.
 
 ## 4. Pseudonymisation engine (`engine.py`)
@@ -401,15 +424,18 @@ Given `texts[0..n)`:
 1. **Detect.** For each text, run every detector, on the text and on its decoded form (§4.6),
    concatenate the spans, drop allow-listed spans and the role-word and tool-name spans of
    contextual detectors (section 3.2), absorb URL groups, then the secret, email and IBAN groups
-   that a higher layer cuts, keeping the spans those absorbed for step 2, and resolve overlaps
-   (section 3.3).
+   that a higher layer cuts and the secret and email groups that a value of the rules of another
+   type cuts, keeping the spans those absorbed of a higher layer, or of the rules and of another
+   type, and those the resolution would have replaced without the second, for step 2, and resolve
+   overlaps (section 3.3).
 2. **Collect entities and assign placeholders.** Walk the texts in order and the resolved spans
    by `start`. For each span compute the key; the first time a key is seen, record the entity
    `(key, entity_type, surface)` and assign it `[TYPE_N]`, where `N` is the next unused number
    for that type, or, for a span with a link, the placeholder the link's group gives it
    (section 4.2). A span's surface is the decoded form of its range (§4.6). Numbers and variant
    letters therefore follow the order of first
-   **detection** or, for a span that a secret, an email or an IBAN absorbed (§3.3, slice 37),
+   **detection** or, for a span that a secret, an email or an IBAN absorbed (§3.3, slices 37
+   and 38),
    which is walked where it starts among the text's spans and recorded but is not an occurrence,
    of that absorption, or, for a name token, name part, distinctive word or bare name that nobody
    detected, the order of its first occurrence on its own once its person or organisation exists
@@ -1121,6 +1147,7 @@ base URLs may carry a base path (§7).
 | The dialect reports the key of each value inside an object, and the rules read a US SSN without hyphens in a value whose key names an SSN: the key holds an SSN keyword, or its words hold `ssn`, `ssns` or `social security` (slice 35) | A request-wide keyword; also the keys of a taxpayer number (`tin`, `tax_id`); only exact keys; any key above the value | The key is the context a reader sees: the reproduction forwarded 574 of 574 requests, with or without ML, the prototype only the 42 in tool schemas, which stay; a request-wide keyword would turn every nine-digit number of an agent with an `ssn` property into an SSN; a TIN is also an EIN, and an ITIN fails the SSN check; exact keys miss `customer_ssn` and `socialSecurityNumber`; a key above the value would take every number under an object named like an SSN. |
 | The rules for numbers also read a `+` between two letters or digits as a space, phone numbers only between two digits and in a number that starts with a plus sign; term patterns (dictionary, propagation, audit) accept a `+` between words; the decoded form, surfaces and keys do not change (slice 36) | The decoded form; every phone number; no phone number; only the value of a `key=`; the `+` read as a hyphen for the SSN; the dictionary alone | The reproduction forwarded 48 of 48 requests (40 with ML), the prototype none; a `+` read in the decoded form changes surfaces and would break a PEM key; sums of three or four three-digit groups often read as phone numbers (635 and 1,119 of 2,000), while check digits keep sums out of the other rules but one card in ten; an SSN read with hyphens would take 89% of sums grouped 3-2-4; the audit must find what detection finds. Cost: the rules for numbers run once more on a text with such a `+`, twice more on one that also holds a dash, the phone search once more on a text with one between two digits. |
 | An email, a secret or an IBAN that a span of a higher layer cuts absorbs it, the cut judged against the lowest-ranked span of the type, and the absorbed span stays an entity without an occurrence; a span that covers the whole value wins (slice 37) | The email and the secret alone; every rule type; always absorbing, as a URL does; comparing with the first span of the type; dropping the absorbed span | The reproduction forwarded 40 of 40 requests, with or without ML, the prototype none: a dictionary term inside an address or a key won and the rest was sent; these are the rule values that hold words (`GB82 WEST …` too); a term that covers the value forwards nothing and keeps the operator's type and alias variant; the other rule values hold no word, and their overlaps with each other are merged since slice 32; a term typed as the value (`EMAIL`) inside it would win against the first span of the type; on `main` the term was an entity, so the audit rejected a request that sent it alone in a field it does not read. |
+| An IBAN of one of the 89 registry countries has its country's length and is cut at it whatever letters or digits are glued after it, an IBAN of any other code keeps the range of 15 to 34 characters; a secret or an email absorbs a value of the rules of another type that cuts it or that it cuts, and the absorbed value, and every span the resolution would have replaced without that, stays an entity without an occurrence (slice 38) | Rejecting the codes outside the registry; adding the lengths of the 22 countries that use IBAN-like numbers outside it; finding a glued IBAN only within the 35 characters the pattern read before; absorbing only when the email or the secret loses; an `IBAN` pass of its own | One word in 97 after an IBAN passes the mod-97 check, so the IBAN took it, and the rest of an address, a key or a name after it was sent; with the country's length alone an IBAN glued to a word was never found, and with the old window not when the word was long (`… 1332Beneficiario`). Rejecting other codes would send those account numbers whole, and their lengths come from a less authoritative list. The leak probe forwarded 48 of 48 and 72 of 72 requests on `main`, none on the prototype, with false positives on random tokens as on `main`; six of the nine glued forms are those where the email or the token wins. On `main` the IBAN that won was an entity, so the audit rejected it alone in a field it does not read, and with the ML layer so was a name inside the address that a number beat (decided after the security review). The numbers that cut an IBAN are merged with it since slice 32. |
 | Python | Go or Rust | The detection ecosystem (GLiNER, Presidio, transformers) is Python. Detection dominates latency, not the proxy. |
 | Starlette + httpx | LiteLLM plugin only | Independent correctness; adapter possible later. |
 | Reject unknown endpoints and uninspectable content | Forward unchanged | Fail closed is the only safe default for this product. |

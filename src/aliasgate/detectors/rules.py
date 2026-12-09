@@ -14,6 +14,7 @@ import phonenumbers
 
 from aliasgate.dashes import DASHES, HYPHENS
 from aliasgate.detectors.checksums import (
+    IBAN_LENGTHS,
     es_cif_valid,
     es_dni_valid,
     es_nie_valid,
@@ -110,6 +111,33 @@ def _drop_last_group(separators: str, min_length: int) -> Callable[[str], str | 
     return shorten
 
 
+_DROP_IBAN_GROUP: Final = _drop_last_group(" -", min_length=15)
+_ALNUM: Final = re.compile(r"[A-Za-z0-9]")
+# The groups of an IBAN without letters or digits glued after them: an IBAN of a country outside
+# the registry is accepted only so, as before slice 38.
+_IBAN_GROUPS: Final = re.compile(
+    r"[A-Za-z]{2}\d{2}(?:(?:[ ]?[A-Za-z0-9]{4}){2,7}(?:[ ]?[A-Za-z0-9]{1,3})?"
+    r"|(?:-[A-Za-z0-9]{4}){2,7}(?:-[A-Za-z0-9]{1,3})?)"
+)
+
+
+def _iban_candidate_valid(candidate: str) -> bool:
+    """`iban_valid`, and for a country outside the registry, the groups alone."""
+    return iban_valid(candidate) and (
+        candidate[:2].upper() in IBAN_LENGTHS or _IBAN_GROUPS.fullmatch(candidate) is not None
+    )
+
+
+def _iban_shorten(candidate: str) -> str | None:
+    """An IBAN of a registry country is cut after its country's length in letters and digits,
+    wherever that falls; any other drops its last group while 15 letters and digits remain."""
+    length = IBAN_LENGTHS.get(candidate[:2].upper())
+    if length is None:
+        return _DROP_IBAN_GROUP(candidate)
+    ends = [match.end() for match in _ALNUM.finditer(candidate)]
+    return candidate[: ends[length - 1]] if len(ends) > length else None
+
+
 @dataclass(frozen=True, slots=True)
 class _Rule:
     """A candidate pattern, an optional validator, how to shorten a rejected candidate, and
@@ -164,14 +192,16 @@ _RULES: Final[tuple[_Rule, ...]] = (
             # Any letter case: people write IBANs in lower case too, and the checksum still
             # filters out words that happen to have the shape. The groups are separated by
             # optional spaces or by a hyphen before every one: an optional hyphen would read
-            # the first groups of a UUID as an IBAN whenever they pass the checksum.
+            # the first groups of a UUID as an IBAN whenever they pass the checksum. The letters
+            # and digits glued after the last group belong to the candidate, which is cut at the
+            # length of its country when the registry gives one (slice 38).
             r"(?<![A-Za-z0-9])[A-Za-z]{2}\d{2}"
             r"(?:(?:[ ]?[A-Za-z0-9]{4}){2,7}(?:[ ]?[A-Za-z0-9]{1,3})?"
-            r"|(?:-[A-Za-z0-9]{4}){2,7}(?:-[A-Za-z0-9]{1,3})?)(?![A-Za-z0-9])"
+            r"|(?:-[A-Za-z0-9]{4}){2,7}(?:-[A-Za-z0-9]{1,3})?)[A-Za-z0-9]*"
         ),
         1.0,
-        iban_valid,
-        _drop_last_group(" -", min_length=15),
+        _iban_candidate_valid,
+        _iban_shorten,
     ),
     # A hyphen next to a card or an SSN makes it part of a longer number only when a digit
     # stands on its other side, so "Visa-4111111111111111" is found (slice 30). One in ten

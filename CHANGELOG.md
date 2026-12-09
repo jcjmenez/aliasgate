@@ -7,6 +7,23 @@ change the configuration or the command line.
 
 ## [Unreleased]
 
+### Fixed
+
+- An IBAN took the word written after it when the two passed the mod-97 check together, which
+  one word in 97 does, and the rest of the value after it was forwarded:
+  `ES91 2100 0418 4502 0005 1332 gracias@example.org` was sent as `[IBAN_1]@example.org`, a
+  longer address won and the IBAN was sent whole, and with the ML layer the rest of a name was
+  sent. An IBAN glued to a word (`… 1332hola`, `ES9121000418450200051332Ref`) was forwarded. An
+  IBAN of one of the 89 countries of the SWIFT IBAN Registry now has that country's length and is
+  found at it whatever is glued after it; an IBAN of any other two letters keeps the range of 15
+  to 34 characters.
+- An email address or a secret glued to a card, an IBAN, a phone number or a Spanish identifier,
+  without a space, was forwarded in part: `ana@example.org.ES91 2100 0418 4502 0005 1332` was
+  sent as `ana@example.org.[IBAN_1]`, `ana@example.org.4111 1111 1111 1111` as
+  `[EMAIL_1] 1111 1111 1111`, and an `sk-` token glued to an IBAN by `_` sent the IBAN's digits.
+  Both are now replaced whole as the address or the secret, and the number is still looked for
+  elsewhere in the request.
+
 ## [0.18.0] - 2026-12-08
 
 Values that their surroundings used to hide. A US SSN without hyphens as the value of a key that
