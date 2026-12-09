@@ -123,6 +123,7 @@ regulation. Read the [threat model](https://github.com/jcjmenez/aliasgate/blob/m
 | 35 | A US SSN without hyphens as the value of a key that names it | done |
 | 36 | Values written with `+` for spaces in prose or a log line | done |
 | 37 | A dictionary term inside an email, a secret or an IBAN | done |
+| 38 | An IBAN at its country's length, and a value glued to a number | planned |
 
 ## Development
 
