@@ -350,6 +350,12 @@ def test_detect_is_deterministic() -> None:
         ("EMAIL", "\u00e9@" * 50_000),
         # Validated rules retry every candidate start, so they get smaller inputs.
         ("IBAN", "ES12 " * 8_000),
+        # The letters and digits glued after an IBAN are read once per start (slice 38).
+        ("IBAN", (" ES12 3456 7890 " + "a" * 1_000) * 100),
+        ("IBAN", (" ZZ12 3456 7890 " + "a" * 1_000) * 100),
+        ("IBAN", "de12 " * 7 + "de12" + "a" * 100_000),
+        ("IBAN", "es12 " * 20_000),
+        ("IBAN", "ES12" + "a" * 100_000),
         ("CREDIT_CARD", "1 " * 20_000),
         ("CREDIT_CARD", "1-" * 20_000),
         ("NATIONAL_ID", "12.345." * 20_000),
@@ -1044,6 +1050,88 @@ def test_a_uuid_whose_first_groups_pass_the_iban_checksum_is_not_an_iban() -> No
 def test_an_iban_glued_to_words_by_hyphens_is_found_without_them() -> None:
     text = "Ref-ES91-2100-0418-4502-0005-1332-ok"
     assert _found(DETECTOR, text, "IBAN") == ["ES91-2100-0418-4502-0005-1332"]
+
+
+_IBAN_ES = "ES91 2100 0418 4502 0005 1332"
+_IBAN_DE = "DE89 3704 0044 0532 0130 00"
+_IBAN_GB = "GB82 WEST 1234 5698 7654 32"
+
+
+@pytest.mark.parametrize(
+    ("text", "iban"),
+    [
+        # Each word passes the mod-97 check written after its IBAN (slice 38).
+        (f"Datos: {_IBAN_ES} gracias", _IBAN_ES),
+        ("Datos: ES91+2100+0418+4502+0005+1332+gracias", "ES91+2100+0418+4502+0005+1332"),
+        (f"Titular: {_IBAN_ES} Ortiz", _IBAN_ES),
+        (f"Titular: {_IBAN_DE} Leire", _IBAN_DE),
+        (f"Titular: {_IBAN_GB} Amaia", _IBAN_GB),
+    ],
+)
+def test_a_word_that_passes_the_check_after_an_iban_is_not_part_of_it(text: str, iban: str) -> None:
+    assert _found(DETECTOR, text, "IBAN") == [iban]
+
+
+@pytest.mark.parametrize(
+    ("text", "iban"),
+    [
+        (f"Datos: {_IBAN_ES}hola", _IBAN_ES),
+        # `Fecha` passes the mod-97 check glued to this IBAN: `main` took it with the IBAN.
+        (f"Datos: {_IBAN_ES}Fecha: 2026-12-01", _IBAN_ES),
+        (f"{_IBAN_ES}Beneficiario: Leire", _IBAN_ES),
+        ("ES9121000418450200051332Ref", "ES9121000418450200051332"),
+        ("es9121000418450200051332hola", "es9121000418450200051332"),
+        ("ES91-2100-0418-4502-0005-1332Ref", "ES91-2100-0418-4502-0005-1332"),
+        (f"Datos: {_IBAN_ES}99 ok", _IBAN_ES),
+        (f"Datos: {_IBAN_ES} 7788 9900 ok", _IBAN_ES),
+        ("DE89370400440532013000extraordinariamente", "DE89370400440532013000"),
+    ],
+)
+def test_an_iban_of_a_registry_country_glued_to_letters_or_digits_is_found_at_its_length(
+    text: str, iban: str
+) -> None:
+    assert _found(DETECTOR, text, "IBAN") == [iban]
+
+
+def _iban(country: str, bban: str) -> str:
+    remainder = int("".join(str(int(char, 36)) for char in bban + country + "00")) % 97
+    return f"{country}{98 - remainder:02d}{bban}"
+
+
+@pytest.mark.parametrize(
+    ("bban_length", "found"), [(10, False), (11, True), (30, True), (31, False)]
+)
+def test_an_iban_outside_the_registry_keeps_the_length_range(bban_length: int, found: bool) -> None:
+    iban = _iban("ZZ", "1" * bban_length)
+    assert _found(DETECTOR, f"Ref {iban} ok", "IBAN") == ([iban] if found else [])
+
+
+def test_an_iban_outside_the_registry_glued_to_a_word_is_not_found() -> None:
+    assert _found(DETECTOR, f"Ref {_iban('ZZ', '1' * 16)}hola ok", "IBAN") == []
+
+
+def test_an_iban_outside_the_registry_keeps_the_groups_it_had() -> None:
+    # The check digits make `ZZkk34567890REF` pass: written with hyphens and `Ref` glued, it was
+    # no candidate before slice 38, and it stays none; with a hyphen before `REF` it is found.
+    iban = _iban("ZZ", "34567890REF")
+    glued, grouped = f"{iban[:4]}-3456-7890Ref", f"{iban[:4]}-3456-7890-REF"
+    assert _found(DETECTOR, f"Ref {glued} ok", "IBAN") == []
+    assert _found(DETECTOR, f"Ref {grouped} ok", "IBAN") == [grouped]
+
+
+@given(
+    st.sampled_from([_IBAN_ES, _IBAN_DE, _IBAN_GB]),
+    st.sampled_from([" ", "", "-"]),
+    st.one_of(
+        st.text(alphabet=string.ascii_letters + string.digits, max_size=40),
+        st.text(alphabet=string.ascii_lowercase, min_size=1, max_size=12).map(" ".__add__),
+    ),
+)
+def test_an_iban_followed_by_glued_letters_and_digits_or_a_word_is_found_over_its_own_range(
+    iban: str, separator: str, after: str
+) -> None:
+    written = iban.replace(" ", separator)
+    assert _found(DETECTOR, f"Ref {written}{after} ok", "IBAN") == [written]
 
 
 @pytest.mark.parametrize(

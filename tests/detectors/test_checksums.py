@@ -5,6 +5,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from aliasgate.detectors.checksums import (
+    IBAN_LENGTHS,
     es_cif_valid,
     es_dni_valid,
     es_nie_valid,
@@ -125,11 +126,44 @@ def _make_iban(country: str, bban: str) -> str:
     return f"{country}{98 - remainder:02d}{bban}"
 
 
+# Two letters that are no country of the SWIFT IBAN Registry.
+_OUTSIDE_THE_REGISTRY = "ZZ"
+_UPPER = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+_ALNUM = _UPPER + "0123456789"
+
+
 @pytest.mark.parametrize(
     ("bban_length", "expected"), [(10, False), (11, True), (30, True), (31, False)]
 )
-def test_iban_length_must_be_15_to_34(bban_length: int, expected: bool) -> None:
-    assert iban_valid(_make_iban("XK", "1" * bban_length)) is expected
+def test_iban_of_a_country_outside_the_registry_must_be_15_to_34(
+    bban_length: int, expected: bool
+) -> None:
+    assert iban_valid(_make_iban(_OUTSIDE_THE_REGISTRY, "1" * bban_length)) is expected
+
+
+def test_the_registry_holds_89_countries_with_lengths_from_15_to_34() -> None:
+    assert len(IBAN_LENGTHS) == 89
+    assert all(len(code) == 2 and code.isascii() and code.isupper() for code in IBAN_LENGTHS)
+    assert all(15 <= length <= 34 for length in IBAN_LENGTHS.values())
+    assert (IBAN_LENGTHS["ES"], IBAN_LENGTHS["DE"], IBAN_LENGTHS["GB"]) == (24, 22, 22)
+    assert _OUTSIDE_THE_REGISTRY not in IBAN_LENGTHS
+
+
+def test_the_registry_cannot_be_changed() -> None:
+    with pytest.raises(TypeError):
+        IBAN_LENGTHS["ES"] = 25  # type: ignore[index]
+
+
+def _remainder(iban: str) -> int:
+    compact = iban.replace(" ", "").upper()
+    return int("".join(str(int(char, 36)) for char in compact[4:] + compact[:4])) % 97
+
+
+def test_an_iban_that_takes_a_word_passing_the_check_has_the_wrong_length() -> None:
+    # One word in 97 written after an IBAN passes the mod-97 check with it.
+    taken = "ES91 2100 0418 4502 0005 1332 gracias"
+    assert _remainder(taken) == 1
+    assert iban_valid(taken) is False
 
 
 @given(st.integers(min_value=0, max_value=99_999_999), st.sampled_from(DNI_LETTERS))
@@ -147,11 +181,32 @@ def test_luhn_accepts_exactly_one_final_digit_for_any_15_digit_prefix(prefix: st
 
 
 @given(
-    st.text(alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZ", min_size=2, max_size=2),
-    st.text(alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", min_size=11, max_size=30),
+    st.text(alphabet=_UPPER, min_size=2, max_size=2).filter(lambda code: code not in IBAN_LENGTHS),
+    st.text(alphabet=_ALNUM, min_size=11, max_size=30),
 )
-def test_iban_with_computed_check_digits_validates(country: str, bban: str) -> None:
+def test_iban_outside_the_registry_with_computed_check_digits_validates(
+    country: str, bban: str
+) -> None:
     assert iban_valid(_make_iban(country, bban)) is True
+
+
+@given(st.sampled_from(sorted(IBAN_LENGTHS)), st.text(alphabet=_ALNUM, min_size=30, max_size=30))
+def test_iban_of_a_registry_country_at_its_length_validates(country: str, pool: str) -> None:
+    bban = pool[: IBAN_LENGTHS[country] - 4]
+    assert iban_valid(_make_iban(country, bban)) is True
+    assert iban_valid(_make_iban(country.lower(), bban.lower())) is True
+
+
+@given(
+    st.sampled_from(sorted(IBAN_LENGTHS)),
+    st.sampled_from([-1, 1]),
+    st.text(alphabet=_ALNUM, min_size=31, max_size=31),
+)
+def test_iban_of_a_registry_country_at_another_length_does_not_validate(
+    country: str, change: int, pool: str
+) -> None:
+    bban = pool[: IBAN_LENGTHS[country] - 4 + change]
+    assert iban_valid(_make_iban(country, bban)) is False
 
 
 @given(st.text(max_size=40))

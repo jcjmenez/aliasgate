@@ -17,6 +17,7 @@ from aliasgate.engine import (
     DetectionError,
     PseudonymizedBatch,
     Pseudonymizer,
+    _replaced_inside,
     count_unresolved,
     restore,
 )
@@ -27,8 +28,11 @@ from aliasgate.invisible import visible
 from aliasgate.mapping import normalize_key
 from aliasgate.names import is_person, name_parts, name_words
 from aliasgate.orgs import OrgWordKind, org_words
+from aliasgate.resolve import absorb_overlaps
 from aliasgate.terms import build_term_pattern
 from aliasgate.types import (
+    CREDIT_CARD,
+    EMAIL,
     PRIORITY_DICTIONARY,
     PRIORITY_LITERAL,
     PRIORITY_ML,
@@ -3119,3 +3123,190 @@ def test_a_value_absorbed_with_a_term_that_sticks_out_leaves_no_entity_of_its_ow
     batch = engine.pseudonymize([text])
     assert batch.texts == ("Write to [EMAIL_1] today. Then [EMAIL_2].",)
     assert _restored(batch) == [text]
+
+
+# An IBAN at its country's length, and a value glued to a number (slice 38) ----------------------
+
+_GLUED_IBAN = "ES91 2100 0418 4502 0005 1332"
+_GLUED_CARD = "4111 1111 1111 1111"
+_GLUED_TOKEN = "sk-" + "Ab1x" * 6
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (f"Datos: {_GLUED_IBAN} gracias", "Datos: [IBAN_1] gracias"),
+        (f"Datos: {_GLUED_IBAN} gracias@example.org", "Datos: [IBAN_1] [EMAIL_1]"),
+        (
+            f"Datos: {_GLUED_IBAN} gracias.equipo.soporte.clientes@example.org",
+            "Datos: [IBAN_1] [EMAIL_1]",
+        ),
+        (f"Datos: {_GLUED_IBAN}hola", "Datos: [IBAN_1]hola"),
+        ("Datos: ES9121000418450200051332hola", "Datos: [IBAN_1]hola"),
+        (f"ana@example.org.{_GLUED_IBAN}", "[EMAIL_1]"),
+        ("ana@example.org." + _GLUED_IBAN.replace(" ", "+"), "[EMAIL_1]"),
+        (f"{_GLUED_IBAN}.ana@example.org", "[EMAIL_1]"),
+        (f"{_GLUED_IBAN}.ana.garcia.lopez.martinez@example.org", "[EMAIL_1]"),
+        (f"key {_GLUED_TOKEN}_{_GLUED_IBAN}", "key [SECRET_1]"),
+        (f"ana@example.org.{_GLUED_CARD}", "[EMAIL_1]"),
+        (f"{_GLUED_CARD}.ana@example.org", "[EMAIL_1]"),
+        (f"key {_GLUED_TOKEN}_{_GLUED_CARD}", "key [SECRET_1]"),
+        ("ana@example.org.12345678 Z", "[EMAIL_1]"),
+        ("+34 612 345 678.ana@example.org", "[EMAIL_1]"),
+        (f"{_GLUED_CARD}-{_GLUED_TOKEN}", "[CREDIT_CARD_1]-[SECRET_1]"),
+    ],
+    ids=[
+        "word-after",
+        "email-after",
+        "long-email-after",
+        "glued-word",
+        "glued-compact",
+        "email-then-iban",
+        "email-then-iban-plus",
+        "iban-then-email",
+        "iban-then-long-email",
+        "token-then-iban",
+        "email-then-card",
+        "card-then-email",
+        "token-then-card",
+        "email-then-dni",
+        "phone-then-email",
+        "card-hyphen-token",
+    ],
+)
+def test_an_iban_at_its_length_and_a_value_glued_to_a_number_are_replaced_whole(
+    text: str, expected: str
+) -> None:
+    batch = _rules_engine().pseudonymize([text])
+    assert batch.texts == (expected,)
+    assert _restored(batch) == [text]
+
+
+def test_a_number_an_email_absorbs_is_an_entity_numbered_where_it_starts() -> None:
+    other = "GB82 WEST 1234 5698 7654 32"
+    batch = _rules_engine().pseudonymize([f"Write to ana@example.org.{_GLUED_IBAN}, then {other}."])
+    assert batch.texts == ("Write to [EMAIL_1], then [IBAN_2].",)
+    audit = audit_outbound({"x_note": f"IBAN {_GLUED_IBAN}"}, batch.mapping, min_length=3)
+    assert (audit.leaked_entities, audit.leaked_types) == (1, ("IBAN",))
+
+
+def test_the_reading_that_won_before_stays_an_entity_and_takes_its_number() -> None:
+    # Without the email group, `ana@example.org.4111` beat the card: it stays an entity, so the
+    # next address is `[EMAIL_3]`.
+    batch = _rules_engine().pseudonymize([f"ana@example.org.{_GLUED_CARD}, then bob@example.org"])
+    assert batch.texts == ("[EMAIL_1], then [EMAIL_3]",)
+    assert sorted((entity.entity_type, entity.surface) for entity in batch.mapping.entities()) == [
+        ("CREDIT_CARD", _GLUED_CARD),
+        ("EMAIL", "ana@example.org.4111"),
+        ("EMAIL", f"ana@example.org.{_GLUED_CARD}"),
+        ("EMAIL", "bob@example.org"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [f"Write to ana.vidal@example.org.{_GLUED_IBAN} now.", f"{_GLUED_IBAN}.ana.vidal@example.org"],
+    ids=["email-then-iban", "iban-then-email"],
+)
+def test_a_name_the_number_left_to_the_ml_layer_stays_an_entity(text: str) -> None:
+    # Without the email group the IBAN beat the address, and the ML layer's name inside it won.
+    engine = Pseudonymizer([RuleDetector(), WordListDetector({"ana.vidal": "PERSON"})])
+    batch = engine.pseudonymize([text])
+    assert "[EMAIL_1]" in batch.texts[0]
+    audit = audit_outbound({"x_note": "ana.vidal"}, batch.mapping, min_length=3)
+    assert (audit.leaked_entities, audit.leaked_types) == (1, ("PERSON",))
+
+
+def test_a_name_inside_an_email_that_wins_anyway_stays_no_entity() -> None:
+    engine = Pseudonymizer([RuleDetector(), WordListDetector({"ana.vidal": "PERSON"})])
+    batch = engine.pseudonymize([f"ana.vidal@example.org.{_GLUED_CARD}"])
+    assert batch.texts == ("[EMAIL_1]",)
+    assert "PERSON" not in {entity.entity_type for entity in batch.mapping.entities()}
+
+
+def test_a_name_whose_first_word_passes_the_check_after_an_iban_is_not_cut() -> None:
+    # `ES91 … 1332 Ortiz` passes the mod-97 check: `main` sent `Vidal`.
+    engine = Pseudonymizer([RuleDetector(), WordListDetector({"Ortiz Vidal": "PERSON"})])
+    batch = engine.pseudonymize([f"Titular: {_GLUED_IBAN} Ortiz Vidal"])
+    assert batch.texts == ("Titular: [IBAN_1] [PERSON_1]",)
+
+
+def test_an_email_that_only_a_lower_layer_cuts_gives_what_it_gave_before() -> None:
+    engine = Pseudonymizer([RuleDetector(), WordListDetector({"Vidal ana": "PERSON"})])
+    batch = engine.pseudonymize(["From Vidal ana@example.org today"])
+    assert batch.texts == ("From Vidal [EMAIL_1] today",)
+
+
+def test_a_merged_number_the_resolution_replaced_stays_an_entity_and_is_propagated() -> None:
+    # `4502 0005 1332 0007` passes the Luhn check: without the email group the card and the IBAN
+    # merge into one IBAN that beats the address. That run stays an entity, so propagation
+    # replaces it whole where no rule reads it (double spaces).
+    texts = [f"ana@example.org.{_GLUED_IBAN} 0007", "ES91  2100  0418  4502  0005  1332  0007"]
+    batch = _rules_engine().pseudonymize(texts)
+    assert batch.texts == ("[EMAIL_1]", "[IBAN_2]")
+    assert _restored(batch)[0] == texts[0]
+
+
+def test_a_number_inside_an_address_a_term_cuts_stays_an_entity() -> None:
+    engine = Pseudonymizer([DictionaryDetector([Term("Quintanova", "ORG")]), RuleDetector()])
+    batch = engine.pseudonymize([f"ana@quintanova.example.org.{_GLUED_CARD}"])
+    assert batch.texts == ("[EMAIL_1]",)
+    audit = audit_outbound({"x_note": _GLUED_CARD}, batch.mapping, min_length=3)
+    assert (audit.leaked_entities, audit.leaked_types) == (1, ("CREDIT_CARD",))
+
+
+def test_an_iban_and_a_card_that_cross_stay_one_merged_entity() -> None:
+    # An IBAN gets no pass of its own layer: the numbers that cut it merge with it (slice 32), and
+    # its parts are no entities.
+    text = f"Pay {_GLUED_IBAN} 0007 now"
+    batch = _rules_engine().pseudonymize([text])
+    assert batch.texts == ("Pay [IBAN_1] now",)
+    assert [(entity.entity_type, entity.surface) for entity in batch.mapping.entities()] == [
+        ("IBAN", f"{_GLUED_IBAN} 0007")
+    ]
+
+
+def test_a_span_kept_where_the_group_s_own_email_covers_it_is_propagated() -> None:
+    # A model's email span (mapped by the operator) that covers the group is returned as it is
+    # by the pass: the person the resolution replaced inside it stays an entity anyway.
+    email = WordListDetector({"ana.vidal at example dot org": "EMAIL"}, score=0.6)
+    person = WordListDetector({"ana.vidal": "PERSON"}, name="fake2", score=0.9)
+    # The fakes match case-sensitively, so only propagation finds the person in the second text.
+    batch = Pseudonymizer([email, person]).pseudonymize(
+        ["Escribe a ana.vidal at example dot org", "Firmado: ANA.VIDAL"]
+    )
+    assert batch.texts == ("Escribe a [EMAIL_1]", "Firmado: [PERSON_1]")
+    alone = Pseudonymizer([email, person]).pseudonymize(["Escribe a ana.vidal at example dot org"])
+    audit = audit_outbound({"x_note": "ana.vidal"}, alone.mapping, min_length=3)
+    assert (audit.leaked_entities, audit.leaked_types) == (1, ("PERSON",))
+
+
+def test_the_spans_kept_inside_absorbed_groups_are_found_in_n_log_n() -> None:
+    # 50,000 addresses each glued to a card: about 0.1 s locally; comparing every span with every
+    # absorbed group, as a first version did, takes minutes.
+    before = [
+        span
+        for start in range(0, 50_000 * 40, 40)
+        for span in (
+            Span(start, start + 20, EMAIL, 1.0, "rules", PRIORITY_RULE),
+            Span(start + 16, start + 35, CREDIT_CARD, 1.0, "rules", PRIORITY_RULE),
+        )
+    ]
+    after = absorb_overlaps(before, EMAIL, only_when_cut=True, same_layer=True)
+    remaining = set(after)
+    removed = [span for span in before if span not in remaining]
+    started = time.perf_counter()
+    kept = _replaced_inside(before, after, removed, set())
+    assert time.perf_counter() - started < 15.0
+    assert kept == [span for span in before if span.entity_type == EMAIL]
+
+
+def test_only_the_spans_inside_an_absorbed_group_and_not_kept_yet_are_returned() -> None:
+    email = Span(0, 20, EMAIL, 1.0, "rules", PRIORITY_RULE)
+    card = Span(16, 35, CREDIT_CARD, 1.0, "rules", PRIORITY_RULE)
+    lone = Span(50, 70, EMAIL, 1.0, "rules", PRIORITY_RULE)
+    before = [email, card, lone]
+    after = absorb_overlaps(before, EMAIL, only_when_cut=True, same_layer=True)
+    assert after == [Span(0, 35, EMAIL, 1.0, "rules", PRIORITY_RULE), lone]
+    assert _replaced_inside(before, after, [email, card], set()) == [email]
+    assert _replaced_inside(before, after, [email, card], {email}) == []

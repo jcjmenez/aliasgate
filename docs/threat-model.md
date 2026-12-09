@@ -61,13 +61,11 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    SSN written so in a text that names no keyword and not under a key that names one
    (`Datos: 078+05+1120`), the part of an email before a dash inside it
    (`ana–lopez@example.org`; a hyphen is read), the rest of a card or a phone number that a
-   dictionary term with digits cuts (`Lote 4111` in `Lote 4111 1111 1111 1111`), an email or a
-   secret that a longer card, IBAN or Spanish identifier cuts, which wins
-   (`ana@example.org.ES91 2100 …`, with no space after the dot), the rest of an email, a secret
-   or a value the ML layer finds that an IBAN takes the start of, about one time in 97, since the
-   IBAN rule does not check the length of a country's IBAN (`… 0005 1332 gracias@example.org`
-   becomes `[IBAN_1]@example.org`; an address longer than the IBAN wins and the IBAN is sent),
-   and a value nested or encoded more than eight levels deep. A value with invisible characters
+   dictionary term with digits cuts (`Lote 4111` in `Lote 4111 1111 1111 1111`), an IBAN with a
+   letter or a digit glued before it (`IBANES91…`, or a second IBAN glued to a first), the rest
+   of a value that an IBAN of a country outside the SWIFT IBAN Registry takes the start of, about
+   one time in 97, since only the registry gives a country's length (`ZZ…` followed by a word that
+   passes the mod-97 check with it), and a value nested or encoded more than eight levels deep. A value with invisible characters
    inside it (a soft hyphen, a zero-width space, a direction mark, a byte order mark, a variation
    selector) is found, since every text is also read without them; still sent as written are a
    dictionary term with an invisible character in place of the space between its words
@@ -122,7 +120,11 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    Which aliases a dictionary holds is not revealed: letters follow the order of appearance in
    the request. Numbers follow it too, so a dictionary term that an email address, a secret or
    an IBAN absorbed takes a number the provider never sees (`[EMAIL_1] and [ORG_2], then
-   [ORG_1]`): it can tell that `[ORG_1]` stood inside `[EMAIL_1]`.
+   [ORG_1]`): it can tell that `[ORG_1]` stood inside `[EMAIL_1]`. So does a number that an
+   address or a key glued to it absorbed, and a span inside it that was replaced before
+   (`ana@example.org.4111 1111 1111 1111, then 5500 0000 0000 0004` gives
+   `[EMAIL_1], then [CREDIT_CARD_2]`, and `…, then bob@example.org` gives `[EMAIL_1], then
+   [EMAIL_3]`, for the reading `ana@example.org.4111`).
 8. **Unresolved or altered placeholders.** A model may invent `[PERSON_9]` or mangle a
    placeholder beyond the tolerant pattern. The user then sees a placeholder. This is a visible
    failure, not a leak; it is counted in metrics.
