@@ -138,21 +138,25 @@ None.
 - `test_the_hypothesis_example_with_percent_escapes_holds_no_detected_surface`:
   `bob%41lice%40Alice%40Bob` gives `[PERSON_2][PERSON_1]%40[PERSON_1]%40[PERSON_2]`.
 - `test_a_value_glued_to_a_propagated_occurrence_restores_to_its_entities`: the three forms
-  restore as `AliceBob Bob Alice`, each placeholder as its entity's surface (decision 1 below).
+  restore as `AliceBob Bob Alice`, each placeholder as its entity's surface (decision 1 of "Decisions made while implementing").
 - `test_a_value_glued_on_both_sides_after_propagation_is_still_no_occurrence`:
   `bob%41lice%42ob Alice Bob` keeps `%41lice%42ob`.
 - `test_propagation_searches_again_until_a_pass_finds_nothing_new` (spy on `_masked`):
   `bob%41lice Alice Bob` blanks out the detected values, then `bob` too, then `Alice` too, and
-  that last pass finds nothing new (decision 2 below).
+  that last pass finds nothing new (decision 2 of "Decisions made while implementing").
 - `test_a_text_without_escapes_is_never_searched_again` (same spy): no blanking runs for a text
   without a decoded form.
 - `test_a_variant_found_by_name_linking_and_glued_through_an_escape_is_replaced`: with
   `person_tokens`, `López%51uintanova. Ana María López, de Quintanova.` holds no `Quintanova`
   in its output or its decoded form.
 - Property, 300 examples (stressed at 20,000 by the verifier): the target property, unchanged, and
-  a new one drawing only `bob`, `alice`, `Alice`, `Bob`, `%41`, `%42`, `&#65;`, `&#66;`, `lice`,
-  `ob`, ` ` that asserts the same; its generator must reach a glued propagated case (count it
-  with a probe `@given` before trusting it).
+  a new one, `test_no_detected_surface_remains_next_to_a_propagated_occurrence`, that asserts the
+  same on texts of words of one to three tokens between spaces, the tokens being `bob`, `alice`,
+  `Alice`, `Bob`, `%41`, `%42`, `&#65;`, `&#66;`, `lice`, `ob` and the joined `bob%41lice` and
+  `alice&#66;ob`. Counted with a probe `@given` on `main`'s engine, 2,000 examples: drawn as first
+  written (any 12 tokens, spaces among them), it reached a failing case 0 times; with words between
+  spaces, 10 times; with the two joined tokens, 56 times (2.8 %, so 300 examples miss it about once
+  in 5,000 runs).
 
 `tests/test_leak_probe.py` checks the new candidate builds, as for every candidate.
 
