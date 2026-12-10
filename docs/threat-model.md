@@ -147,7 +147,17 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    the text is sent as written there too, since the ML layer never reports it; that leaks only a
    tool named like someone's user name (`juan_perez`), which the tool definitions already send
    unchanged. The end user's approximate location is removed by default
-   (`policy.strip_user_location`).
+   (`policy.strip_user_location`). The values of the request headers the gateway forwards
+   (architecture §7) pass neither the engine nor the leak audit: a customer value an
+   application puts in `x-client-request-id`, `idempotency-key` or a header named in
+   `upstreams.forward_headers` is sent as written.
+10. **A front proxy writing into a forwarded header.** The gateway tells request headers apart
+    by name. The headers an authenticating proxy adds under its own names (the session cookie,
+    the user's name, email and address, `X-Forwarded-Access-Token`) are not forwarded, but a
+    value the proxy writes into a forwarded name is: its own token in `Authorization` reaches
+    the provider, next to an Anthropic client's `x-api-key`. A provider key and a user's token
+    cannot be told apart by name, so the deployment must not configure the proxy that way
+    ([deployment](deployment.md)).
 
 ## Security invariants
 
@@ -159,6 +169,9 @@ Every change must preserve these. Each has at least one automated test once its 
 4. Logs and metrics never contain request text, response text or surfaces.
 5. Unknown endpoints and uninspectable content are rejected by default.
 6. Restoration only replaces placeholders that exist in the mapping of the same request.
+7. Of the client's request headers, only those on the allow list or named in
+   `upstreams.forward_headers` are forwarded upstream, and the gateway sends no cookie of its
+   own (architecture §7).
 
 ## Reporting
 

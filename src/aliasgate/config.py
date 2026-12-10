@@ -30,6 +30,7 @@ from pydantic_settings.sources.utils import parse_env_vars
 
 from aliasgate.detectors.dictionary import Term
 from aliasgate.mapping import normalize_key
+from aliasgate.proxy.headers import TRANSPORT_HEADERS
 from aliasgate.types import validate_entity_type
 
 _ENV_PREFIX: Final = "ALIASGATE_"
@@ -43,6 +44,8 @@ _DOT_SEGMENTS: Final = frozenset({".", ".."})
 _PLAIN_SEGMENT: Final = re.compile(r"[A-Za-z0-9\-._~!$&'()*+,;=:@]+")
 _PASSTHROUGH_UPSTREAMS: Final = frozenset({"openai", "anthropic"})  # fields of UpstreamsSettings
 _PASSTHROUGH_METHODS: Final = frozenset({"GET", "POST", "DELETE"})
+# A header name: an RFC 9110 §5.6.2 token.
+_TOKEN: Final = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
 
 
 def _base_url(value: str) -> str:
@@ -95,10 +98,24 @@ def _passthrough_entry(value: str) -> str:
     return value
 
 
+def _header_name(value: str) -> str:
+    """A request header name the gateway may forward, in lower case (slice 40)."""
+    if not _TOKEN.fullmatch(value):
+        raise ValueError("must be a header name: letters, digits and !#$%&'*+-.^_`|~")
+    lower = value.lower()
+    if lower in TRANSPORT_HEADERS:
+        raise ValueError(
+            "names a header the gateway never forwards: hop-by-hop headers, host,"
+            " content-length and accept-encoding"
+        )
+    return lower
+
+
 BaseUrl = Annotated[str, AfterValidator(_base_url)]
 EntityType = Annotated[str, AfterValidator(validate_entity_type)]
 PhoneRegion = Annotated[str, StringConstraints(pattern=r"^[A-Z]{2}$")]
 PassthroughPath = Annotated[str, AfterValidator(_passthrough_entry)]
+HeaderName = Annotated[str, AfterValidator(_header_name)]
 ModelLabel = Annotated[str, StringConstraints(min_length=1)]
 ToolName = Annotated[str, StringConstraints(min_length=1)]
 
@@ -123,17 +140,20 @@ class UpstreamSettings(_Section):
 
 
 class UpstreamsSettings(_Section):
-    """Providers the gateway forwards to, and the extra paths it may forward unchanged.
+    """Providers the gateway forwards to, the extra paths it may forward unchanged, and the
+    request header names it forwards besides its allow list.
 
     A passthrough entry is `"<upstream> <METHOD> <path>"`, for example
     `"anthropic GET /v1/models"`; each method and path appears in at most one entry, so a
-    request names exactly one upstream.
+    request names exactly one upstream. `forward_headers` holds lower-case header names, never
+    a transport header (architecture §7).
     """
 
     openai: UpstreamSettings = UpstreamSettings(base_url="https://api.openai.com")
     anthropic: UpstreamSettings = UpstreamSettings(base_url="https://api.anthropic.com")
     timeout_seconds: float = Field(default=600, gt=0)
     passthrough_paths: tuple[PassthroughPath, ...] = ()
+    forward_headers: tuple[HeaderName, ...] = ()
 
     @field_validator("passthrough_paths")
     @classmethod

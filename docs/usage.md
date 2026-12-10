@@ -140,7 +140,8 @@ because its message could hold text.
 
 The gateway speaks the providers' own APIs, so clients keep working unchanged apart from their
 base URL. It holds no provider credentials: the client sends its usual key, and the gateway
-forwards the `Authorization`, `x-api-key` and provider headers as it received them.
+forwards it with the provider's other headers as it received them. Other request headers are not
+forwarded (section 4.4).
 
 | Route | Forwarded to |
 |---|---|
@@ -247,6 +248,34 @@ method and path may appear in only one entry, so that the path names exactly one
 providers serve `GET /v1/models`, so only one of them can be passed through. A passthrough
 request and its answer are **not pseudonymised**: never list an endpoint that carries
 customer data. The gateway answers errors on a passthrough route in its upstream's error shape.
+
+### 4.4 Headers
+
+The gateway forwards these request headers, in any letter case, unchanged and in order:
+`authorization`, `x-api-key`, `api-key`, `content-type`, `accept`, `user-agent`,
+`idempotency-key`, `x-client-request-id`, and every name starting with `anthropic-`, `openai-`
+or `x-stainless-`. Those are the headers the providers read and their SDKs send. Every other
+request header is left out. That includes the ones an authenticating proxy in front of the
+gateway adds under its own names: the session cookie, the user's name and email, the client's
+address and `X-Forwarded-Access-Token`. The gateway reads names only, so a value the proxy
+writes into a forwarded name, such as its own token in `Authorization`, is forwarded: configure
+the proxy not to ([deployment](deployment.md)). The request log line counts the headers left
+out (`dropped_headers`, section 10), never their names.
+
+To forward another header, such as a tracing id or a header set with
+`ANTHROPIC_CUSTOM_HEADERS`, list its exact name:
+
+```yaml
+upstreams:
+  forward_headers: [x-trace-id]
+```
+
+A name listed there reaches the provider with every request. Never list a header that carries
+who the user is. Hop-by-hop headers, `host`, `content-length` and `accept-encoding` are never
+forwarded, and the configuration refuses them. The gateway keeps no cookie a provider sets,
+so none is sent with a later request. Response headers are returned to the client without the
+hop-by-hop headers, `content-length` and `content-encoding`; a streamed answer gets its own
+`content-type` and `cache-control`.
 
 ## 5. Dictionaries and the allow list
 
@@ -838,8 +867,9 @@ they are and counted as unresolved.
 
 **Logs.** The gateway writes JSON lines to standard error, one per request when it ends:
 `request_id`, `route`, `status`, `duration_ms`, `slots` (strings processed), `entities` (unique
-entities by type), `unresolved_placeholders` and `unrestored_tool_calls` (tool calls left with
-their placeholders, section 7). Failures add a `request failed` line with the `stage` and the
+entities by type), `unresolved_placeholders`, `unrestored_tool_calls` (tool calls left with
+their placeholders, section 7) and `dropped_headers` (request headers not forwarded, section
+4.4; 0 when nothing was forwarded). Failures add a `request failed` line with the `stage` and the
 exception class, and a leak a `leak audit failed` line with counts and types.
 Logs never contain request or response text, detected values or mappings. Uvicorn's access log
 is off, and the `httpx` and `httpcore` loggers stay at `WARNING`, because they would log the

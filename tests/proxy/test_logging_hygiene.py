@@ -26,6 +26,7 @@ INFO_KEYS = {
     "entities",
     "unresolved_placeholders",
     "unrestored_tool_calls",
+    "dropped_headers",
 }
 
 

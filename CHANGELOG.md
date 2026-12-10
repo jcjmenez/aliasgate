@@ -7,6 +7,34 @@ change the configuration or the command line.
 
 ## [Unreleased]
 
+### Fixed
+
+- The gateway forwarded to the provider every request header except the hop-by-hop ones,
+  including the ones an authenticating proxy in front of it adds. The deployment guide asks for
+  such a proxy, so the provider received the user's session cookie, name and email address,
+  client address and access token with every request (`Cookie`, `X-Forwarded-For`,
+  `X-Forwarded-Email`, `X-Forwarded-Access-Token`, `Cf-Access-Authenticated-User-Email`,
+  `Referer` and others: 18 of 18 tried). They are no longer forwarded.
+- The gateway's upstream client kept the cookies a provider set, such as a CDN cookie, and sent
+  them with every later request to that provider, whoever made it, so the provider could link
+  users with separate keys. It now keeps no cookie.
+
+### Changed
+
+- Only the request headers that the providers and their SDKs use are forwarded:
+  `authorization`, `x-api-key`, `api-key`, `content-type`, `accept`, `user-agent`,
+  `idempotency-key`, `x-client-request-id`, and the names starting with `anthropic-`, `openai-`
+  or `x-stainless-`. Every other request header is left out. A client that relies on another
+  header needs `upstreams.forward_headers`.
+
+### Added
+
+- `upstreams.forward_headers`: exact header names to forward besides the provider's own, for
+  example `[x-trace-id]`. Hop-by-hop headers, `host`, `content-length` and `accept-encoding` are
+  refused.
+- The request log line counts the request headers left out, as `dropped_headers`, never their
+  names or values.
+
 ## [0.19.0] - 2026-12-10
 
 Values glued to their neighbours. An IBAN is found at its country's length, whatever word is

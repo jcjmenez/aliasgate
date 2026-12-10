@@ -20,6 +20,14 @@ and clients, and the [threat model](threat-model.md) the risks that remain.
   sends and checks nothing else. TLS towards clients and client authentication belong to the
   ingress, reverse proxy or service mesh in front of it (mTLS, an authenticating proxy, network
   policies). `aliasgate serve` warns when it listens on a non-loopback address for this reason.
+- **What the proxy in front adds stays inside, if it uses its own header names.** The gateway
+  forwards only the provider's request headers ([usage](usage.md#44-headers)), so the cookie,
+  the user's name and email, the client's address and the access token that an authenticating
+  proxy adds under its own names are not sent to the provider. The gateway reads names only:
+  configure the proxy so that it never writes into `Authorization`, `x-api-key`, `api-key` or a
+  name starting with `anthropic-`, `openai-` or `x-stainless-` (for example, no
+  `--pass-authorization-header` in oauth2-proxy, and no `Authorization` among Traefik's
+  `authResponseHeaders`), and do not add the proxy's headers to `upstreams.forward_headers`.
 - **Outbound connections.** The gateway connects to the configured `base_url`s with TLS
   certificate verification, follows no redirects, and honours the standard `HTTPS_PROXY`,
   `NO_PROXY` and `SSL_CERT_FILE` variables for a corporate egress proxy.

@@ -17,7 +17,7 @@ from hygiene import VALUES, assert_clean, capture_everything, gateway_records
 from hypothesis import HealthCheck, given
 from hypothesis import settings as hypothesis_settings
 from hypothesis import strategies as st
-from payloads import CHAT, OPENAI, ClientFactory, chat_response
+from payloads import CHAT, OPENAI, PROXY_HEADERS, ClientFactory, chat_response
 
 from aliasgate.config import Settings, load_settings
 from aliasgate.dialects.anthropic_messages import AnthropicMessagesDialect
@@ -447,3 +447,32 @@ async def test_restoration_uses_only_the_request_mapping(
     assert dialect.reply_text(second.json()) == (
         "Dear Juan Pérez, see a.b+tag@mail.example.org at ACME Corporation"
     )
+
+
+# Invariant 7: only the client's request headers on the allow list, or named in
+# upstreams.forward_headers, are forwarded upstream, and the gateway adds no cookie of its own.
+
+
+@pytest.mark.parametrize("dialect", DIALECTS)
+async def test_only_allowed_client_headers_reach_the_upstream(
+    upstream: respx.MockRouter, dialect: Dialect
+) -> None:
+    route = upstream.post(dialect.upstream_url).respond(
+        json=dialect.reply("ok"), headers={"set-cookie": "__cdn=" + "s" * 16 + "; Path=/"}
+    )
+    app = create_app(Settings())  # with the upstream client it builds itself
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://gateway.test") as client:
+            for _ in range(2):
+                response = await client.post(
+                    dialect.path,
+                    json=dialect.request("Hello"),
+                    headers={**dialect.headers, **PROXY_HEADERS},
+                )
+                assert response.status_code == 200
+    assert route.calls.call_count == 2
+    for call in route.calls:
+        sent = call.request.headers
+        assert [name for name in PROXY_HEADERS if name in sent] == []
+        assert "cookie" not in sent

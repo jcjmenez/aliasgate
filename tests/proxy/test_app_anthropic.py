@@ -490,6 +490,7 @@ async def test_a_streamed_message_logs_counts_and_never_text(
             "entities": {"PERSON": 1, "EMAIL": 1, "ORG": 1},
             "unresolved_placeholders": 1,
             "unrestored_tool_calls": 0,
+            "dropped_headers": 0,
         }
     ]
 
