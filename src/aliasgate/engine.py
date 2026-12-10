@@ -410,8 +410,8 @@ class Pseudonymizer:
             key=lambda entity: -len(entity.surface),
         )
         occupied = [_Occupied((span.start, span.end) for span, _ in found) for found in occurrences]
-        for entity in entities:
-            pattern = build_term_pattern(entity.surface)
+        patterns = [(entity, build_term_pattern(entity.surface)) for entity in entities]
+        for entity, pattern in patterns:
             for text, decoded, taken, found in zip(
                 texts, forms, occupied, occurrences, strict=True
             ):
@@ -419,9 +419,35 @@ class Pseudonymizer:
                     for match in pattern.finditer(text):
                         _propagate(entity, match.start(), match.end(), match.group(), taken, found)
                 else:
-                    for start, end in _matches(pattern, text, decoded):
-                        surface = _decoded_surface(text, start, end)
-                        _propagate(entity, start, end, surface, taken, found)
+                    _propagate_decoded(entity, pattern, text, decoded, taken, found)
+        # A propagated occurrence ends at a boundary of the text as written; read decoded, a
+        # value glued to it is readable once it is replaced (`bob%41lice`), so search the decoded
+        # form again with every occurrence masked until a pass finds nothing new.
+        for index, decoded in enumerate(forms):
+            if decoded is None:
+                continue
+            text, taken, found = texts[index], occupied[index], occurrences[index]
+            while True:
+                count = len(found)
+                masked = _masked(text, [span for span, _ in found])
+                for entity, pattern in patterns:
+                    _propagate_decoded(entity, pattern, text, masked, taken, found)
+                if len(found) == count:
+                    break
+
+
+def _propagate_decoded(
+    entity: Entity,
+    pattern: re.Pattern[str],
+    text: str,
+    decoded: Decoded,
+    taken: _Occupied,
+    found: list[_Occurrence],
+) -> None:
+    """Step 3 for a text that holds escapes or encodings: every match of the text or of its
+    decoded form, with its decoded surface."""
+    for start, end in _matches(pattern, text, decoded):
+        _propagate(entity, start, end, _decoded_surface(text, start, end), taken, found)
 
 
 def _propagate(

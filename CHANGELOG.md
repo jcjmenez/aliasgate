@@ -23,6 +23,11 @@ change the configuration or the command line.
   `[EMAIL_1] 1111 1111 1111`, and an `sk-` token glued to an IBAN by `_` sent the IBAN's digits.
   Both are now replaced whole as the address or the secret, and the number is still looked for
   elsewhere in the request.
+- A value glued, through a percent escape, a character reference or a JSON escape, to an
+  occurrence of another value that only propagation finds was readable once that occurrence was
+  replaced: in `alice%42ob Bob Alice`, with `Alice` and `Bob` detected, the lower-case `alice` was
+  replaced and `%42ob` reads `Bob` decoded. The leak audit caught it and the request was rejected;
+  the value is now replaced and the request forwarded.
 
 ## [0.18.0] - 2026-12-08
 

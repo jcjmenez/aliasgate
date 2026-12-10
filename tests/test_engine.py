@@ -2,12 +2,13 @@ import re
 import time
 import unicodedata
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+import aliasgate.engine as engine_module
 from aliasgate.audit import audit_outbound
 from aliasgate.common_words import COMMON_WORDS, ROLE_WORDS
 from aliasgate.dashes import hyphen_minus
@@ -21,7 +22,7 @@ from aliasgate.engine import (
     count_unresolved,
     restore,
 )
-from aliasgate.escapes import decode
+from aliasgate.escapes import Decoded, decode
 from aliasgate.eval.metrics import expected_restoration
 from aliasgate.forms import DIGIT_ZEROS, folded
 from aliasgate.invisible import visible
@@ -2389,6 +2390,111 @@ def test_no_detected_surface_remains_in_the_output_or_its_fully_decoded_form(
             for text in batch.texts:
                 assert not pattern.search(text)
                 assert not pattern.search(decode(text).text)
+
+
+# A value glued to a propagated occurrence (slice 39) ----------------------------------------
+
+_GLUED_TO_PROPAGATED = [
+    "alice%42ob Bob Alice",
+    "alice&#66;ob Bob Alice",
+    "alice" + chr(92) + "u0042ob Bob Alice",
+]
+
+
+def _assert_no_detected_surface_left(batch: PseudonymizedBatch) -> None:
+    for entity in batch.mapping.entities():
+        if entity.entity_type != "LITERAL" and len(entity.key) >= 3:
+            pattern = build_term_pattern(entity.surface)
+            for text in batch.texts:
+                assert not pattern.search(text)
+                assert not pattern.search(decode(text).text)
+
+
+@pytest.mark.parametrize("text", _GLUED_TO_PROPAGATED, ids=["percent", "reference", "json"])
+def test_a_value_glued_to_a_propagated_occurrence_is_replaced(text: str) -> None:
+    # `alice` is found only by propagation; read decoded, `Bob` is glued to it.
+    assert _texts([text]) == ("[PERSON_2][PERSON_1] [PERSON_1] [PERSON_2]",)
+
+
+@pytest.mark.parametrize("text", _GLUED_TO_PROPAGATED, ids=["percent", "reference", "json"])
+def test_a_value_glued_to_a_propagated_occurrence_restores_to_its_entities(text: str) -> None:
+    # A propagated occurrence restores as its entity's surface, as every propagated one does.
+    assert _restored(_engine().pseudonymize([text])) == ["AliceBob Bob Alice"]
+
+
+def test_the_hypothesis_example_with_percent_escapes_holds_no_detected_surface() -> None:
+    batch = _engine().pseudonymize(["bob%41lice%40Alice%40Bob"])
+    assert batch.texts == ("[PERSON_2][PERSON_1]%40[PERSON_1]%40[PERSON_2]",)
+    _assert_no_detected_surface_left(batch)
+
+
+def test_a_value_glued_on_both_sides_after_propagation_is_still_no_occurrence() -> None:
+    # Once `bob` is blanked, `Alice` still has `Bob` glued after it: no boundary in either form.
+    assert _texts(["bob%41lice%42ob Alice Bob"]) == (
+        "[PERSON_2]%41lice%42ob [PERSON_1] [PERSON_2]",
+    )
+
+
+def test_propagation_searches_again_until_a_pass_finds_nothing_new(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[int] = []
+    masked = engine_module._masked
+
+    def counting(text: str, spans: Sequence[Span]) -> Decoded:
+        calls.append(len(spans))
+        return masked(text, spans)
+
+    monkeypatch.setattr(engine_module, "_masked", counting)
+    _engine().pseudonymize(["bob%41lice Alice Bob"])
+    # The detected values; then `bob` added; then `Alice` added, and a pass finds nothing new.
+    assert calls == [2, 3, 4]
+
+
+def test_a_text_without_escapes_is_never_searched_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[int] = []
+    masked = engine_module._masked
+
+    def counting(text: str, spans: Sequence[Span]) -> Decoded:
+        calls.append(len(spans))
+        return masked(text, spans)
+
+    monkeypatch.setattr(engine_module, "_masked", counting)
+    assert _texts(["bob Alice Bob alice"]) == ("[PERSON_2] [PERSON_1] [PERSON_2] [PERSON_1]",)
+    assert calls == []
+
+
+def test_a_variant_found_by_name_linking_and_glued_through_an_escape_is_replaced() -> None:
+    terms = [Term("Ana María López", "PERSON"), Term("Quintanova", "ORG")]
+    engine = Pseudonymizer([DictionaryDetector(terms)], person_tokens=True, org_tokens=True)
+    batch = engine.pseudonymize(["Firma: López%51uintanova. Ana María López, de Quintanova."])
+    assert batch.texts == ("Firma: [PERSON_1_B][ORG_1]. [PERSON_1], de [ORG_1].",)
+    _assert_no_detected_surface_left(batch)
+
+
+_GLUED_TOKENS = st.sampled_from(
+    [
+        "bob", "alice", "Alice", "Bob", "%41", "%42", "&#65;", "&#66;", "lice", "ob",
+        "bob%41lice", "alice&#66;ob",
+    ]
+)  # fmt: skip
+# Words of one to three tokens, between spaces: a glued pair needs a boundary on each side.
+_GLUED_TEXTS = st.lists(
+    st.lists(_GLUED_TOKENS, min_size=1, max_size=3).map("".join), max_size=6
+).map(" ".join)
+
+
+@_PROPERTY
+@given(st.lists(_GLUED_TEXTS, max_size=3))
+def test_no_detected_surface_remains_next_to_a_propagated_occurrence(texts: list[str]) -> None:
+    _assert_no_detected_surface_left(_engine().pseudonymize(texts))
+
+
+def test_glued_propagated_occurrences_cost_little_on_a_long_text() -> None:
+    text = "Alice Bob " + "bob%41lice alice%42ob " * 2700  # about 60 kB
+    start = time.perf_counter()
+    _engine().pseudonymize([text])
+    assert time.perf_counter() - start < 2.0
 
 
 # Hyphens and dashes (slice 30) ---------------------------------------------------------------

@@ -456,6 +456,15 @@ words: the prototype forwards none. Still open after it:
   the output's decoded form then reads `[PERSON_2]Alice`. The property fails whenever Hypothesis
   draws such a text (its database keeps the example locally).
 
+**Cut into [slice 39](slice-39-glued-to-propagated.md)** (2026-12-10). The blanked decoded form
+that propagation searches held the detected values only, never the occurrences propagation adds:
+a value glued, once decoded, to a propagated occurrence was readable after it was replaced. The
+leak probe's `glued-to-a-propagated-value` candidate forwarded nothing on `main` but had the leak
+audit reject 32 of 32 requests. Slice 39 searches again with every occurrence blanked until a
+pass finds nothing new: the prototype forwards and rejects none. Still open after it: a value glued
+on both sides once decoded (`bob%41lice%42ob`), which has no boundary in either form, as
+`xAlice` has none.
+
 ## 17. ML false positives on fields forwarded unchanged
 
 **Problem** (found while implementing slice 22). With the ML layer on, a tool described as
