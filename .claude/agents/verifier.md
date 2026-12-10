@@ -52,6 +52,9 @@ Commands can take minutes. Give every Bash call the 600000 ms timeout and split 
 
 
    settings.__init__ = _stress
+   # tests without their own @settings use the loaded profile, not a new settings object
+   settings.register_profile("stress", max_examples=20_000, deadline=None)
+   settings.load_profile("stress")
    ```
 
    Report per file: passed, failed, time. For a failure, the test name and Hypothesis's
