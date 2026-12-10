@@ -87,6 +87,11 @@ Taken with the maintainer on 2026-12-10, after the tests as first specified were
    stays (decision 1 before implementation); the chain test is replaced by one that pins the
    blankings, the last of which finds nothing new.
 
+- **Mutation (on 6b66cf2): 8 of 8 killed.** Six fail a test: no loop, the loop searching the form
+  blanked with the detected values only, one extra pass, extra passes only on texts without a
+  decoded form, `>=` for `==` in the stop test, blanking nothing. Two loop forever and are killed
+  by the tool's timeout only: claiming through a fresh `_Occupied`, and a count never refreshed.
+
 ## Dependencies to add
 
 None.
