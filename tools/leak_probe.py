@@ -676,6 +676,24 @@ def _candidates() -> tuple[Candidate, ...]:
                 ),
             ),
         ),
+        Candidate(
+            "glued-to-a-propagated-value",
+            "a value glued, through an escape, to an occurrence that only propagation finds",
+            (
+                # `López` alone is found only as a variant of the term after it; read decoded,
+                # `Quintanova` touches it and is readable once `López` is replaced.
+                Form("percent", f"Firma: López%51uintanova. {_SIGNED}", _QUINTANOVA),
+                Form("reference", f"Firma: López&#81;uintanova. {_SIGNED}", _QUINTANOVA),
+                Form("json-escape", f"Firma: López{chr(92)}u0051uintanova. {_SIGNED}", _QUINTANOVA),
+                Form("percent-lower", f"Firma: lópez%51uintanova. {_SIGNED}", _QUINTANOVA),
+                Form(
+                    "control",
+                    f"Firma: López %51uintanova. {_SIGNED}",
+                    _QUINTANOVA,
+                    control=True,
+                ),
+            ),
+        ),
     )
 
 
@@ -685,6 +703,8 @@ _PEM_HEAD, _PEM_TAIL = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC", "BKcwggSjAgEAAoIBAQC7
 _LOCAL = ("ana.ortiz",)
 _PEM_BODY = (_PEM_HEAD.casefold(),)
 _TOKEN = ("ab1xab1xab1x",)
+_SIGNED = "Ana María López, de Quintanova."
+_QUINTANOVA = ("quintanova",)
 
 
 def _pem_key(body: str) -> str:

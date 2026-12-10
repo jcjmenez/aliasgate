@@ -74,7 +74,18 @@ Slice 38 (merged). No open pull request touches `engine.py`.
 
 ## Decisions made while implementing
 
-(To be filled in.)
+Taken with the maintainer on 2026-12-10, after the tests as first specified were written:
+
+1. **Round trip.** The spec asked the three glued forms to restore as written. A propagated
+   occurrence restores as its entity's surface (`alice` as `Alice`), as every propagated one does
+   since slice 05; the exact round trip is a property without propagation only. With the fix,
+   `alice%42ob Bob Alice` restores as `AliceBob Bob Alice`. The test now expects that.
+2. **No chain test.** The spec asked for a text needing several productive passes. A search of
+   200,000 random texts over `Alice`, `Bob`, `ACME`, their lower-case forms, their tails and three
+   escapes never needed more than one: a value a pass finds needs a boundary on both sides in the
+   blanked decoded form, so nothing can be glued after it waiting for the next pass. The fixed point
+   stays (decision 1 before implementation); the chain test is replaced by one that pins the
+   blankings, the last of which finds nothing new.
 
 ## Dependencies to add
 
@@ -126,14 +137,15 @@ None.
   forms give `[PERSON_2][PERSON_1] [PERSON_1] [PERSON_2]`.
 - `test_the_hypothesis_example_with_percent_escapes_holds_no_detected_surface`:
   `bob%41lice%40Alice%40Bob` gives `[PERSON_2][PERSON_1]%40[PERSON_1]%40[PERSON_2]`.
-- `test_a_value_glued_to_a_propagated_occurrence_restores_as_written`: the round trip of the three
-  forms restores the input.
+- `test_a_value_glued_to_a_propagated_occurrence_restores_to_its_entities`: the three forms
+  restore as `AliceBob Bob Alice`, each placeholder as its entity's surface (decision 1 below).
 - `test_a_value_glued_on_both_sides_after_propagation_is_still_no_occurrence`:
   `bob%41lice%42ob Alice Bob` keeps `%41lice%42ob`.
-- `test_a_chain_of_glued_values_is_replaced_whole`: a text in which each value is readable only
-  after the one before it is replaced needs several passes, and gives placeholders only.
-- `test_a_text_without_escapes_is_propagated_in_one_pass` (spy on `_masked` or count passes):
-  no extra pass runs for a text without a decoded form.
+- `test_propagation_searches_again_until_a_pass_finds_nothing_new` (spy on `_masked`):
+  `bob%41lice Alice Bob` blanks out the detected values, then `bob` too, then `Alice` too, and
+  that last pass finds nothing new (decision 2 below).
+- `test_a_text_without_escapes_is_never_searched_again` (same spy): no blanking runs for a text
+  without a decoded form.
 - `test_a_variant_found_by_name_linking_and_glued_through_an_escape_is_replaced`: with
   `person_tokens`, `López%51uintanova. Ana María López, de Quintanova.` holds no `Quintanova`
   in its output or its decoded form.
