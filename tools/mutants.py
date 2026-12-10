@@ -19,10 +19,12 @@ While it runs, start nothing else that imports the mutated files.
 """
 
 import argparse
+import contextlib
 import dataclasses
 import os
 import runpy
 import shlex
+import signal
 import subprocess
 import sys
 import tomllib
@@ -33,6 +35,8 @@ from typing import TextIO
 
 BACKUP_SUFFIX = ".mutants-backup"
 DEFAULT_RUNNER = ("uv", "run", "--no-sync", "pytest")
+# Seconds a timed-out run gets to exit after SIGTERM before its process group gets SIGKILL.
+KILL_GRACE = 5.0
 # pytest exit codes: 1 tests failed, 2 interrupted (a collection error counts).
 _FAILED = frozenset({1, 2})
 
@@ -151,23 +155,47 @@ def _last_line(*outputs: str) -> str:
     return ""
 
 
-def run_tests(command: Sequence[str], root: Path, timeout: float | None) -> tuple[int | None, str]:
-    """Run the tests; return the exit code (None on a timeout) and the last line of output
-    (pytest's summary)."""
-    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+def _signal_group(pgid: int, signum: signal.Signals) -> None:
+    # macOS answers EPERM, not ESRCH, when only zombies are left in the group.
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(pgid, signum)
+
+
+def _stop(process: subprocess.Popen[str]) -> None:
+    """Leave no process of the run behind: SIGTERM its whole process group, give it
+    `KILL_GRACE` seconds, then SIGKILL whatever is left of the group."""
+    _signal_group(process.pid, signal.SIGTERM)
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        process.communicate(timeout=KILL_GRACE)
+    _signal_group(process.pid, signal.SIGKILL)
     try:
-        done = subprocess.run(  # noqa: S603 - the maintainer's own command line
-            list(command),
-            cwd=root,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
+        process.communicate(timeout=KILL_GRACE)
+    except subprocess.TimeoutExpired:  # a process outside the group still holds the pipes
+        process.wait()
+
+
+def run_tests(command: Sequence[str], root: Path, timeout: float | None) -> tuple[int | None, str]:
+    """Run the tests in their own process group; return the exit code (None on a timeout, after
+    stopping every process of the run) and the last line of output (pytest's summary)."""
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    process = subprocess.Popen(  # noqa: S603 - the maintainer's own command line
+        list(command),
+        cwd=root,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
+        _stop(process)
         return None, f"timed out after {timeout} s"
-    return done.returncode, _last_line(done.stdout, done.stderr)
+    except BaseException:
+        _stop(process)
+        raise
+    return process.returncode, _last_line(stdout, stderr)
 
 
 def apply(mutant: Mutant, root: Path, command: Sequence[str], timeout: float | None) -> Result:
