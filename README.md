@@ -125,6 +125,7 @@ regulation. Read the [threat model](https://github.com/jcjmenez/aliasgate/blob/m
 | 37 | A dictionary term inside an email, a secret or an IBAN | done |
 | 38 | An IBAN at its country's length, and a value glued to a number | done |
 | 39 | A value glued to an occurrence that only propagation finds | done |
+| 40 | Only provider headers reach the provider | planned |
 
 ## Development
 
