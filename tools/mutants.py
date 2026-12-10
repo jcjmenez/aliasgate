@@ -161,7 +161,7 @@ def _signal_group(pgid: int, signum: signal.Signals) -> None:
         os.killpg(pgid, signum)
 
 
-def _stop(process: subprocess.Popen[str]) -> None:
+def stop(process: subprocess.Popen[str]) -> None:
     """Leave no process of the run behind: SIGTERM its whole process group, give it
     `KILL_GRACE` seconds, then SIGKILL whatever is left of the group."""
     _signal_group(process.pid, signal.SIGTERM)
@@ -190,10 +190,10 @@ def run_tests(command: Sequence[str], root: Path, timeout: float | None) -> tupl
     try:
         stdout, stderr = process.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        _stop(process)
+        stop(process)
         return None, f"timed out after {timeout} s"
     except BaseException:
-        _stop(process)
+        stop(process)
         raise
     return process.returncode, _last_line(stdout, stderr)
 
