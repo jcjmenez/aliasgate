@@ -7,6 +7,13 @@ change the configuration or the command line.
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-10
+
+Values glued to their neighbours. An IBAN is found at its country's length, whatever word is
+written after it; an email address or a secret glued to a card, an IBAN, a phone number or a
+Spanish identifier is replaced whole; and a value glued through an escape to a value found only
+as the repeat of another is replaced, so the request is forwarded instead of rejected.
+
 ### Fixed
 
 - An IBAN took the word written after it when the two passed the mod-97 check together, which
@@ -576,7 +583,8 @@ it has not run in production yet. Read the threat model before relying on it.
   offline), non-root, with no configuration inside.
 - Documentation: usage, deployment, architecture, threat model, evaluation.
 
-[Unreleased]: https://github.com/jcjmenez/aliasgate/compare/v0.18.0...HEAD
+[Unreleased]: https://github.com/jcjmenez/aliasgate/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/jcjmenez/aliasgate/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/jcjmenez/aliasgate/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/jcjmenez/aliasgate/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/jcjmenez/aliasgate/compare/v0.15.0...v0.16.0
