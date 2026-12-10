@@ -11,8 +11,40 @@ import yaml
 from payloads import OPENAI, ClientFactory
 
 from aliasgate.config import Settings, load_settings
+from aliasgate.detectors.gliner import EntityModel, load_gliner
 from aliasgate.engine import Pseudonymizer
 from aliasgate.proxy.app import create_app
+
+type LoadedModels = dict[tuple[str, str | None], EntityModel]
+
+
+@pytest.fixture(scope="session")
+def loaded_models() -> LoadedModels:
+    """The ML models loaded so far in this test session, by model id and revision."""
+    return {}
+
+
+@pytest.fixture(autouse=True)
+def load_each_model_once(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, loaded_models: LoadedModels
+) -> None:
+    """In `ml` tests, every gateway built from settings reuses the model loaded by the first one.
+
+    Loading the model from disk is most of the cost of building a gateway with the ML layer.
+    Each gateway still builds its own detector, runs its own warm-up and has its own cache.
+    Detectors of different gateways do not share a lock, so an `ml` test must not run two
+    gateways at the same time.
+    """
+    if request.node.get_closest_marker("ml") is None:
+        return
+
+    def load(model_id: str, revision: str | None) -> EntityModel:
+        key = (model_id, revision)
+        if key not in loaded_models:
+            loaded_models[key] = load_gliner(model_id, revision)
+        return loaded_models[key]
+
+    monkeypatch.setattr("aliasgate.factory.load_gliner", load)
 
 
 @pytest.fixture
