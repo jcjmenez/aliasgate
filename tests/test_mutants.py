@@ -2,7 +2,10 @@
 
 import io
 import os
+import signal
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -237,6 +240,79 @@ def test_an_anchor_that_changed_during_the_run_is_refused(root: Path) -> None:
 def test_a_test_run_that_takes_too_long_times_out(tmp_path: Path) -> None:
     command = (sys.executable, "-c", "import time; time.sleep(30)")
     assert mutants.run_tests(command, tmp_path, 0.5) == (None, "timed out after 0.5 s")
+
+
+# Started with: stubborn ("1" ignores SIGTERM). Sleeps.
+_GRANDCHILD = """
+import signal, sys, time
+if sys.argv[1] == "1":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+time.sleep(60)
+"""
+# Started with: stubborn, the file to write the grandchild's pid to, the grandchild's source.
+_CHILD = """
+import signal, subprocess, sys, time
+stubborn, pid_file, grandchild = sys.argv[1:4]
+if stubborn == "1":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+process = subprocess.Popen([sys.executable, "-c", grandchild, stubborn])
+with open(pid_file, "w") as out:
+    out.write(str(process.pid))
+time.sleep(60)
+"""
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="process groups are POSIX")
+@pytest.mark.parametrize("stubborn", [False, True], ids=["obeys-sigterm", "ignores-sigterm"])
+def test_a_test_run_that_times_out_leaves_no_process_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stubborn: bool
+) -> None:
+    monkeypatch.setattr(mutants, "KILL_GRACE", 0.2)
+    pid_file = tmp_path / "grandchild.pid"
+    flag = "1" if stubborn else "0"
+    command = (sys.executable, "-c", _CHILD, flag, str(pid_file), _GRANDCHILD)
+    assert mutants.run_tests(command, tmp_path, 1.0) == (None, "timed out after 1.0 s")
+    assert _gone(int(pid_file.read_text(encoding="utf-8")))
+
+
+def _gone(pid: int) -> bool:
+    deadline = time.monotonic() + 5
+    while _alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    if _alive(pid):
+        os.kill(pid, signal.SIGKILL)
+        return False
+    return True
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="process groups are POSIX")
+def test_an_interrupted_test_run_leaves_no_process_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mutants, "KILL_GRACE", 0.2)
+    pid_file = tmp_path / "grandchild.pid"
+    communicate = subprocess.Popen.communicate
+
+    def interrupted(process: subprocess.Popen[str], timeout: float | None = None) -> object:
+        if timeout is None:
+            while not pid_file.exists():
+                time.sleep(0.01)
+            raise KeyboardInterrupt
+        return communicate(process, timeout=timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "communicate", interrupted)
+    command = (sys.executable, "-c", _CHILD, "0", str(pid_file), _GRANDCHILD)
+    with pytest.raises(KeyboardInterrupt):
+        mutants.run_tests(command, tmp_path, None)
+    assert _gone(int(pid_file.read_text(encoding="utf-8")))
 
 
 def test_a_test_run_reports_its_exit_code_and_last_line(tmp_path: Path) -> None:
