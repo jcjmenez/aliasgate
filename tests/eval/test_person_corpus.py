@@ -53,6 +53,12 @@ def corpora() -> dict[str, list[Example]]:
     return {lang: load_corpus(CORPUS / f"persons.{lang}.jsonl") for lang in LANGUAGES}
 
 
+@pytest.fixture(scope="module")
+def generated() -> dict[str, str]:
+    """One generation of the corpus files, for the tests that only read it."""
+    return generator.generate()
+
+
 def _category(example: Example) -> str:
     match = _ID.fullmatch(example.id)
     assert match is not None, example.id
@@ -105,7 +111,12 @@ def _outside_gold(example: Example, word: str, tail: str = "") -> bool:
 # The generator --------------------------------------------------------------------------------
 
 
-def test_check_reports_whether_the_files_differ_from_a_fresh_generation(tmp_path: Path) -> None:
+def test_check_reports_whether_the_files_differ_from_a_fresh_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, generated: dict[str, str]
+) -> None:
+    # The generator is deterministic (test_the_generator_is_deterministic), so every run of
+    # main can use one generation.
+    monkeypatch.setattr(generator, "generate", lambda: dict(generated))
     assert generator.main(["--out", str(tmp_path)]) == 0
     assert sorted(path.name for path in tmp_path.iterdir()) == [
         "persons.en.jsonl",
@@ -346,9 +357,11 @@ def test_the_first_280_lines_are_those_of_slice_15(lang: str) -> None:
     assert hashlib.sha256("".join(lines[:280]).encode()).hexdigest() == SLICE_15_LINES[lang]
 
 
-def test_the_generator_still_writes_the_lines_and_entries_of_slice_15() -> None:
+def test_the_generator_still_writes_the_lines_and_entries_of_slice_15(
+    generated: dict[str, str],
+) -> None:
     # With the Faker version of uv.lock: the new categories are drawn after the old ones.
-    files = generator.generate()
+    files = generated
     for lang in LANGUAGES:
         lines = files[f"persons.{lang}.jsonl"].splitlines(True)
         assert hashlib.sha256("".join(lines[:280]).encode()).hexdigest() == SLICE_15_LINES[lang]
