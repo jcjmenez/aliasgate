@@ -156,7 +156,8 @@ def _last_line(*outputs: str) -> str:
 
 
 def _signal_group(pgid: int, signum: signal.Signals) -> None:
-    with contextlib.suppress(ProcessLookupError):
+    # macOS answers EPERM, not ESRCH, when only zombies are left in the group.
+    with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(pgid, signum)
 
 

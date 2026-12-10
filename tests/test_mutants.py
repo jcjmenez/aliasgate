@@ -237,6 +237,7 @@ def test_an_anchor_that_changed_during_the_run_is_refused(root: Path) -> None:
         mutants.apply(KILLED, root, RUNNER, None)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="process groups are POSIX")
 def test_a_test_run_that_takes_too_long_times_out(tmp_path: Path) -> None:
     command = (sys.executable, "-c", "import time; time.sleep(30)")
     assert mutants.run_tests(command, tmp_path, 0.5) == (None, "timed out after 0.5 s")
@@ -251,13 +252,14 @@ time.sleep(60)
 """
 # Started with: stubborn, the file to write the grandchild's pid to, the grandchild's source.
 _CHILD = """
-import signal, subprocess, sys, time
+import os, signal, subprocess, sys, time
 stubborn, pid_file, grandchild = sys.argv[1:4]
 if stubborn == "1":
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 process = subprocess.Popen([sys.executable, "-c", grandchild, stubborn])
-with open(pid_file, "w") as out:
+with open(pid_file + ".tmp", "w") as out:
     out.write(str(process.pid))
+os.replace(pid_file + ".tmp", pid_file)
 time.sleep(60)
 """
 
@@ -303,7 +305,8 @@ def test_an_interrupted_test_run_leaves_no_process_behind(
 
     def interrupted(process: subprocess.Popen[str], timeout: float | None = None) -> object:
         if timeout is None:
-            while not pid_file.exists():
+            deadline = time.monotonic() + 10
+            while not pid_file.exists() and time.monotonic() < deadline:
                 time.sleep(0.01)
             raise KeyboardInterrupt
         return communicate(process, timeout=timeout)
