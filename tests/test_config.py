@@ -19,6 +19,7 @@ from aliasgate.config import (
 )
 from aliasgate.detectors.dictionary import Term
 from aliasgate.detectors.rules import DEFAULT_RULE_TYPES
+from aliasgate.proxy.headers import TRANSPORT_HEADERS
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "examples"
 
@@ -29,6 +30,7 @@ DEFAULTS = {
         "anthropic": {"base_url": "https://api.anthropic.com"},
         "timeout_seconds": 600,
         "passthrough_paths": (),
+        "forward_headers": (),
     },
     "detection": {
         "rules": {
@@ -843,3 +845,32 @@ def test_empty_terms_list_is_allowed(tmp_path: Path) -> None:
 def test_missing_dictionary_file_raises_file_not_found(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         load_terms(tmp_path / "missing.yaml")
+
+
+# Forwarded header names (slice 40) -------------------------------------------------------------
+
+
+def test_forward_headers_default_to_none() -> None:
+    assert Settings().upstreams.forward_headers == ()
+
+
+def test_forward_headers_are_stored_in_lower_case(tmp_path: Path) -> None:
+    content = "upstreams:\n  forward_headers: [X-Trace-Id, Authorization, x-b3-traceid]\n"
+    settings = load_settings(_config(tmp_path, content), env={})
+    assert settings.upstreams.forward_headers == ("x-trace-id", "authorization", "x-b3-traceid")
+
+
+@pytest.mark.parametrize("name", ["x trace", "", "x:y", "x-trace\u00e9", "x(y)"])
+def test_forward_headers_refuse_a_name_that_is_not_a_token(name: str) -> None:
+    with pytest.raises(ValidationError, match="forward_headers"):
+        UpstreamsSettings(forward_headers=(name,))
+
+
+@pytest.mark.parametrize("name", sorted(TRANSPORT_HEADERS))
+def test_forward_headers_refuse_a_transport_header(tmp_path: Path, name: str) -> None:
+    content = f"upstreams:\n  forward_headers: [x-trace-id, {name.upper()}]\n"
+    with pytest.raises(ValidationError) as excinfo:
+        load_settings(_config(tmp_path, content), env={})
+    message = str(excinfo.value)
+    assert "upstreams.forward_headers" in message
+    assert name.upper() not in message

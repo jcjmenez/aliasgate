@@ -506,7 +506,7 @@ async def test_concurrent_requests_do_not_share_mappings(
 async def test_unexpected_errors_get_a_fixed_500_message(
     client: httpx.AsyncClient, upstream: respx.MockRouter, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def broken_filter(headers: object) -> list[tuple[str, str]]:
+    def broken_filter(headers: object, *, extra: object = ()) -> list[tuple[str, str]]:
         raise RuntimeError("Juan Pérez juan.perez@example.com")
 
     monkeypatch.setattr(app_module, "filter_request_headers", broken_filter)

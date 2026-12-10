@@ -1014,9 +1014,22 @@ Foundry serves the Messages API under `/anthropic/v1/`, so its `base_url` is
 ## 7. Proxy
 
 - Starlette application, `httpx.AsyncClient` for the upstream, `uvicorn` to serve.
-- The gateway holds no provider credentials by default. `Authorization`, `x-api-key` and
-  provider headers are forwarded as received. Hop-by-hop headers, `host` and `content-length`
-  are not forwarded. `accept-encoding` is not forwarded; httpx negotiates its own.
+- The gateway holds no provider credentials by default. It forwards the client's request
+  headers that are on an allow list, unchanged and in order (`proxy/headers.py`, slice 40):
+  `authorization`, `x-api-key`, `api-key`, `content-type`, `accept`, `user-agent`,
+  `idempotency-key`, `x-client-request-id`, the names starting with `anthropic-`, `openai-` or
+  `x-stainless-`, and the names in `upstreams.forward_headers`. Letter case is ignored. Every
+  other request header is left out, so the headers an authenticating proxy in front of the
+  gateway adds under its own names (cookies, user names and emails, client addresses, access
+  tokens) never reach the provider. The filter reads names only: a value the proxy writes into
+  a forwarded name, such as its own token in `Authorization`, is forwarded (threat model,
+  residual risk 10). The request log line counts the headers left out (`dropped_headers`).
+  The upstream client the gateway builds keeps no cookies, so a cookie a provider sets on one
+  answer is never sent with a later request, another user's included. Transport headers are
+  never forwarded, whatever the configuration says: hop-by-hop headers, the headers named in
+  `connection`, `host` and `content-length`, and `accept-encoding`, because httpx negotiates its
+  own. Response headers are returned as received, except hop-by-hop headers, `content-length`
+  and `content-encoding`.
 - Request flow: parse JSON → `prepare_request` → engine (in a worker thread, with
   `labels=prepared.labels()`, `identifiers=prepared.identifiers()` and
   `tool_names=prepared.tool_names()`) → write slots → leak audit (in a worker thread, §8, with
@@ -1156,4 +1169,6 @@ base URLs may carry a base path (§7).
 | Python | Go or Rust | The detection ecosystem (GLiNER, Presidio, transformers) is Python. Detection dominates latency, not the proxy. |
 | Starlette + httpx | LiteLLM plugin only | Independent correctness; adapter possible later. |
 | Reject unknown endpoints and uninspectable content | Forward unchanged | Fail closed is the only safe default for this product. |
+| The upstream client keeps no cookies (slice 40) | httpx's cookie persistence, the default of a client | One client serves every user, so a cookie a provider set on one user's answer (a CDN cookie) went with every later request, and the provider could link users with separate keys. |
+| Forward only the request headers on an allow list, plus the names the configuration adds (slice 40) | Forwarding every header but the hop-by-hop ones; a list of headers to block | The gateway runs behind an authenticating proxy, which adds the user's cookie, email, name, address and access token to every request: all 18 such headers tried reached both providers. A block list leaks the headers of every proxy nobody listed. |
 | A base path in `base_url`, followed by the request path unchanged | Rewriting paths per route, or one upstream URL per endpoint | One prefix covers the known case (Azure OpenAI's `/openai`), and `{base_url}{path}` can be checked at start-up. Per-route rewriting would be a second routing table to get wrong. |

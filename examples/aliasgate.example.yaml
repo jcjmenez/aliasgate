@@ -33,6 +33,11 @@ upstreams:
   # digits and -._~!$&'()*+,;=:@ only: no %-escapes, query, trailing slash or dot segments.
   # Nothing else is forwarded.
   passthrough_paths: []
+  # Request headers forwarded besides the provider's own (authorization, x-api-key, api-key,
+  # content-type, accept, user-agent, idempotency-key, x-client-request-id, anthropic-*,
+  # openai-*, x-stainless-*). Every other header, such as the cookie or the user's email that
+  # an authenticating proxy adds, is left out. Exact names, any letter case, e.g. [x-trace-id].
+  forward_headers: []
 
 detection:
   rules:

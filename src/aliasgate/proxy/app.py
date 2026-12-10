@@ -16,6 +16,7 @@ from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any, Final
 
 import anyio
@@ -125,6 +126,7 @@ class _RequestLog:
     entity_count: int = 0
     unresolved_placeholders: int = 0
     unrestored_tool_calls: int = 0
+    dropped_headers: int = 0  # request headers the allow list left out (slice 40)
     outcome: Outcome = "ok"  # an error answered by the upstream becomes upstream_error at emit
     code: str | None = None  # the code of an error response the gateway produced
     stats: BatchStats | None = None
@@ -142,6 +144,7 @@ class _RequestLog:
             "entities": self.entities,
             "unresolved_placeholders": self.unresolved_placeholders,
             "unrestored_tool_calls": self.unrestored_tool_calls,
+            "dropped_headers": self.dropped_headers,
         }
         _logger.info("request", extra={"fields": fields})
         if self.metrics is not None:
@@ -541,7 +544,11 @@ class _Gateway:
     ) -> httpx.Response:
         if self.client is None:
             raise RuntimeError("no upstream client: the application lifespan has not started")
-        headers = filter_request_headers(_decoded(request.headers.raw))
+        filtered = filter_request_headers(
+            _decoded(request.headers.raw), extra=self._settings.upstreams.forward_headers
+        )
+        log.dropped_headers = filtered.not_allowed
+        headers = list(filtered.forwarded)
         if json_content and not any(name.lower() == "content-type" for name, _ in headers):
             headers.append(("content-type", "application/json"))
         query: bytes = request.scope.get("query_string", b"")
@@ -595,6 +602,12 @@ class _Gateway:
         return _upstream_response(upstream, content)
 
 
+def _cookieless_jar() -> CookieJar:
+    """A cookie jar that keeps no cookie, so a cookie a provider sets on one answer is never sent
+    with a later request, whoever sends it (slice 40)."""
+    return CookieJar(DefaultCookiePolicy(allowed_domains=[]))
+
+
 def create_app(
     settings: Settings,
     *,
@@ -602,7 +615,8 @@ def create_app(
     http_client: httpx.AsyncClient | None = None,
 ) -> Starlette:
     """Build the ASGI app. `pseudonymizer` defaults to one built from the settings;
-    `http_client` exists for tests."""
+    `http_client` exists for tests. Without it the app builds an upstream client that keeps no
+    cookies; a client passed in must keep none either, or invariant 7 does not hold."""
     if pseudonymizer is None:
         pseudonymizer = build_pseudonymizer(settings)
     metrics = None
@@ -617,7 +631,9 @@ def create_app(
             yield
             return
         async with httpx.AsyncClient(
-            timeout=settings.upstreams.timeout_seconds, follow_redirects=False
+            timeout=settings.upstreams.timeout_seconds,
+            follow_redirects=False,
+            cookies=_cookieless_jar(),
         ) as client:
             gateway.client = client
             try:

@@ -40,6 +40,21 @@ Slice 39 (merged). No open pull request touches `proxy/` or `config.py`.
 4. **The request log line counts the headers left out**, as `dropped_headers`. Only the number:
    header names are chosen by the client, and values hold identities (AGENTS.md rule 2).
 
+## Decisions taken with the maintainer after the security review (2026-12-10)
+
+5. **A proxy writing into a forwarded name is documented, not detected.** The filter reads
+   names only, so a value an authenticating proxy writes into `Authorization` (oauth2-proxy's
+   `--pass-authorization-header`, Traefik's `authResponseHeaders`) reaches the provider next to
+   an Anthropic client's `x-api-key`. A provider key and a user's token cannot be told apart by
+   name. The docs now promise only the headers the proxy adds under its own names, deployment.md
+   asks not to configure the proxy that way, and the threat model lists it as residual risk 10.
+   Detecting such tokens would be a slice of its own.
+6. **The upstream client keeps no cookies, in this slice.** The reviewer found, and a script
+   confirmed, that the one httpx client every request shares stored a provider's `Set-Cookie`
+   and sent it with every later request to that provider. A cookie set on user A's answer went
+   with user B's request. Invariant 7 would be false without the fix: the client the gateway
+   builds now has a cookie jar whose policy refuses every cookie.
+
 ## Decisions made while writing this spec
 
 - **Transport headers stay out, even when configured.** The hop-by-hop headers, the headers
@@ -92,9 +107,27 @@ Then it reads the headers respx received.
   - The SDKs also send `User-Agent` and `x-stainless-*` telemetry.
   - The Anthropic SDK adds the user's own headers from `ANTHROPIC_CUSTOM_HEADERS`.
 
+## Found after implementing (2026-12-10, synthetic data)
+
+- The cookie jar: a script sent two chat requests through the gateway's own upstream client,
+  the first answered with `set-cookie: __cf_bm=user-a-session; Domain=api.openai.com`. On
+  `32e0ee2` the second request carried `Cookie: __cf_bm=user-a-session`; with the fix, no
+  `Cookie` header.
+
 ## Decisions made while implementing
 
-(Filled in while implementing.)
+- `config.py` imports `TRANSPORT_HEADERS` from `proxy/headers.py`, so the configuration and the
+  filter refuse the same names. Both are in the proxy layer (architecture §1).
+- `filter_response_headers` and `filter_request_headers` share the helper that reads the
+  `connection` header. The response side behaves as before.
+- The 18 headers of the reproduction are `PROXY_HEADERS` in `tests/proxy/payloads.py`. The
+  filter tests and the gateway tests share them.
+- `_RequestLog.dropped_headers` is set in `_forward`, the only place where request headers are
+  read. A request rejected before forwarding keeps 0.
+- The cookie jar is `CookieJar(DefaultCookiePolicy(allowed_domains=[]))`, built fresh for each
+  client by `_cookieless_jar()`. httpx's `cookies=` accepts a standard-library jar and stores
+  cookies through its policy (httpx `Cookies.extract_cookies`, checked through Context7 on
+  2026-12-10). A client a caller passes to `create_app` (the tests) is left as it is.
 
 ## Dependencies to add
 
@@ -106,7 +139,8 @@ None.
   `filter_request_headers`, `TRANSPORT_HEADERS`.
 - `src/aliasgate/config.py`: `UpstreamsSettings.forward_headers`.
 - `src/aliasgate/proxy/app.py`: `_forward` passes the configured names and records the count;
-  `_RequestLog.dropped_headers` in the request log line.
+  `_RequestLog.dropped_headers` in the request log line; the upstream client keeps no cookies.
+- `tests/proxy/test_invariants.py`: invariant 7.
 - `tests/proxy/test_headers.py`, `tests/proxy/test_app_headers.py` (new), `tests/test_config.py`,
   `tests/proxy/test_logging_hygiene.py`, `tests/proxy/test_app_anthropic.py`.
 - `docs/architecture.md` (§7, decisions table), `docs/threat-model.md` (invariant 7),
@@ -156,7 +190,7 @@ refused. The error names the field and the entry's position, never the name.
 `_forward` calls `filter_request_headers(..., extra=settings.upstreams.forward_headers)`, sets
 `log.dropped_headers` to `not_allowed`, and adds `content-type` when it is missing, as today. The
 request log line gets `dropped_headers` after `unrestored_tool_calls`. It is 0 for a request that
-was never forwarded.
+was never forwarded. The upstream client that `create_app` builds keeps no cookies (decision 6).
 
 ### Architecture (`docs/architecture.md`)
 
@@ -168,8 +202,10 @@ was never forwarded.
 
 ### Threat model (`docs/threat-model.md`)
 
-Security invariant 7: only request headers on the allow list, or named in
-`upstreams.forward_headers`, are forwarded upstream.
+Security invariant 7: of the client's request headers, only those on the allow list or named in
+`upstreams.forward_headers` are forwarded upstream, and the gateway sends no cookie of its own.
+Residual risk 9 gains the values of forwarded headers; residual risk 10 is a proxy writing into a
+forwarded name (decision 5).
 
 ### Documentation
 
@@ -208,6 +244,14 @@ one keeps what it checks, now with headers on the list or passed in `extra`:
   - Every request-side assertion reads `.forwarded`, because the return type changes.
 - `tests/proxy/test_logging_hygiene.py`: `INFO_KEYS` gains `dropped_headers`.
 - `tests/proxy/test_app_anthropic.py`: the exact request log line gains `"dropped_headers": 0`.
+- `tests/test_config.py`: `DEFAULTS` gains `"forward_headers": ()`. Four tests compare
+  against it: `test_defaults_without_file_or_environment`,
+  `test_constructing_settings_directly_gives_defaults_and_ignores_the_process_environment`,
+  `test_empty_config_file_gives_defaults` and
+  `test_unrelated_environment_variables_are_ignored`.
+- `tests/proxy/test_app.py`: in `test_unexpected_errors_get_a_fixed_500_message`, the stand-in
+  for `filter_request_headers` now accepts `extra`. Without it, the stand-in fails on its
+  signature instead of on its own error. The test passed either way.
 
 ### New tests
 
@@ -240,6 +284,17 @@ one keeps what it checks, now with headers on the list or passed in `extra`:
   request with only provider headers. No header name or value appears in any log record, at
   DEBUG.
 - `test_a_request_that_is_not_forwarded_logs_no_dropped_headers`: a 400 has `dropped_headers` 0.
+- `test_a_cookie_a_provider_sets_is_never_sent_with_a_later_request`: through the client the
+  gateway builds itself, the provider's `Set-Cookie` still reaches the client, and neither
+  upstream request carries a `Cookie`.
+- The first test also covers `POST /v1/messages/count_tokens` and a streamed chat request
+  (security review).
+
+`tests/proxy/test_invariants.py`
+
+- `test_only_allowed_client_headers_reach_the_upstream` (both dialects): two requests through
+  the client the gateway builds, with the reproduction's 18 headers and a provider `Set-Cookie`
+  on each answer. Neither upstream request carries a proxy header or a `Cookie`.
 
 `tests/test_config.py`
 
@@ -257,7 +312,8 @@ Mutation:
 - read the allow list before the transport check;
 - match prefixes without their dash;
 - skip the transport refusal in the configuration;
-- log `not_allowed` as 0.
+- log `not_allowed` as 0;
+- build the upstream client without the cookie jar.
 
 Timing: none. The filter is linear in the number of headers, and the request size limit bounds
 it.
@@ -280,4 +336,6 @@ it.
   `strip_user_identifiers`).
 - `aliasgate check` printing `forward_headers`.
 - A separate list per upstream.
+- Telling a provider key from a user's token written into a forwarded name (threat model,
+  residual risk 10).
 - Client authentication in the gateway (deployment.md: it belongs in front of it).
