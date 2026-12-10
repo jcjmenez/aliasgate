@@ -27,11 +27,11 @@ def _tools(data: dict[str, Any]) -> set[str]:
     return {tool.strip() for tool in str(data["tools"]).split(",")}
 
 
-def test_the_three_agents_exist() -> None:
+def test_the_two_agents_exist() -> None:
+    # The verifier became tools/verify.py: it measures, so it needs no model.
     assert sorted(path.stem for path in AGENTS.glob("*.md")) == [
         "mutation-tester",
         "security-reviewer",
-        "verifier",
     ]
 
 
@@ -52,9 +52,8 @@ def test_the_security_reviewer_runs_on_opus_and_cannot_change_anything() -> None
     assert "isolation" not in data
 
 
-@pytest.mark.parametrize("name", ["mutation-tester", "verifier"])
-def test_agents_that_change_the_tree_run_on_sonnet_in_their_own_worktree(name: str) -> None:
-    data = _frontmatter(AGENTS / f"{name}.md")
+def test_the_mutation_tester_runs_on_sonnet_in_its_own_worktree() -> None:
+    data = _frontmatter(AGENTS / "mutation-tester.md")
     assert data["model"] == "sonnet"
     assert data["isolation"] == "worktree"
     assert "Edit" not in _tools(data)

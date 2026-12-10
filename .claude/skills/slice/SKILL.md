@@ -87,8 +87,8 @@ code, docs, commits and pull requests in English.
 ## 5. Verify
 
 Commit the implementation first (the `fix:` or `feat:` commit of step 6; amend it later). The
-agents below work on commits, each in its own worktree with its own environment, so the main
-checkout stays usable and its uncommitted changes are invisible to them.
+verifier and the agents below work on commits, each in its own worktree with its own
+environment, so the main checkout stays usable and its uncommitted changes are invisible to them.
 
 - The four checks, here. Before committing a slice that adds a module, run ruff without its
   cache:
@@ -99,13 +99,22 @@ checkout stays usable and its uncommitted changes are invisible to them.
   uv run pytest --cov -m "not ml"
   ```
   Coverage is 100% (branch); keep it there.
-- Then start the three project agents of `.claude/agents/` together (they run in the
-  background) and report their numbers in the pull request:
-  - **`verifier`** (Sonnet), with `BASE` = `main`'s commit, `HEAD` = the branch's commit, the
-    property tests the slice touches and the slice's leak-probe candidate. It stresses those
-    properties at 20,000 examples, runs the ML tests, compares the six evaluation reports of
-    docs/evaluation.md (three with ML) and the probe's counts on `main` and the branch, and
-    reports numbers only. Detection changes report before and after numbers (CONTRIBUTING.md).
+- Then start, together and in the background, the verifier and the two project agents of
+  `.claude/agents/`, and report their numbers in the pull request:
+  - **`tools/verify.py`** (a script, no model): a background Bash command with the property
+    tests the slice touches and the slice's leak-probe candidate,
+    ```bash
+    uv run --no-sync python tools/verify.py --base <main's commit> --head <the branch's commit> \
+      --stress <property tests> --probe <candidate> --json <scratchpad>/verify.json
+    ```
+    It stresses those properties at 20,000 examples, runs the ML tests, compares the six
+    evaluation reports of docs/evaluation.md (three with ML) and the probe's counts on `main`
+    and the branch, and prints numbers only. `Runs: complete` (exit 0) says only that every
+    command ran, no test failed and no probe control leaked; `Runs: FAILED` (exit 1) that one
+    did not; exit 2 that the trees could not be prepared. Read every number when it finishes: a
+    probe place marked `more leaked on head` or an evaluation number that got worse is a
+    finding, whatever the exit code. The JSON file holds every command line for the pull
+    request. Detection changes report before and after numbers (CONTRIBUTING.md).
   - **`mutation-tester`** (Sonnet), with `HEAD`, the slice file's "Mutation" paragraph and the
     slice's test files. It writes the mutants for `tools/mutants.py` and reports `KILLED` or
     `SURVIVED` per mutant. A survivor needs a test or a stated reason (equivalent mutant).
@@ -113,9 +122,9 @@ checkout stays usable and its uncommitted changes are invisible to them.
     `git diff main...HEAD > <scratchpad>/review.diff` and give it that path and the slice file.
     It checks the hard rules of AGENTS.md and the invariants of docs/threat-model.md. Fix every
     blocker before asking to push; answer every concern in the pull request.
-- After a fix that follows a finding, commit and run the agent concerned again on the new
-  commit.
-- By hand, without the agents: the stress plugin is in `.claude/agents/verifier.md`, and a
+- After a fix that follows a finding, commit and run the verifier or the agent concerned again
+  on the new commit.
+- By hand, without the agents: the stress plugin is `STRESS_PLUGIN` in `tools/verify.py`, and a
   mutation run is (the file format is in the tool's docstring)
   ```bash
   uv run python tools/mutants.py <mutants.toml> --pytest-arg=-m --pytest-arg="not ml"

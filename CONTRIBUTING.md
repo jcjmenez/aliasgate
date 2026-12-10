@@ -34,18 +34,21 @@ writes it. The most important ones:
 
 With Claude Code, the skills in `.claude/skills/` walk through these rules: `/slice` takes one
 backlog item to a merged pull request and `/release` prepares and publishes a version. The
-agents in `.claude/agents/` do the checks of a slice's verify step: `security-reviewer` reviews
-a diff against the hard rules of AGENTS.md and the threat model (read-only), `mutation-tester`
-runs the mutation checks, and `verifier` reports the stress, ML, evaluation and leak-probe
-numbers on `main` and the branch.
+agents in `.claude/agents/` do the checks of a slice's verify step that need judgement:
+`security-reviewer` reviews a diff against the hard rules of AGENTS.md and the threat model
+(read-only), and `mutation-tester` writes and runs the mutation checks.
 
-Two tools work without Claude Code:
+Three tools work without Claude Code:
 
 - `uv run python tools/leak_probe.py [CANDIDATE ...] [--ml]` sends synthetic values in many forms
   and places through an in-process gateway with both upstreams mocked, and counts the requests
   whose upstream body still lets a reader recover a value (`--list` names the candidates);
 - `uv run python tools/mutants.py MUTANTS.toml` applies one mutant at a time, runs the tests
-  that should kill it and restores the file byte for byte; a surviving mutant fails the run.
+  that should kill it and restores the file byte for byte; a surviving mutant fails the run;
+- `uv run --no-sync python tools/verify.py --base main --head <commit> [--stress TEST ...]
+  [--probe CANDIDATE ...]` measures a committed change in a temporary worktree: the
+  20,000-example stress of the given properties, the ML tests, the evaluation reports and the
+  leak probe on both commits, numbers only.
 
 ## Pull requests
 
