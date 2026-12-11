@@ -42,7 +42,7 @@ change the configuration or the command line.
   `access_token`, and `{"client_secret": "…"}` or `{"apiKey": "…"}` in tool-call arguments, tool
   inputs, input examples and metadata. The value is now replaced as a `SECRET` and the name stays.
   A placeholder (`${DB_PASSWORD}`, `<password>`, `***`) and a value that is itself the name of a
-  secret (`{"password": "password"}`) are not replaced, and in code an unquoted value of letters
+  secret (`{"password": "password"}`, `"GITHUB_TOKEN"`) are not replaced, and in code an unquoted value of letters
   only, such as a type or a variable (`token: str`), is not either. A name or an address inside
   such a value is still replaced wherever else it appears.
 

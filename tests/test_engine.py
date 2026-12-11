@@ -3443,3 +3443,22 @@ def test_a_value_with_the_bounds_of_the_secret_is_one_entity() -> None:
     batch = _rules_engine().pseudonymize(["ana@example.org"], keys={0: "password"})
     assert batch.texts == ("[EMAIL_1]",)
     assert [entity.entity_type for entity in batch.mapping.entities()] == ["EMAIL"]
+
+
+def test_two_secrets_that_overlap_are_replaced_as_one() -> None:
+    # A value found by its name ends at `;`, and the URL password in it runs past it: both are
+    # replaced (found by the second security review).
+    text = "password=postgres://app:Zq7v;Px3L@db/app"
+    batch = _rules_engine().pseudonymize([text])
+    assert batch.texts == ("password=[SECRET_1]@db/app",)
+    assert _restored(batch) == [text]
+
+
+def test_the_values_inside_a_secret_are_resolved_before_they_stay_entities() -> None:
+    # Two overlapping values inside a secret: only the one their resolution accepts stays.
+    inner = WordListDetector({"Ana Example": "PERSON", "Example Corp": "ORG"}, name="inner")
+    engine = Pseudonymizer([RuleDetector(), inner])
+    batch = engine.pseudonymize(["Ana Example Corp"], keys={0: "password"})
+    assert batch.texts == ("[SECRET_1]",)
+    # The longer value, `Example Corp`, wins their resolution.
+    assert sorted(entity.entity_type for entity in batch.mapping.entities()) == ["ORG", "SECRET"]

@@ -91,11 +91,13 @@ These follow from the decisions above or from the existing contracts. They are b
     the quote written twice stands for itself (ADO.NET). A quote that is not closed on its line
     is read as unquoted after it (changed while implementing, below).
   - between `{` and the next `}`, when the braces hold no line break and the `}` is followed by
-    `;`, a line break or the end of the text (an ODBC value); or, in code, by a quote, a space, a
-    tab, `,` or `)`, when the braces hold no format field (`{name!r}`, `{name:>10}`,
-    `{names[0]}`), no whitespace, bracket or parenthesis, and a value that would count unquoted
-    (decision 7, after the security review). Format fields (`{token_name}`) and dictionaries
-    (`token = {"a": …}`) are not. A brace with no `}` after it is read as unquoted after it.
+    `;`, a line break or the end of the text (an ODBC value); or, in code, by anything but a
+    letter, a digit or `_` (a quote, a space, a backtick, `.`, `,`, `)`), when the braces hold no
+    format field (`{name!r}`, `{name:>10}`), no whitespace, bracket or parenthesis, and a value
+    that would count unquoted (decision 7 and the second security review). Format fields
+    (`{token_name}`) and dictionaries (`token = {"a": …}`) are not. For each closing brace, only
+    the value of the field that finds it and that of the last opening brace before it are read.
+    A brace with no `}` after it is read as unquoted after it.
   - otherwise unquoted: up to the first whitespace, `;`, `&`, `,`, quote, angle bracket, backtick,
     bracket, brace or parenthesis, less any `.`, `,`, `:` or `;` that ends it (decision 2 says
     when it counts). A `!` or `?` at the end stays part of the value.
@@ -103,19 +105,25 @@ These follow from the decisions above or from the existing contracts. They are b
   after the security review: a value on its own line was missed). Ruby's `=>`,
   Go's `:=` and a value after a space (`--password value`, `the password is …`) are not read.
 - **After an `Authorization` name**, a scheme word followed by spaces or tabs at the start of the
-  value is skipped. When nothing that is a secret follows it, the first word is the credential
-  (`Authorization: <credential> ` with a trailing space, changed after the security review). A
-  value that is a scheme word alone (`"Authorization": "Bearer"`) is not a secret.
+  value is skipped. When nothing follows it, the first word is the credential
+  (`Authorization: <credential> ` with a trailing space, changed after the security review), and
+  a first word that holds a digit is a credential too, unless it is `SCRAM-SHA-1`,
+  `SCRAM-SHA-256` or `AWS4-HMAC-SHA256` (decision 9). A value that is a scheme word alone
+  (`"Authorization": "Bearer"`) is not a secret, and neither is a placeholder after a scheme word
+  (`Bearer <token>`).
 - **What is not a secret**, in a text and under a key:
   - an empty value; whitespace around a value is trimmed;
   - a placeholder: one character repeated, case counting (`****`, `xxxx`, but not `AaAa`), `<…>`
     pieces (`<user>:<password>`),
-    a value with `…`, `***` or `...` in it (`hf_...`, `sk-…`), `${…}`, `{{…}}`, `$NAME`, `$1`,
+    a value on one line with `…`, `***` or `...` in it (`hf_...`, `sk-…`), `${…}`, `{{…}}`,
+    `$NAME`, `$1`,
     `$@` and the other special parameters, `$(…)`, `%NAME%`, `{name}`, `%(name)s`, and, in any
     case, `null`, `none`, `nil`, `true`, `false`, `undefined` and `redacted`;
-  - a value of letters, `_`, `.`, `-` and spaces whose joined words are exactly the name of a
-    secret (`password`, `api key`, `access_token`), and a value equal to its name, case aside
-    (decision 3, narrowed by decision 6);
+  - a value that is itself the name of a secret: one whose joined words are exactly such a name
+    (`password`, `api key`, `access_token`), or a name of a secret written with words joined by
+    `_`, `-` or spaces, or in capitals (`my-secret`, `GITHUB_TOKEN`); and a value equal to its
+    name, case aside (decisions 3, 6 and 10). One word in lower or mixed case that only ends in
+    such a name (`mysecretpassword`, `TopSecret`) is a password;
   - a path under `pwd`.
 
   Under a key, the whole value counts otherwise, letters only and numbers included: a JSON value
@@ -157,7 +165,7 @@ These follow from the decisions above or from the existing contracts. They are b
 
 ## Found by the security review (2026-12-12, synthetic data)
 
-No blocker. Fixed, besides decisions 5 to 7:
+First round, on `bb364dd`: no blocker. Fixed, besides decisions 5 to 7:
 - **Quadratic time on a value with a line break.** The placeholder branch `.*(?:…|\*\*\*|\.\.\.).*`
   backtracked over a value holding a line break: `"." * 20_000 + "\nx"` under `password` took
   0.55 s and grew with the square of the length (a 10 MiB body would hold the gateway for
@@ -175,6 +183,47 @@ Documented, not changed (nits): the part of an unquoted value after a `&`, `,`, 
 and a value right before a `(`, are sent; `password1`, `API_KEY_2`, `secret_key_base`,
 `MYSQL_PWD` and plural keys are not names of decision 1; `$NAME` under a key is a placeholder.
 
+## Decisions taken with the maintainer after the second security review (2026-12-12)
+
+9. **A first word with a digit after `Authorization` is a credential too.** A credential written
+   without a scheme and followed by another word was read as the scheme word
+   (`Authorization: Zq7vPx3Lm9Kd user=app`, `{"Authorization": "Zq7vPx3Lm9Kd expired"}`). Now a
+   first word that holds a digit is reported, unless it is a scheme that holds one
+   (`SCRAM-SHA-1`, `SCRAM-SHA-256`, `AWS4-HMAC-SHA256`). Schemes of letters only (`Bearer`,
+   `Token`, `ApiKey`) stay visible. Rejected: documenting it as still sent.
+10. **A name of a secret written as a name is not a secret.** Decision 6 added 23 spans in
+    third-party code, documentation placeholders and names used as values
+    (`secret="my-secret"`, `api_key="your-replicate-api-key"`, `ENV_GITHUB_TOKEN = "GITHUB_TOKEN"`),
+    and `GITHUB_TOKEN` as a value would have been replaced wherever the request names the
+    variable. Now a value whose words, joined by `_`, `-` or spaces or written in capitals, name
+    a secret is a name and is skipped; one word in lower or mixed case (`mysecretpassword`,
+    `supersecret`, `TopSecret`) is still a password. Third-party code is back to the 35 spans of
+    the prototype. Rejected: keeping exact names only.
+
+## Found by the second security review (2026-12-12, synthetic data)
+
+On `a3871a8`: one blocker, fixed.
+- **Two secrets that cut each other.** `password=postgres://app:Zq7v;Px3L@db/app`: the value found
+  by its name ends at `;` (`postgres://app:Zq7v`), the URL password runs past it (`Zq7v;Px3L`),
+  and the resolution kept the longer, so `;Px3L` was sent; `main` replaced the URL password. The
+  engine now merges overlapping `SECRET` spans of the rules into one before the resolution, as it
+  merges numbers: `password=[SECRET_1]@db/app`.
+- **Braces still quadratic** (present since `bb364dd`). After a braced value was rejected, every
+  later field inside the same braces read up to the shared `}` again
+  (`"password={" * 100_000 + "***}"`, `"pwd={/" * 100_000 + "}"`, `'token={x:' * 100_000 + '}"'`).
+  For each closing brace, only the value of the field that finds it and that of the last opening
+  brace before it are read now: 1 million characters take 0.4 s, four times that 1.6 s.
+- **Braces followed by a backtick or a dot** (`` `…;Pwd={…}` ``, Markdown inline code, or the end of
+  a sentence) gave nothing: in code, anything but a letter, a digit or `_` may now follow `}`.
+- **Decision 9**, above.
+- **Nits fixed**: a placeholder after a scheme word (`"Bearer <token>"`, `"Bearer ${TOKEN}"`) was
+  replaced whole by the fallback of decision C5, and an ellipsis anywhere in a value on several
+  lines (`"<password>\nrotate soon..."`) made it a placeholder; an elided value is now one on one
+  line.
+- **Nits documented**: an f-string field whose variable holds a digit (`f"token={tok1}"`) is
+  read as a password; a span of the ML layer that a secret of a text cuts at its end, rather
+  than covers, is still dropped (backlog §9).
+
 ## Found by the stress run and the mutation check (2026-12-12)
 
 - **verify.py at 20,000 examples** (on `bb364dd`): the one-character-repeated placeholder ignored
@@ -185,6 +234,12 @@ and a value right before a `(`, are sent; `password1`, `API_KEY_2`, `secret_key_
   it) and is removed. The operator prefix survived and is gone (above). Two tests were added:
   a field inside a quoted secret is not reported apart, and a field inside a skipped unquoted run
   is not read, with an adversarial input for the latter.
+- **Mutation** (on `a3871a8`): 25 of 32 killed. Tests were added for the backslash before a line
+  break, for `'`, a tab and `,` after a brace in code, and for two overlapping values inside a
+  secret, of which only the one their resolution accepts stays an entity. The index alternative
+  of `_FORMAT_FIELD` was equivalent (`_BRACED_CODE` rejects brackets) and is removed. The `kept`
+  filter of `_inside_secrets` is equivalent today (the spans earlier passes kept are not in the
+  list it reads) and stays as a guard.
 
 ## Found while specifying (2026-12-11, synthetic data)
 
@@ -291,7 +346,8 @@ None.
 
 - `src/aliasgate/detectors/rules.py`: `names_secret`, the text scan, `detect_keyed`, the
   identical spans.
-- `src/aliasgate/engine.py`: the spans a secret covers stay entities (decision 5).
+- `src/aliasgate/engine.py`: the spans a secret covers stay entities (decision 5), and overlapping
+  secrets of the rules become one (second security review).
 - `tools/leak_probe.py`: candidates `secret-named-in-text` and `secret-under-a-key`,
   `SECRET_KEYS`.
 - `tests/detectors/test_rules.py`, `tests/test_engine.py`, `tests/proxy/test_app_named_secrets.py`

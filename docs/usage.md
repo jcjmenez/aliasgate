@@ -485,11 +485,14 @@ The forms each rule recognises:
   an object key that names one, in tool-call arguments, tool inputs, input examples and metadata,
   the whole value is replaced (`{"client_secret": "…"}`). The name stays; after `Authorization`
   only the credentials after the scheme word are replaced (`Authorization: Token <token>`, also a
-  short `Bearer` one). A connection string written in code is read too
-  (`"…;PWD={Zq7v;Px3L}"`), but not a format field (`f"token: {token_name}"`). Not replaced: a
-  placeholder (`${DB_PASSWORD}`, `<password>`, `***`, `hf_...`, `null`), a value that is itself
-  the exact name of a secret (`{"password": "password"}`, so a tool whose schema has a `password`
-  property does not fail the audit; `mysecretpassword` is replaced), and a path under `pwd`. A
+  short `Bearer` one); a first word with a digit and no scheme before it is replaced too
+  (`Authorization: <credential> user=app`). A connection string written in code or in Markdown
+  is read too (`"…;PWD={Zq7v;Px3L}"`, `` `…;Pwd={…}` ``), but not a format field
+  (`f"token: {token_name}"`); one whose variable holds a digit (`f"token={tok1}"`) is replaced.
+  Not replaced: a placeholder (`${DB_PASSWORD}`, `<password>`, `***`, `hf_...`, `null`), a value
+  that is itself the name of a secret (`{"password": "password"}`, `"GITHUB_TOKEN"`,
+  `"my-secret"`, so a tool whose schema has such a property does not fail the audit;
+  `mysecretpassword` is replaced), and a path under `pwd`. A
   word that is a password is replaced wherever it appears (`{"password": "admin"}` replaces every
   `admin`), and when the request also holds it where the gateway does not replace values, such as
   a role or a type (`{"password": "user"}` with `"role": "user"`), it fails with

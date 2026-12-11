@@ -181,19 +181,23 @@ when it is written in capitals and ends in `_TOKEN`. So `DB_PASSWORD`, `client_s
 `x-api-key`, `access_token` and `GITHUB_TOKEN` name one, and `max_tokens`, `unk_token` and
 `public_key` do not. In a text, the rules read a field: such a name, then `=` or `:`, then a value
 between quotes on one line (a backslash escapes, a doubled quote stands for itself), between the
-braces of an ODBC value (followed by `;`, a line break or the end; in code, followed by a quote,
-a space, `,` or `)`, when the braces hold no format field such as `{name!r}`), or unquoted up to
+braces of an ODBC value (followed by `;`, a line break or the end; in code, followed by anything
+but a letter, a digit or `_`, when the braces hold no format field such as `{name!r}`, no
+whitespace, bracket or parenthesis, and a value that would count unquoted), or unquoted up to
 whitespace or punctuation; a quote or a brace never closed is read as unquoted after it; and an
 XML element so named. An unquoted value counts only when it holds a digit or a symbol: letters,
 `_`, `-` and `.` alone, a number, or a name that is called or indexed read as code, data or prose
 (`token: str`, `token = self.get_token()`, `'token': 3291`). Through `detect_keyed`, a value whose
 key names a secret is one whole, whatever its shape. After an `Authorization` name only the
 credentials after the scheme word are the secret, so a `Bearer` credential there has no minimum
-length, and a first word followed by nothing that is a secret is the credential itself. In both,
-a placeholder (`${VAR}`, `<password>`, `***`, `hf_...`, `null`, one character repeated), a value
-that is itself the exact name of a secret or repeats its name (`{"password": "password"}`, which
-would otherwise fail the audit on a schema property of that name), and a path under `pwd` (the
-shell's working directory) are not secrets. Any other word is a secret, replaced wherever it
+length; a first word followed by nothing is the credential itself, and a first word that holds a
+digit is one too unless it is `SCRAM-SHA-1`, `SCRAM-SHA-256` or `AWS4-HMAC-SHA256`. In both, a
+placeholder (`${VAR}`, `<password>`, `***`, `hf_...`, `null`, one character repeated), a value
+that is itself the name of a secret (exactly `password` or `api key`, or written as a name:
+`my-secret`, `GITHUB_TOKEN`) or repeats its name (`{"password": "password"}`, which would
+otherwise fail the audit on a schema property of that name), and a path under `pwd` (the shell's
+working directory) are not secrets; one word that only ends in such a name
+(`mysecretpassword`) is a password. Any other word is a secret, replaced wherever it
 appears, and a request that also holds it where nothing is replaced (`{"password": "user"}` with
 `"role": "user"`) fails the audit.
 
@@ -288,7 +292,10 @@ Input: all spans for one text. Output: a list of non-overlapping spans sorted by
    are recorded as entities without an occurrence too. A value found by its name or its key is a
    secret whole, so it wins over a name or an address inside it
    (`{"secret": "Ana Ruiz has the vault code"}`); without that, the name would be neither
-   propagated, into a key the ML layer does not read for instance, nor audited.
+   propagated, into a key the ML layer does not read for instance, nor audited. Before that
+   resolution, the `SECRET` spans of the rules that overlap one another become one, as the
+   numbers below do: a value found by its name that a URL password in it runs past
+   (`password=postgres://app:Zq7v;Px3L@db/app`) would otherwise lose the part of the shorter.
    After that (`merge_overlaps`, slice 32), each group of rule spans (priority 60) of type
    `PHONE`, `CREDIT_CARD`, `IBAN`, `NATIONAL_ID` or `TAX_ID` that overlap one another becomes one
    span over the group, with the type, score, source and priority of its first span in the order

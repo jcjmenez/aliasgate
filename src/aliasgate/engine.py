@@ -357,7 +357,11 @@ class Pseudonymizer:
             glued = after
         if removed:
             inside.extend(_replaced_inside(absorbed, glued, removed, set(inside)))
-        resolved = resolve_overlaps(merge_overlaps(glued, _rule_number))
+        # Two secrets of the rules that overlap, a value found by its name and a URL password in
+        # it, become one, or the part of the one that loses would be sent (slice 43).
+        resolved = resolve_overlaps(
+            merge_overlaps(merge_overlaps(glued, _rule_number), _rule_secret)
+        )
         # A secret that covers other values wins over them, which would then be neither
         # propagated nor audited: they stay entities (slice 43).
         inside.extend(_inside_secrets(glued, resolved, set(inside)))
@@ -473,6 +477,10 @@ def _propagate(
 
 def _rule_number(span: Span) -> bool:
     return span.priority == PRIORITY_RULE and span.entity_type in _RULE_NUMBERS
+
+
+def _rule_secret(span: Span) -> bool:
+    return span.priority == PRIORITY_RULE and span.entity_type == SECRET
 
 
 def _removed(before: Sequence[Span], after: Sequence[Span]) -> list[Span]:

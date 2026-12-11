@@ -415,6 +415,11 @@ def test_detect_is_deterministic() -> None:
         ("SECRET", "<password>a" * 30_000),
         ("SECRET", "token: a1 " * 30_000),
         ("SECRET", "token=***" + ":token=***" * 60_000),
+        # Braced values that share one closing brace (found by the second security review).
+        ("SECRET", "password={" * 100_000 + "***}"),
+        ("SECRET", "pwd={/" * 100_000 + "}"),
+        ("SECRET", "token={x:" * 100_000 + '}"'),
+        ("SECRET", "token={x[" * 100_000 + '}"'),
         ("URL", "http://" * 15_000),
     ],
     ids=lambda value: value if len(value) < 20 else repr(value[:6]),
@@ -2005,6 +2010,15 @@ NAMED_IN_TEXT = [
     ('conn = "DRIVER={ODBC Driver 18};SERVER=db;UID=app;PWD={Zq7v;Px3L}"', "Zq7v;Px3L"),
     ("PWD={" + _PASSWORD + "} ok", _PASSWORD),
     ("connect(pwd={" + _PASSWORD + "})", _PASSWORD),
+    ("Use `Driver={x};Uid=app;Pwd={" + _PASSWORD + "}`.", _PASSWORD),
+    ("Uid=app;Pwd={" + _PASSWORD + "}.", _PASSWORD),
+    ("Uid=app;Pwd={a{Zq7v;Px3L};", "a{Zq7v;Px3L"),
+    ("x = 'PWD={" + _PASSWORD + "}'", _PASSWORD),
+    ("PWD={" + _PASSWORD + "}\tok", _PASSWORD),
+    ("f(pwd={" + _PASSWORD + "}, 1)", _PASSWORD),
+    # A backslash before a line break does not let a quoted value cross it.
+    ('password = "Zq7vPx' + _BACKSLASH + '\nLm9Kd"', "Zq7vPx" + _BACKSLASH),
+    ("token={*** password={Zq7v;Px3L}", "Zq7v;Px3L"),
     ('{"password": "mysecret' + 'password"}', "mysecretpassword"),
     ('"client_secret": "TopSecret"', "TopSecret"),
     ('_password = "' + _PASSWORD + '"', _PASSWORD),
@@ -2032,6 +2046,8 @@ def test_a_field_in_a_text_gives_its_value(text: str, value: str) -> None:
         ("Authorization: " + _PASSWORD + " \nnext", _PASSWORD),
         ("| Authorization: " + _PASSWORD + " | 401 |", _PASSWORD),
         ('{"Authorization": "' + _PASSWORD + ' "}', _PASSWORD),
+        # A first word that holds a digit is a credential too (decision 9).
+        ('{"Authorization": "' + _PASSWORD + ' expired"}', _PASSWORD),
     ],
 )
 def test_an_authorization_name_gives_the_credentials_without_the_scheme(
@@ -2132,6 +2148,13 @@ def test_one_character_repeated_in_mixed_case_is_a_secret_under_a_key() -> None:
         ("api key", "apiKey"),
         ("access_token", "token"),
         ("s3_secret", "S3_SECRET"),
+        # A name written with separators or in capitals (decision 10).
+        ("my-secret", "secret"),
+        ("my_secret_key", "webhook_secret"),
+        ("your-replicate-api-key", "api_key"),
+        ("GITHUB_TOKEN", "token"),
+        ("MYSECRET", "password"),
+        ("X-Xet-Access-Token", "token"),
     ],
 )
 def test_a_value_that_names_a_secret_is_not_one_under_a_key(value: str, key: str) -> None:
@@ -2301,3 +2324,28 @@ def test_a_long_value_with_a_line_break_is_scanned_in_linear_time(text: str) -> 
     DETECTOR.detect(text)
     DETECTOR.detect_keyed(text, "password")
     assert time.perf_counter() - started < 15.0
+
+
+def test_a_first_word_with_a_digit_after_an_authorization_name_is_a_credential() -> None:
+    # Decision 9: a credential without a scheme, followed by another word.
+    text = "Authorization: " + _PASSWORD + " user=app"
+    assert _PASSWORD in _found(DETECTOR, text, "SECRET")
+    assert _keyed(DETECTOR, _PASSWORD + " expired", "Authorization", "SECRET") == [_PASSWORD]
+
+
+@pytest.mark.parametrize("scheme", ["SCRAM-SHA-256", "SCRAM-SHA-1", "AWS4-HMAC-SHA256"])
+def test_a_scheme_that_holds_a_digit_stays(scheme: str) -> None:
+    text = "Authorization: " + scheme + " " + _HEX
+    assert _found(DETECTOR, text, "SECRET") == [_HEX]
+
+
+@pytest.mark.parametrize("value", ["Bearer <token>", "Bearer ${TOKEN}", "Bearer null", "Token ***"])
+def test_a_placeholder_after_a_scheme_is_not_a_secret(value: str) -> None:
+    assert _found(DETECTOR, '{"Authorization": "' + value + '"}', "SECRET") == []
+    assert _keyed(DETECTOR, value, "Authorization", "SECRET") == []
+
+
+def test_a_value_on_several_lines_with_an_ellipsis_is_a_secret_under_a_key() -> None:
+    value = _PASSWORD + "\nrotate soon..."
+    assert _keyed(DETECTOR, value, "secret", "SECRET") == [value]
+    assert _keyed(DETECTOR, "rotate soon...", "secret", "SECRET") == []
