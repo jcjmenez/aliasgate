@@ -55,6 +55,26 @@ Slice 40 (merged). No pull request is open.
    `id` ("data about a previous audio response from the model"), so removing the transcript
    cannot break the request. The `id` is kept; it is how the provider finds the earlier audio.
 
+## Decisions taken with the maintainer after the second security review (2026-12-11)
+
+5. **An `audio` that is neither an object nor null is malformed**: 400 `malformed_request`
+   naming `messages[N].audio`, nothing forwarded. Before, a string or a list there was forwarded
+   unread (a value only there was sent; a value also in the text gave 500). The request shape
+   allows only an object or null, so the provider rejects such a request anyway.
+6. **A message's `audio` keeps only its `id`.** `transcript`, `data`, `expires_at` and any other
+   key are removed. That is the documented request shape, and it fails closed: `data` is audio
+   the gateway cannot read, which the default policy rejects everywhere else, and an application
+   could store audio of its own there (its own speech of the restored answer) with real values.
+   An `audio` object without an `id` becomes `{}`; the provider validates what is left.
+
+## Decision taken with the maintainer after the third security review (2026-12-11)
+
+7. **An `audio.id` that is not a string is malformed**: 400 `malformed_request` naming
+   `messages[N].audio.id`. The `id` is the one key the gateway keeps, and a list or an object
+   there was forwarded unread; the request shape has `id` as a string, so the provider rejects
+   such a request anyway (the reasoning of decision 5, one level down). A string `id` is
+   forwarded unchanged, like every other id.
+
 ## Decisions made while writing this spec
 
 - **No policy switch.** Removal happens under every policy. A switch to forward citations
@@ -88,12 +108,10 @@ Slice 40 (merged). No pull request is open.
   places, because a value in a citation leaks on `main` whatever its form. That needs
   `Candidate.control_places`, a new optional field: the places of the control forms, when they
   differ from `places`.
-- **Audio: only the transcript goes** (decision 4). `id`, `data` and `expires_at` stay as the
-  client sent them. `data` is the model's own speech, generated from the pseudonymised request
-  and never restored, so it holds placeholders, not values; it is audio, which the gateway cannot
-  read in any case. An `audio` that is not an object (`null`, a string) is left as it is, like
-  any other field the dialect does not validate. The answer's transcript is still restored, as
-  before.
+- **Audio** (decisions 4 to 7): an object keeps only its `id`, which must be a string when
+  present, `null` is left as it is, and anything else is malformed. Superseded: a first version
+  removed only the transcript and kept `data` and `expires_at`, and left an `audio` of another
+  type as it was. The answer's transcript is still restored, as before.
 
 ## Found while specifying (2026-12-11, synthetic data)
 
@@ -159,7 +177,7 @@ other property ("Data about a previous audio response from the model"). The resp
 - Both properties pass at 2,000 examples. Over 2,000 examples the generators gave 1,710
   messages with a `url_citation` annotation and 383 with a tool call (OpenAI), and 949 message,
   275 `system` and 168 `tool_result` text blocks with citations (Anthropic).
-- After decision 4 (`eaf491b`):
+- After decision 4:
   - the transcript reproduction gives **0 of 4** leaked and **0 of 4** rejected (all 200);
   - `leak_probe.py citations` gives 18 of 18 on `main` and 0 of 18 on the branch, controls 0;
   - `main`'s tests against the new code still fail only on
@@ -167,12 +185,16 @@ other property ("Data about a previous audio response from the model"). The resp
   - the extended OpenAI property passes at 2,000 examples, whose messages held 1,960 `audio`
     objects (751 with a non-empty string transcript, 889 with `data`, 361 on assistant
     messages).
+- After decisions 5 to 7: the two reproductions and the leak probe give the same numbers (0 of
+  56, 0 of 4, 0 of 18), `main`'s tests still fail only on the listed expectation, and the OpenAI
+  property passes at 2,000 examples.
 
 ## Decisions made while implementing
 
-- OpenAI: `_Collector.message` removes `annotations`, then the audio `transcript`, as its last
-  steps, after every check of the message, so a malformed message is reported exactly as
-  before.
+- OpenAI: `_Collector.message` removes `annotations`, then calls `_Collector.audio`, as its
+  last steps, after every other check of the message, so a malformed message is reported
+  exactly as before. The function call's position gets its own local name, so that the audio
+  error names `messages[N].audio`, not a position under `function_call`.
 - Security review: both properties carry `@settings(max_examples=300)`, as this file asks; the
   OpenAI property was extended with audio objects after decision 4 and renamed
   `test_property_removing_annotations_and_transcripts_is_the_only_change`.
@@ -210,8 +232,12 @@ None.
 ### OpenAI (`dialects/openai_chat.py`)
 
 `_Collector.message` removes the key `annotations` from the message object after it has walked
-the message (name, content, refusal, tool calls, function call), and the key `transcript` from
-the message's `audio` when `audio` is an object. No policy reads either.
+the message (name, content, refusal, tool calls, function call). Then its `audio`: `null` or
+absent is left as it is; an object is replaced by one holding only its `id`, if it had one, and
+an `id` that is not a string raises `MalformedRequestError("messages[N].audio.id: expected a
+string")`; anything else raises
+`MalformedRequestError("messages[N].audio: expected an object or null")`. No policy reads
+either.
 
 ### Anthropic (`dialects/anthropic_messages.py`)
 
@@ -291,8 +317,8 @@ Synthetic values only (`example.com`, `example.org`, the shared test data of the
     error event is covered by the new tests below.
 
 No other existing expectation changes. The request fixtures of both dialects hold no
-citations, and the OpenAI one's `audio` holds only an `id`, which stays. The response tests that check citations and annotations are left unchanged
-(`test_text_blocks_are_restored_and_citations_left_unchanged`,
+citations, and the OpenAI one's `audio` holds only an `id`, which stays. The response tests
+that check citations and annotations (`test_text_blocks_are_restored_and_citations_left_unchanged`,
 `test_logprobs_usage_annotations_and_ids_are_unchanged`) still hold, since answers are
 unchanged.
 
@@ -312,15 +338,23 @@ unchanged.
 - `test_a_malformed_message_with_annotations_is_reported_at_its_position`: `content` 7 next to
   annotations raises `MalformedRequestError` naming `messages[1].content`, and the error holds
   no annotation text.
-- `test_the_audio_transcript_of_an_earlier_answer_is_removed`: `audio` with `id`, `data`,
-  `expires_at` and a transcript holding an email address; only the transcript goes.
-- `test_audio_that_is_not_an_object_is_left_as_it_is`, parametrised: `null`, a string, a list.
-- `test_an_audio_transcript_is_removed_from_a_message_of_any_role_and_under_every_policy`.
+- `test_an_earlier_answers_audio_keeps_only_its_id`: `audio` with `id`, `data`, `expires_at`
+  and a transcript holding an email address becomes `{"id": …}`; one without an `id` becomes
+  `{}`.
+- `test_a_null_audio_is_left_as_it_is`.
+- `test_an_audio_id_that_is_not_a_string_is_malformed`, parametrised: a list and an object
+  holding an email address, a number, `null`; the error names `messages[1].audio.id` and holds
+  no value.
+- `test_an_audio_that_is_not_an_object_or_null_is_malformed`, parametrised: a string holding an
+  email address, a list, a number, `true`; the error names `messages[1].audio` and holds no
+  value, also when the message has a `function_call`.
+- `test_an_audio_keeps_only_its_id_for_any_role_and_under_every_policy`: every role,
+  `function` included, and every policy.
 - `test_property_removing_annotations_and_transcripts_is_the_only_change`, 300 examples: for
   any list of messages built from text, parts, names, tool calls, arbitrary JSON annotations
-  and audio objects with a transcript, preparing the request with
-  annotations and transcripts gives the same slot texts, the same labels and keys, and the same
-  body after `apply`, as preparing it without them.
+  and audio objects, preparing the request with annotations and full audio objects gives the
+  same slot texts, the same labels and keys, and the same body after `apply`, as preparing it
+  without annotations and with audio objects holding only their `id`.
 
 `tests/dialects/test_anthropic_messages.py`
 
@@ -355,6 +389,8 @@ unchanged.
   the upstream body has no `annotations` and does not hold the value.
 - `test_an_audio_transcript_never_reaches_the_openai_upstream`: the same with a transcript; the
   `id` reaches the upstream.
+- `test_an_audio_that_is_not_an_object_is_rejected_without_calling_the_upstream`: 400
+  `malformed_request`, no upstream call, the body holds no value.
 - `test_citations_never_reach_the_anthropic_upstream`, on `POST /v1/messages` and
   `POST /v1/messages/count_tokens`.
 - `test_a_value_also_in_the_text_is_replaced_instead_of_rejected`, an annotation, a transcript
@@ -375,7 +411,11 @@ Mutation:
 - keep `annotations` in the OpenAI message;
 - remove `annotations` only from assistant messages;
 - keep the audio `transcript`;
+- keep the audio `data`;
 - remove the whole `audio` object;
+- leave an `audio` that is not an object unchanged;
+- keep an `audio.id` that is not a string;
+- name the audio error under `function_call` (reuse the reassigned position);
 - keep `citations` in system text blocks;
 - keep `citations` in `tool_result` text blocks;
 - remove `citations` before the `text` check;

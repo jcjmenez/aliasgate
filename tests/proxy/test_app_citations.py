@@ -130,6 +130,19 @@ async def test_an_audio_transcript_never_reaches_the_openai_upstream(
     assert b"juan.perez" not in route.calls.last.request.content
 
 
+async def test_an_audio_that_is_not_an_object_is_rejected_without_calling_the_upstream(
+    client: httpx.AsyncClient, upstream: respx.MockRouter
+) -> None:
+    route = upstream.post(OPENAI + CHAT).respond(json=chat_response("ok"))
+    request = _spoken("Who is it?")
+    request["messages"][1]["audio"] = f"It is {EMAIL}."
+    response = await client.post(CHAT, json=request)
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "malformed_request"
+    assert "juan.perez" not in response.text
+    assert not route.called
+
+
 @pytest.mark.parametrize("path", [MESSAGES, COUNT_TOKENS])
 async def test_citations_never_reach_the_anthropic_upstream(
     client: httpx.AsyncClient, upstream: respx.MockRouter, path: str

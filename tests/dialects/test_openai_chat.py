@@ -1468,7 +1468,7 @@ def test_property_removing_annotations_and_transcripts_is_the_only_change(
     for message in plain["messages"]:
         del message["annotations"]
         if "audio" in message:
-            del message["audio"]["transcript"]
+            message["audio"] = {"id": message["audio"]["id"]}
     with_them = DIALECT.prepare_request(annotated, Policy())
     without = DIALECT.prepare_request(plain, Policy())
     assert with_them.texts() == without.texts()
@@ -1495,28 +1495,70 @@ def _spoken(audio: Any, *, role: str = "assistant") -> dict[str, Any]:
     }
 
 
-def test_the_audio_transcript_of_an_earlier_answer_is_removed() -> None:
+def test_an_earlier_answers_audio_keeps_only_its_id() -> None:
     body = _spoken({**_AUDIO, "transcript": "Mail juan.perez@example.com."})
     assert _texts(body) == ["Who is it?", "More, please."]
-    assert body["messages"][1] == {"role": "assistant", "content": None, "audio": _AUDIO}
+    assert body["messages"][1] == {
+        "role": "assistant",
+        "content": None,
+        "audio": {"id": "audio_0001"},
+    }
+    nameless = _spoken({"data": "AAAA", "transcript": "Mail juan.perez@example.com."})
+    DIALECT.prepare_request(nameless, Policy())
+    assert nameless["messages"][1]["audio"] == {}
 
 
-@pytest.mark.parametrize("audio", [None, "audio_0001", ["juan.perez@example.com"]])
-def test_audio_that_is_not_an_object_is_left_as_it_is(audio: Any) -> None:
-    body = _spoken(audio)
+def test_a_null_audio_is_left_as_it_is() -> None:
+    body = _spoken(None)
     DIALECT.prepare_request(body, Policy())
-    assert body["messages"][1]["audio"] == audio
+    assert body["messages"][1] == {"role": "assistant", "content": None, "audio": None}
 
 
-@pytest.mark.parametrize("role", ["assistant", "user", "system", "developer", "tool"])
+@pytest.mark.parametrize("with_function_call", [False, True])
+@pytest.mark.parametrize(
+    "audio", ["Mail juan.perez@example.com", ["juan.perez@example.com"], 612345678, True]
+)
+def test_an_audio_that_is_not_an_object_or_null_is_malformed(
+    audio: Any, with_function_call: bool
+) -> None:
+    body = _spoken(audio)
+    if with_function_call:
+        body["messages"][1]["function_call"] = {"name": "f", "arguments": "{}"}
+    with pytest.raises(MalformedRequestError) as raised:
+        DIALECT.prepare_request(body, Policy())
+    assert str(raised.value) == "messages[1].audio: expected an object or null"
+    assert "juan.perez" not in str(raised.value)
+    assert "612345678" not in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    "audio_id",
+    [["juan.perez@example.com"], {"transcript": "juan.perez@example.com"}, 612345678, None],
+)
+def test_an_audio_id_that_is_not_a_string_is_malformed(audio_id: Any) -> None:
+    body = _spoken({**_AUDIO, "id": audio_id})
+    with pytest.raises(MalformedRequestError) as raised:
+        DIALECT.prepare_request(body, Policy())
+    assert str(raised.value) == "messages[1].audio.id: expected a string"
+    assert "juan.perez" not in str(raised.value)
+    assert "612345678" not in str(raised.value)
+
+
+@pytest.mark.parametrize("role", ["assistant", "user", "system", "developer", "tool", "function"])
 @pytest.mark.parametrize(
     "policy",
-    [Policy(), Policy(tool_definitions=False), PASS, Policy(strip_user_identifiers=False)],
+    [
+        Policy(),
+        Policy(tool_definitions=False),
+        PASS,
+        Policy(strip_user_identifiers=False, strip_user_location=False),
+    ],
     ids=["default", "tool-definitions-off", "pass", "stripping-off"],
 )
-def test_an_audio_transcript_is_removed_from_a_message_of_any_role_and_under_every_policy(
+def test_an_audio_keeps_only_its_id_for_any_role_and_under_every_policy(
     role: str, policy: Policy
 ) -> None:
-    body = _spoken({"id": "audio_0001", "transcript": "juan.perez@example.com"}, role=role)
+    audio = {**_AUDIO, "transcript": "juan.perez@example.com"}
+    body = _spoken(audio, role=role)
     DIALECT.prepare_request(body, policy)
     assert body["messages"][1]["audio"] == {"id": "audio_0001"}
