@@ -414,6 +414,7 @@ def test_detect_is_deterministic() -> None:
         ("SECRET", "Authorization: Token " * 15_000),
         ("SECRET", "<password>a" * 30_000),
         ("SECRET", "token: a1 " * 30_000),
+        ("SECRET", "token=***" + ":token=***" * 60_000),
         ("URL", "http://" * 15_000),
     ],
     ids=lambda value: value if len(value) < 20 else repr(value[:6]),
@@ -1997,6 +1998,17 @@ NAMED_IN_TEXT = [
     # An unclosed quote: the value is read as if it had none.
     ('password="' + _PASSWORD, _PASSWORD),
     ("Uid=app;Pwd={" + _PASSWORD, _PASSWORD),
+    # Found by the security review of slice 43.
+    ("DB_PASSWORD=!Tangerine" + "harbor", "!Tangerineharbor"),
+    ("<password> " + _PASSWORD + " </password>", _PASSWORD),
+    ("<password>\n  " + _PASSWORD + "\n</password>", _PASSWORD),
+    ('conn = "DRIVER={ODBC Driver 18};SERVER=db;UID=app;PWD={Zq7v;Px3L}"', "Zq7v;Px3L"),
+    ("PWD={" + _PASSWORD + "} ok", _PASSWORD),
+    ("connect(pwd={" + _PASSWORD + "})", _PASSWORD),
+    ('{"password": "mysecret' + 'password"}', "mysecretpassword"),
+    ('"client_secret": "TopSecret"', "TopSecret"),
+    ('_password = "' + _PASSWORD + '"', _PASSWORD),
+    ('{"_api_key": "' + _HEX + '"}', _HEX),
 ]
 
 
@@ -2016,6 +2028,10 @@ def test_a_field_in_a_text_gives_its_value(text: str, value: str) -> None:
         ("Proxy-Authorization: Token " + _HEX, _HEX),
         ('{"Authorization": "Token ' + _HEX + '"}', _HEX),
         ("Authorization: " + _HEX, _HEX),
+        # A credential without a scheme, followed by a space (found by the security review).
+        ("Authorization: " + _PASSWORD + " \nnext", _PASSWORD),
+        ("| Authorization: " + _PASSWORD + " | 401 |", _PASSWORD),
+        ('{"Authorization": "' + _PASSWORD + ' "}', _PASSWORD),
     ],
 )
 def test_an_authorization_name_gives_the_credentials_without_the_scheme(
@@ -2041,6 +2057,8 @@ def test_an_authorization_name_gives_the_credentials_without_the_scheme(
         "token = -index",
         '"Authorization": "Bearer"',
         "Authorization: Bearer",
+        "Authorization: Bearer ",
+        "OPENAI_API_KEY=sk-proj-abc123...",
     ],
 )
 def test_a_code_like_unquoted_value_is_not_a_secret(text: str) -> None:
@@ -2051,9 +2069,13 @@ def test_a_code_like_unquoted_value_is_not_a_secret(text: str) -> None:
     "text",
     [
         'f"token: {token_name}."',
+        'f"token: {token_name}"',
         'token = {\n    "a": 1}',
         "password={a1}b",
         'print(f"password={password!r}")',
+        'f"token={len(self.tokens)}"',
+        'f"token: {value:>10}"',
+        'f"password: {passwords[0]}"',
     ],
 )
 def test_braces_that_are_no_odbc_value_give_nothing(text: str) -> None:
@@ -2089,6 +2111,17 @@ def test_a_placeholder_is_not_a_secret(value: str) -> None:
 )
 def test_a_value_that_names_a_secret_is_not_one(text: str) -> None:
     assert _found(DETECTOR, text, "SECRET") == []
+
+
+def test_a_value_ending_in_a_secret_word_is_a_secret_under_a_key() -> None:
+    # Decision 3 skips only the exact name of a secret (narrowed after the security review).
+    for value in ("supersecret", "mysecret" + "password", "TopSecret", "adminpassword"):
+        assert _keyed(DETECTOR, value, "password", "SECRET") == [value]
+
+
+def test_one_character_repeated_in_mixed_case_is_a_secret_under_a_key() -> None:
+    assert _keyed(DETECTOR, "AaAaAaAa", "password", "SECRET") == ["AaAaAaAa"]
+    assert _keyed(DETECTOR, "xxxx", "password", "SECRET") == []
 
 
 @pytest.mark.parametrize(
@@ -2174,6 +2207,23 @@ def test_a_value_found_twice_is_reported_once(text: str) -> None:
     assert len(_secret_offsets(text)) == 1
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        'password="a token=' + _PASSWORD + '"',
+        '{"password": "x; api_key=' + _PASSWORD + '"}',
+    ],
+)
+def test_a_field_inside_a_quoted_secret_is_not_reported_apart(text: str) -> None:
+    # The scan goes on after the value it reports (found by the mutation check).
+    assert len(_secret_offsets(text)) == 1
+
+
+def test_a_field_inside_a_skipped_run_is_not_read() -> None:
+    # The scan goes on after an unquoted run it skips (found by the mutation check).
+    assert _found(DETECTOR, "password=***:token=" + _PASSWORD, "SECRET") == []
+
+
 # The characters an unquoted value may hold, but `_`, `-` and `.`, which alone read as a name.
 _UNQUOTED_SYMBOLS = "!#*+/=?@^|~:0123456789"
 _UNQUOTED = string.ascii_letters + "_-." + _UNQUOTED_SYMBOLS
@@ -2184,8 +2234,8 @@ def test_a_password_of_any_characters_after_its_name_is_one_secret(value: str) -
     assume(any(char in _UNQUOTED_SYMBOLS for char in value))
     assume(len(set(value)) > 1 and value[-1] not in ".:")
     assume("..." not in value and "***" not in value)
-    # Not code-like: a name after an optional operator, or a number.
-    assume(re.fullmatch(r"[-+!~*&]?[A-Za-z_.-]+|[-+]?[0-9]+(?:\.[0-9]+)?", value) is None)
+    # Not code-like (decision 2): letters, `_`, `-` and `.` only, or a number.
+    assume(re.fullmatch(r"[A-Za-z_.-]+|[-+]?[0-9]+(?:\.[0-9]+)?", value) is None)
     text = "Server=db;Password=" + value + ";"
     start = text.index(";Password=") + len(";Password=")
     assert _only_secret(text, start, start + len(value))
@@ -2196,9 +2246,11 @@ _NOT_PLACEHOLDER_WORDS = {"null", "none", "nil", "true", "false", "undefined", "
 
 def _placeholder_free(value: str) -> bool:
     """A value none of whose characters or words could make it read as a placeholder."""
+    # The rules read every Unicode hyphen as "-", so two of them are one character repeated.
+    plain = "".join("-" if char in HYPHENS else char for char in value)
     return (
         value == value.strip()
-        and len(set(value)) > 1
+        and len(set(plain)) > 1
         and not any(mark in value for mark in ("$", "%", "<", ">", "{", "}", _ELLIPSIS))
         and "..." not in value
         and "***" not in value
@@ -2231,3 +2283,21 @@ def test_any_value_under_a_secret_key_is_one_secret(value: str, key: str) -> Non
         if span.entity_type == "SECRET"
     ]
     assert (0, len(value)) in offsets
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "<password>" + "." * 200_000 + "\nx</password>",
+        'password="' + "." * 200_000 + '\\\nx"',
+        "password=" + "." * 200_000 + "\nx",
+    ],
+    ids=["xml", "quoted-with-a-backslash-before-a-line-break", "unquoted"],
+)
+def test_a_long_value_with_a_line_break_is_scanned_in_linear_time(text: str) -> None:
+    # Found by the security review: a pattern that backtracked over a value with a line break
+    # took about n squared steps.
+    started = time.perf_counter()
+    DETECTOR.detect(text)
+    DETECTOR.detect_keyed(text, "password")
+    assert time.perf_counter() - started < 15.0

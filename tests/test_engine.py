@@ -3416,3 +3416,30 @@ def test_only_the_spans_inside_an_absorbed_group_and_not_kept_yet_are_returned()
     assert after == [Span(0, 35, EMAIL, 1.0, "rules", PRIORITY_RULE), lone]
     assert _replaced_inside(before, after, [email, card], set()) == [email]
     assert _replaced_inside(before, after, [email, card], {email}) == []
+
+
+# A value inside a secret found by its name stays an entity (slice 43, security review) -------
+
+
+def test_a_name_inside_a_value_under_a_secret_key_is_still_replaced_in_a_key() -> None:
+    # A tool input {"secret": "Ana Ruiz has the vault code", "approvals": {"Ana Ruiz": true}}:
+    # the secret covers the name, which a contextual detector finds there and nowhere else.
+    engine = Pseudonymizer([RuleDetector()], contextual=[_contextual()])
+    texts = ["Ana Ruiz has the vault code", "Ana Ruiz"]
+    batch = engine.pseudonymize(texts, labels={1}, keys={0: "secret"})
+    assert batch.texts == ("[SECRET_1]", "[PERSON_1]")
+    assert _restored(batch) == texts
+
+
+def test_an_address_inside_a_value_under_a_secret_key_is_audited() -> None:
+    batch = _rules_engine().pseudonymize(["reset for ana@example.org"], keys={0: "secret"})
+    assert batch.texts == ("[SECRET_1]",)
+    audit = audit_outbound({"user": "ana@example.org"}, batch.mapping, min_length=3)
+    assert audit.leaked_types == ("EMAIL",)
+
+
+def test_a_value_with_the_bounds_of_the_secret_is_one_entity() -> None:
+    # The address and the secret have the same bounds: one wins, and the other is not kept.
+    batch = _rules_engine().pseudonymize(["ana@example.org"], keys={0: "password"})
+    assert batch.texts == ("[EMAIL_1]",)
+    assert [entity.entity_type for entity in batch.mapping.entities()] == ["EMAIL"]

@@ -375,13 +375,14 @@ def names_ssn(key: str) -> bool:
 
 
 # A name names a secret when its joined words end with one of these (slice 43): passwords, the
-# keys of decision 1 and the tokens it lists. `pwd` and `token` must be the whole name, and an
-# environment variable's name in capitals that ends in `_TOKEN` names one too.
+# keys of decision 1 and the tokens it lists (`authtoken` covers `oauthtoken`). `pwd` and `token`
+# must be the whole name, and an environment variable's name in capitals that ends in `_TOKEN`
+# names one too.
 _SECRET_ENDINGS: Final = (
     "password", "passwd", "passphrase", "secret", "apikey", "accesskey", "secretkey",
     "privatekey", "signingkey", "encryptionkey", "masterkey", "authorization", "accesstoken",
     "refreshtoken", "authtoken", "apitoken", "bearertoken", "sessiontoken", "idtoken",
-    "oauthtoken", "bottoken", "usertoken",
+    "bottoken", "usertoken",
 )  # fmt: skip
 _SECRET_NAMES: Final = frozenset({"pwd", "token"})
 _CAPITAL_TOKEN: Final = re.compile(r"[A-Z0-9_]*_TOKEN")
@@ -520,44 +521,60 @@ def _scan_url_passwords(text: str) -> Iterator[tuple[int, int]]:
 # before it for a command option; the quote that closes a quoted name; `=` or `:`, with spaces
 # or tabs around it. The value starts at the end of the match.
 _FIELD: Final = re.compile(
-    r"(?<![A-Za-z0-9_.-])-{0,2}([A-Za-z][A-Za-z0-9_.-]*)[\"']?[ \t]*[=:][ \t]*"
+    r"(?<![A-Za-z0-9_.-])-{0,2}([A-Za-z_][A-Za-z0-9_.-]*)[\"']?[ \t]*[=:][ \t]*"
 )
-_XML_FIELD: Final = re.compile(r"<([A-Za-z][A-Za-z0-9_.-]*)>([^<\s][^<]*)</\1>")
+_XML_FIELD: Final = re.compile(r"<([A-Za-z_][A-Za-z0-9_.-]*)>([^<]*)</\1>")
 # The scheme word of an Authorization value, and the spaces after it.
 _SCHEME: Final = re.compile(r"[A-Za-z][A-Za-z0-9_-]*[ \t]+")
 _SCHEME_WORD: Final = re.compile(r"[A-Za-z]+")
 # Where an unquoted value ends, and what ends a sentence after it.
 _UNQUOTED_END: Final = re.compile(r"[\s;&\"'<>,`()\[\]{}]")
 _SENTENCE_END: Final = ".,:;"
-# An unquoted value that reads as code, data or prose: letters, `_`, `-` and `.` only after an
-# optional operator, or a number; and a name that is called or indexed.
-_CODE_LIKE: Final = re.compile(r"[-+!~*&]?[A-Za-z_.-]+|[-+]?[0-9]+(?:\.[0-9]+)?")
+# An unquoted value that reads as code, data or prose: letters, `_`, `-` and `.` only, or a
+# number; and a name that is called or indexed.
+_CODE_LIKE: Final = re.compile(r"[A-Za-z_.-]+|[-+]?[0-9]+(?:\.[0-9]+)?")
 _CALLED: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*")
-# What stands for a value rather than being one: one character repeated, `<name>` pieces, an
-# elided value, a template or shell variable, a format field, a null or a boolean.
+# What stands for a value rather than being one: one character repeated, `<name>` pieces, a
+# template or shell variable, a format field, a null or a boolean. An elided value (an ellipsis,
+# `***` or `...` in it) is one too, checked apart so that no pattern backtracks over a value.
 _PLACEHOLDER: Final = re.compile(
-    r"(?i)(?:(.)\1*|(?:<[^<>]*>[^<>A-Za-z0-9]*)+|.*(?:\u2026|\*\*\*|\.\.\.).*"
+    r"(?:(.)\1*|(?:<[^<>]*>[^<>A-Za-z0-9]*)+"
     r"|\$\{[^}]*\}|\{\{.*\}\}|\$[A-Za-z_][A-Za-z0-9_]*|%[A-Za-z_]+%"
     r"|\$[0-9@*#?!$-]|\$\(.*\)|\{[A-Za-z_][A-Za-z0-9_.]*\}|%\([A-Za-z_][A-Za-z0-9_]*\)[sdr]"
-    r"|null|none|nil|true|false|undefined|redacted)"
+    r"|(?i:null|none|nil|true|false|undefined|redacted))"
 )
+_ELIDED: Final = ("\u2026", "***", "...")
 # A value that may be a name: letters, `_`, `.`, `-` and spaces.
 _NAME_SHAPE: Final = re.compile(r"[A-Za-z_. -]+")
+# The joined words of a value that is itself the name of a secret (decision 3).
+_SECRET_WORDS: Final = _SECRET_NAMES | frozenset(_SECRET_ENDINGS)
 # The start of a path, which the shell's PWD holds.
 _PATH: Final = re.compile(r"[/~]|[A-Za-z]:\\")
-# What may follow the closing brace of an ODBC value.
+# What may follow the closing brace of an ODBC value whatever it holds; and what may follow it
+# in code, where the braces must not hold a format field (`{name!r}`, `{name:>10}`).
 _AFTER_BRACE: Final = ";\r\n"
+_AFTER_BRACE_IN_CODE: Final = "\"' \t,)"
+_FORMAT_FIELD: Final = re.compile(
+    r"[A-Za-z_][A-Za-z0-9_.]*(?:\[[^\]]*\](?:![rsa])?(?::.*)?|![rsa](?::.*)?|:.*)"
+)
+_BRACED_CODE: Final = re.compile(r"[^\s()\[\]{}]*")
+
+
+def _placeholder(text: str, start: int, end: int) -> bool:
+    return _PLACEHOLDER.fullmatch(text, start, end) is not None or any(
+        text.find(mark, start, end) >= 0 for mark in _ELIDED
+    )
 
 
 def _secret_value(text: str, start: int, end: int, name: str) -> tuple[int, int] | None:
     """The value between `start` and `end`, trimmed, unless it is empty, a placeholder, a path
-    under `pwd`, a scheme word alone under an Authorization name, its name, or a name of a
+    under `pwd`, a scheme word alone under an Authorization name, its name, or the name of a
     secret."""
     while start < end and text[start].isspace():
         start += 1
     while end > start and text[end - 1].isspace():
         end -= 1
-    if start == end or _PLACEHOLDER.fullmatch(text, start, end) is not None:
+    if start == end or _placeholder(text, start, end):
         return None
     value = text[start:end]
     joined = _joined(name)
@@ -566,29 +583,41 @@ def _secret_value(text: str, start: int, end: int, name: str) -> tuple[int, int]
     if joined.endswith("authorization") and _SCHEME_WORD.fullmatch(value) is not None:
         return None
     if value.casefold() == name.casefold() or (
-        _NAME_SHAPE.fullmatch(value) is not None and names_secret(value)
+        _NAME_SHAPE.fullmatch(value) is not None and _joined(value) in _SECRET_WORDS
     ):
         return None
     return start, end
 
 
+def _credentials(text: str, start: int, end: int, name: str) -> tuple[int, int] | None:
+    """The secret of an Authorization value: the credentials after its scheme word, or the whole
+    value when nothing that is a secret follows a first word."""
+    scheme = _SCHEME.match(text, start, end)
+    if scheme is not None:
+        value = _secret_value(text, scheme.end(), end, name)
+        if value is not None:
+            return value
+    return _secret_value(text, start, end, name)
+
+
 def _keyed_secret(text: str, key: str) -> tuple[int, int] | None:
-    """The secret of a value whose key names one: the whole value, after the scheme word under an
-    Authorization key."""
-    start = 0
-    if _joined(key).endswith("authorization") and (scheme := _SCHEME.match(text)) is not None:
-        start = scheme.end()
-    return _secret_value(text, start, len(text), key)
+    """The secret of a value whose key names one: the whole value, without the scheme word under
+    an Authorization key."""
+    if _joined(key).endswith("authorization"):
+        return _credentials(text, 0, len(text), key)
+    return _secret_value(text, 0, len(text), key)
 
 
 def _quoted_end(text: str, start: int) -> int | None:
     """The quote that closes the value opened at `start`, on its line: a backslash escapes the
-    next character, and the quote written twice stands for itself."""
+    next character but a line break, and the quote written twice stands for itself."""
     quote = text[start]
     index = start + 1
     while index < len(text) and text[index] != "\n":
         char = text[index]
-        if char == "\\" or (char == quote and index + 1 < len(text) and text[index + 1] == quote):
+        if char == "\\":
+            index += 1 if text[index + 1 : index + 2] == "\n" else 2
+        elif char == quote and text[index + 1 : index + 2] == quote:
             index += 2
         elif char == quote:
             return index
@@ -597,16 +626,42 @@ def _quoted_end(text: str, start: int) -> int | None:
     return None
 
 
+def _unquoted_value(text: str, start: int, stop: int, name: str) -> tuple[int, int] | None:
+    """An unquoted value without the punctuation that ends a sentence after it, unless it reads
+    as code, data or prose (decision 2)."""
+    if _placeholder(text, start, stop):
+        return None
+    while stop > start and text[stop - 1] in _SENTENCE_END:
+        stop -= 1
+    value = _secret_value(text, start, stop, name)
+    if value is None or _CODE_LIKE.fullmatch(text, *value) is not None:
+        return None
+    return value
+
+
+def _braced_value(text: str, start: int, close: int, name: str) -> tuple[int, int] | None:
+    """The value between an opening brace before `start` and the closing brace at `close`: an
+    ODBC value when `;`, a line break or the end follows; otherwise, as in a connection string
+    written in code, only when it is no format field and would count unquoted."""
+    after = text[close + 1 : close + 2]
+    if after in ("", *_AFTER_BRACE):
+        return _secret_value(text, start, close, name)
+    if after not in _AFTER_BRACE_IN_CODE or _FORMAT_FIELD.fullmatch(text, start, close):
+        return None
+    if _BRACED_CODE.fullmatch(text, start, close) is None:
+        return None
+    return _unquoted_value(text, start, close, name)
+
+
 def _scan_named_secrets(text: str) -> Iterator[tuple[int, int]]:
     """Yield the value of each field of the text whose name names a secret, and of each XML
     element so named (slice 43).
 
-    A value is quoted, braced (an ODBC value on one line, followed by `;`, a line break or the
-    end), or unquoted; a quote or a brace that is never closed is read as unquoted after it. An
-    unquoted value that reads as code, data or prose is skipped. After an Authorization name the
-    scheme word is skipped. Linear: the search goes on after each value and each unquoted run,
-    so each character is in one run, and a closing brace is found once for all the values
-    before it.
+    A value is quoted, braced (an ODBC value on one line), or unquoted; a quote or a brace that is
+    never closed is read as unquoted after it. An unquoted value that reads as code, data or
+    prose is skipped. After an Authorization name the scheme word is skipped. Linear: the search
+    goes on after each value and each unquoted run, so each character is in one run, and a
+    closing brace is found once for all the values before it.
     """
     position = 0
     close = -1  # the last closing brace found, or len(text) when none is left
@@ -619,12 +674,20 @@ def _scan_named_secrets(text: str) -> Iterator[tuple[int, int]]:
         start = match.end()
         authorization = _joined(name).endswith("authorization")
         first = text[start : start + 1]
-        quoted = False
+        value: tuple[int, int] | None
         if first in ('"', "'"):
             end = _quoted_end(text, start)
             start += 1
             if end is not None:
-                stop, quoted = end, True
+                value = (
+                    _credentials(text, start, end, name)
+                    if authorization
+                    else _secret_value(text, start, end, name)
+                )
+                if value is not None:
+                    yield value
+                    position = max(position, value[1])
+                continue
         elif first == "{":
             if close < start:
                 found = text.find("}", start)
@@ -632,27 +695,23 @@ def _scan_named_secrets(text: str) -> Iterator[tuple[int, int]]:
                 newline = text.rfind("\n", start, close)
             start += 1
             if close < len(text):
-                if newline >= start or text[close + 1 : close + 2] not in ("", *_AFTER_BRACE):
-                    continue
-                stop, quoted = close, True
-        if not quoted:
-            if authorization and (scheme := _SCHEME.match(text, start)) is not None:
-                start = scheme.end()
-            run_end = _UNQUOTED_END.search(text, start)
-            stop = run_end.start() if run_end is not None else len(text)
-            position = max(position, stop)
-            if _PLACEHOLDER.fullmatch(text, start, stop) is not None or (
-                text[stop : stop + 1] in ("(", "[")
-                and _CALLED.fullmatch(text, start, stop) is not None
-            ):
+                if newline < start and (value := _braced_value(text, start, close, name)):
+                    yield value
+                    position = max(position, value[1])
                 continue
-            while stop > start and text[stop - 1] in _SENTENCE_END:
-                stop -= 1
-        elif authorization and (scheme := _SCHEME.match(text, start, stop)) is not None:
-            start = scheme.end()
-        value = _secret_value(text, start, stop, name)
-        if value is not None and not quoted and _CODE_LIKE.fullmatch(text, *value) is not None:
-            continue
+        run_end = _UNQUOTED_END.search(text, start)
+        stop = run_end.start() if run_end is not None else len(text)
+        position = max(position, stop)
+        value = None
+        if authorization and (scheme := _SCHEME.match(text, start)) is not None:
+            after = _UNQUOTED_END.search(text, scheme.end())
+            credentials_end = after.start() if after is not None else len(text)
+            position = max(position, credentials_end)
+            value = _unquoted_value(text, scheme.end(), credentials_end, name)
+        if value is None and not (
+            text[stop : stop + 1] in ("(", "[") and _CALLED.fullmatch(text, start, stop)
+        ):
+            value = _unquoted_value(text, start, stop, name)
         if value is not None:
             yield value
             position = max(position, value[1])

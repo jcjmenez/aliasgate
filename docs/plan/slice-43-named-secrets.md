@@ -75,7 +75,8 @@ Slice 42 (merged). No pull request is open.
 
 These follow from the decisions above or from the existing contracts. They are binding.
 
-- **The words of a name** are the matches of `_KEY_WORD`, the expression `names_ssn` uses. The
+- **The words of a name** are the matches of `_KEY_WORD`, the expression `names_ssn` uses. A name
+  may start with `_` (`_password = "…"`, changed after the security review). The
   endings are checked on the joined words, so `apikey`, `APIKey`, `secretAccessKey`,
   `dbpassword` and `X-Auth-Token` name a secret. `pwd` and `token` must be the whole name:
   `OLDPWD`, `cwd` and `page_token` are not.
@@ -90,25 +91,31 @@ These follow from the decisions above or from the existing contracts. They are b
     the quote written twice stands for itself (ADO.NET). A quote that is not closed on its line
     is read as unquoted after it (changed while implementing, below).
   - between `{` and the next `}`, when the braces hold no line break and the `}` is followed by
-    `;`, a line break or the end of the text (an ODBC value). Format fields (`{token_name}`) and
-    dictionaries (`token = {"a": …}`) are not. A brace with no `}` after it is read as unquoted
-    after it.
+    `;`, a line break or the end of the text (an ODBC value); or, in code, by a quote, a space, a
+    tab, `,` or `)`, when the braces hold no format field (`{name!r}`, `{name:>10}`,
+    `{names[0]}`), no whitespace, bracket or parenthesis, and a value that would count unquoted
+    (decision 7, after the security review). Format fields (`{token_name}`) and dictionaries
+    (`token = {"a": …}`) are not. A brace with no `}` after it is read as unquoted after it.
   - otherwise unquoted: up to the first whitespace, `;`, `&`, `,`, quote, angle bracket, backtick,
     bracket, brace or parenthesis, less any `.`, `,`, `:` or `;` that ends it (decision 2 says
     when it counts). A `!` or `?` at the end stays part of the value.
-  An XML element `<name>value</name>` whose name names a secret gives its value. Ruby's `=>`,
+  An XML element `<name>value</name>` whose name names a secret gives its value, trimmed (changed
+  after the security review: a value on its own line was missed). Ruby's `=>`,
   Go's `:=` and a value after a space (`--password value`, `the password is …`) are not read.
 - **After an `Authorization` name**, a scheme word followed by spaces or tabs at the start of the
-  value is skipped. A value that is a scheme word alone (`"Authorization": "Bearer"`) is not a
-  secret.
+  value is skipped. When nothing that is a secret follows it, the first word is the credential
+  (`Authorization: <credential> ` with a trailing space, changed after the security review). A
+  value that is a scheme word alone (`"Authorization": "Bearer"`) is not a secret.
 - **What is not a secret**, in a text and under a key:
   - an empty value; whitespace around a value is trimmed;
-  - a placeholder: one character repeated (`****`, `xxxx`), `<…>` pieces (`<user>:<password>`),
+  - a placeholder: one character repeated, case counting (`****`, `xxxx`, but not `AaAa`), `<…>`
+    pieces (`<user>:<password>`),
     a value with `…`, `***` or `...` in it (`hf_...`, `sk-…`), `${…}`, `{{…}}`, `$NAME`, `$1`,
     `$@` and the other special parameters, `$(…)`, `%NAME%`, `{name}`, `%(name)s`, and, in any
     case, `null`, `none`, `nil`, `true`, `false`, `undefined` and `redacted`;
-  - a value of letters, `_`, `.`, `-` and spaces that names a secret, and a value equal to its
-    name, case aside (decision 3);
+  - a value of letters, `_`, `.`, `-` and spaces whose joined words are exactly the name of a
+    secret (`password`, `api key`, `access_token`), and a value equal to its name, case aside
+    (decision 3, narrowed by decision 6);
   - a path under `pwd`.
 
   Under a key, the whole value counts otherwise, letters only and numbers included: a JSON value
@@ -123,6 +130,61 @@ These follow from the decisions above or from the existing contracts. They are b
   through the `Bearer` rule and through the name, and `GITHUB_TOKEN=ghp_…` through the prefix and
   the name. Identical spans are reported once, and the order stays `(start, end)` as today.
 - **The ML layer is unchanged.**
+
+## Decisions taken with the maintainer after the security review (2026-12-12)
+
+5. **The values a secret covers stay entities.** A value found by its name or its key is a secret
+   whole, so it wins over a name or an address inside it (`{"secret": "Ana Ruiz has the vault
+   code"}`, `{"secret": "reset for ana@example.org"}`), and on the first implementation that span
+   was dropped. On `main` it was an entity, propagated into a key the ML layer does not read
+   (`{"Ana Ruiz": true}`) and audited. Now the engine records, after the resolution, the spans a
+   secret covers that their own resolution would accept as entities without an occurrence, as
+   slices 37 and 38 do for absorbed spans. Rejected: accepting and documenting the gap.
+6. **Decision 3 skips only the exact name of a secret.** The first implementation skipped any value
+   whose words ended in one (`supersecret`, `mysecretpassword`, `TopSecret`, `adminpassword` were
+   sent). Now the joined words must be exactly a name of `_SECRET_NAMES` or `_SECRET_ENDINGS`
+   (`password`, `secret`, `api key`, `access_token`), or the value repeats its own name.
+7. **Braces in code.** A connection string written in code ends its braced value with a quote
+   (`"…;PWD={Zq7v;Px3L}"`), and a value followed by a space, `,` or `)` was sent whole. Such a
+   value now counts when the braces hold no format field, whitespace, bracket or parenthesis and
+   the value would count unquoted. Rejected: documenting it as still sent.
+8. **A secret equal to a word the request forwards fails the audit, documented.** A secret value
+   equal to a role or a type the request forwards unchanged (`{"password": "user"}` with
+   `"role": "user"`, `{"token": "text"}` with `"type": "text"`) fails with
+   `500 leak_audit_failed`, and so does every later turn that sends the tool call again. As slice
+   42's decision 5, this fails closed and is documented in usage and the CHANGELOG. Rejected:
+   skipping the words of the protocol.
+
+## Found by the security review (2026-12-12, synthetic data)
+
+No blocker. Fixed, besides decisions 5 to 7:
+- **Quadratic time on a value with a line break.** The placeholder branch `.*(?:…|\*\*\*|\.\.\.).*`
+  backtracked over a value holding a line break: `"." * 20_000 + "\nx"` under `password` took
+  0.55 s and grew with the square of the length (a 10 MiB body would hold the gateway for
+  hours). Elided values are now found with a substring search, and a backslash no longer lets a
+  quoted value cross a line break. 200,000 characters take 0.2 s.
+- **An operator before a name.** `_CODE_LIKE` also skipped a name after `+`, `!`, `~`, `*` or `&`
+  (`DB_PASSWORD=!Tangerineharbor` was sent), which decision 2 does not say. It now skips letters,
+  `_`, `-` and `.` only, and numbers, as decision 2 says; `-index` is still skipped.
+- **An XML value with spaces or on its own line** (`<password>\n  …\n</password>`) was missed.
+- **A credential without a scheme followed by a space** (`Authorization: <credential> `, a table
+  cell, `{"Authorization": "<credential> "}`) was read as the scheme word.
+- **Names that start with `_`** were not read in a text.
+
+Documented, not changed (nits): the part of an unquoted value after a `&`, `,`, quote or bracket,
+and a value right before a `(`, are sent; `password1`, `API_KEY_2`, `secret_key_base`,
+`MYSQL_PWD` and plural keys are not names of decision 1; `$NAME` under a key is a placeholder.
+
+## Found by the stress run and the mutation check (2026-12-12)
+
+- **verify.py at 20,000 examples** (on `bb364dd`): the one-character-repeated placeholder ignored
+  case, so `Öö` or `AaAaAaAa` under `password` was sent; the check now counts case. The quoted
+  property drew `֊־`, two Unicode hyphens the rules read as `--`, a placeholder: the generator
+  now reads hyphens as the rules do.
+- **Mutation** (on `bb364dd`): 58 of 62 killed. `oauthtoken` was equivalent (`authtoken` covers
+  it) and is removed. The operator prefix survived and is gone (above). Two tests were added:
+  a field inside a quoted secret is not reported apart, and a field inside a skipped unquoted run
+  is not read, with an adversarial input for the latter.
 
 ## Found while specifying (2026-12-11, synthetic data)
 
@@ -210,8 +272,14 @@ None changes a decision taken with the maintainer. Recorded for the pull request
   - `test_an_empty_or_unclosed_value_gives_nothing`, in place of
     `test_an_unclosed_quote_or_brace_gives_no_value`: `password="` alone gives nothing, and
     `password="Zq7v…` gives the value (above).
-- **The unquoted property excludes code-like values**, a name after an operator included:
-  Hypothesis found `+A`, which decision 2 skips.
+- **Tests added after the security review**: the engine tests
+  `test_a_name_inside_a_value_under_a_secret_key_is_still_replaced_in_a_key`,
+  `test_an_address_inside_a_value_under_a_secret_key_is_audited` and
+  `test_a_value_with_the_bounds_of_the_secret_is_one_entity` (decision 5);
+  `test_a_value_ending_in_a_secret_word_is_a_secret_under_a_key` (decision 6);
+  `test_one_character_repeated_in_mixed_case_is_a_secret_under_a_key`;
+  `test_a_long_value_with_a_line_break_is_scanned_in_linear_time`; and new cases in the text,
+  Authorization, code-like and brace tests.
 - **The gateway test sends nine of the text forms and four keyed values**, those whose syntax
   differs, rather than every form of the probe, which runs them all.
 
@@ -223,9 +291,11 @@ None.
 
 - `src/aliasgate/detectors/rules.py`: `names_secret`, the text scan, `detect_keyed`, the
   identical spans.
+- `src/aliasgate/engine.py`: the spans a secret covers stay entities (decision 5).
 - `tools/leak_probe.py`: candidates `secret-named-in-text` and `secret-under-a-key`,
   `SECRET_KEYS`.
-- `tests/detectors/test_rules.py`, `tests/proxy/test_app_named_secrets.py` (new).
+- `tests/detectors/test_rules.py`, `tests/test_engine.py`, `tests/proxy/test_app_named_secrets.py`
+  (new).
 - `docs/usage.md` (§6.1), `docs/architecture.md` (§3.2, §10), `docs/threat-model.md` (residual
   risk 1), `docs/plan/backlog.md` (§9), `docs/plan/README.md`, `README.md`, `CHANGELOG.md`.
 

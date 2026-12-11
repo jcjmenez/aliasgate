@@ -41,9 +41,10 @@ change the configuration or the command line.
   `Authorization: Token …`, `?api_key=…` in a query, `--password=…`, an OAuth answer's
   `access_token`, and `{"client_secret": "…"}` or `{"apiKey": "…"}` in tool-call arguments, tool
   inputs, input examples and metadata. The value is now replaced as a `SECRET` and the name stays.
-  A placeholder (`${DB_PASSWORD}`, `<password>`, `***`) and a value that itself names a secret
-  (`{"password": "password"}`) are not replaced, and in code an unquoted value of letters only,
-  such as a type or a variable (`token: str`), is not either.
+  A placeholder (`${DB_PASSWORD}`, `<password>`, `***`) and a value that is itself the name of a
+  secret (`{"password": "password"}`) are not replaced, and in code an unquoted value of letters
+  only, such as a type or a variable (`token: str`), is not either. A name or an address inside
+  such a value is still replaced wherever else it appears.
 
 ### Changed
 
@@ -65,7 +66,9 @@ change the configuration or the command line.
 - After an `Authorization` name, `Bearer` credentials shorter than 16 characters are replaced too,
   and in a URL query the value of `token=`, `api_key=` or another name of a secret is replaced
   (`https://example.com/reset?token=abc123`). A word under such a name is replaced wherever it
-  appears in the request (`{"password": "admin"}` replaces every `admin`).
+  appears in the request (`{"password": "admin"}` replaces every `admin`); when the request also
+  holds it where the gateway does not replace values, such as a role or a type
+  (`{"password": "user"}` with `"role": "user"`), it fails with `500 leak_audit_failed`.
 
 ### Added
 

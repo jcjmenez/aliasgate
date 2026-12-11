@@ -485,14 +485,21 @@ The forms each rule recognises:
   an object key that names one, in tool-call arguments, tool inputs, input examples and metadata,
   the whole value is replaced (`{"client_secret": "…"}`). The name stays; after `Authorization`
   only the credentials after the scheme word are replaced (`Authorization: Token <token>`, also a
-  short `Bearer` one). Not replaced: a placeholder (`${DB_PASSWORD}`, `<password>`, `***`,
-  `hf_...`, `null`), a value that itself names a secret (`{"password": "password"}`, so a tool
-  whose schema has a `password` property does not fail the audit), and a path under `pwd`. A word
-  that is a password is replaced wherever it appears (`{"password": "admin"}` replaces every
-  `admin`). Still sent as written: an unquoted value of letters only (`DB_PASSWORD=postgres`) or
-  a number, a value after a space (`--password value`, `the password is …`), a passphrase without
-  quotes in YAML or INI, other names (`pass`, `auth`, `credentials`, `githubToken`, Spanish
-  names), Ruby's `=>` and Go's `:=`, and the values of a tool schema.
+  short `Bearer` one). A connection string written in code is read too
+  (`"…;PWD={Zq7v;Px3L}"`), but not a format field (`f"token: {token_name}"`). Not replaced: a
+  placeholder (`${DB_PASSWORD}`, `<password>`, `***`, `hf_...`, `null`), a value that is itself
+  the exact name of a secret (`{"password": "password"}`, so a tool whose schema has a `password`
+  property does not fail the audit; `mysecretpassword` is replaced), and a path under `pwd`. A
+  word that is a password is replaced wherever it appears (`{"password": "admin"}` replaces every
+  `admin`), and when the request also holds it where the gateway does not replace values, such as
+  a role or a type (`{"password": "user"}` with `"role": "user"`), it fails with
+  `500 leak_audit_failed`, and so does every later request that sends that tool call again.
+  Still sent as written: an unquoted value of letters only (`DB_PASSWORD=postgres`) or a number,
+  the part of an unquoted value after a `&`, a `,`, a quote, a bracket or a parenthesis, an
+  unquoted value right before a `(` (`password=Zq7vPx3L(2024)`), a value after a space
+  (`--password value`, `the password is …`), a passphrase without quotes in YAML or INI, other
+  names (`pass`, `auth`, `credentials`, `githubToken`, `password1`, `MYSQL_PWD`, Spanish names),
+  Ruby's `=>` and Go's `:=`, and the values of a tool schema.
 - **URL**, when enabled, is replaced whole, together with everything that overlaps it: an
   email, a token or credentials inside it, a dictionary term inside it, and a value that starts
   inside it and goes on after it, such as a card or a phone number written with spaces after

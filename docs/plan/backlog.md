@@ -281,7 +281,11 @@ prototype forwards none. Still open after it:
     passphrase without quotes;
   - names outside slice 43's list: `pass`, `auth`, `credentials`, other `*_key` and `*token`
     names (`githubToken`), and Spanish names (`contraseña`, `clave`);
-  - a value that itself names a secret (`password: password`);
+  - a value that is itself the exact name of a secret (`password: password`);
+  - names the security review listed: Django's `password1` and `password2`, `API_KEY_2`,
+    `secret_key_base`, `MYSQL_PWD`, and plural keys holding lists (`{"passwords": [...]}`);
+  - the part of an unquoted value after a `&`, a `,` or a bracket, and `$NAME` under a key, which
+    is read as a shell variable although JSON data is never expanded;
   - Ruby's `=>` and Go's `:=`;
   - the `default`, `examples`, `enum` and `const` of a tool schema property named like a secret.
 - `Bearer` credentials shorter than 16 characters (RFC 6750's own example has 15) without an
