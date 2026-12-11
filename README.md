@@ -128,6 +128,7 @@ regulation. Read the [threat model](https://github.com/jcjmenez/aliasgate/blob/m
 | 40 | Only provider headers reach the provider | done |
 | 41 | Citations and audio transcripts of earlier answers never reach the provider | done |
 | 42 | Keys of common providers, passwords in URLs and Authorization credentials | done |
+| 43 | A password, a key or a token under a name that names it | planned |
 
 ## Development
 
