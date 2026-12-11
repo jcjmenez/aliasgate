@@ -172,6 +172,25 @@ replaces it wherever it appears, a word or a default one included. The credentia
 (16 characters or more) and after `Basic` (base64 of `user:password`) are found with the word before
 them, and only the credentials are the span: a rule may take one group of its pattern as the value.
 
+A value is also a `SECRET` by the name it is written under (slice 43). A name names a secret
+(`names_secret`) when its words, split as a key's above and joined, end in `password`, `passwd`,
+`passphrase` or `secret`; in `key` after `api`, `access`, `secret`, `private`, `signing`,
+`encryption` or `master`; in `token` after `access`, `refresh`, `auth`, `api`, `bearer`,
+`session`, `id`, `oauth`, `bot` or `user`; or in `authorization`; or are `pwd` or `token`; and
+when it is written in capitals and ends in `_TOKEN`. So `DB_PASSWORD`, `client_secret`,
+`x-api-key`, `access_token` and `GITHUB_TOKEN` name one, and `max_tokens`, `unk_token` and
+`public_key` do not. In a text, the rules read a field: such a name, then `=` or `:`, then a value
+between quotes on one line (a backslash escapes, a doubled quote stands for itself), between the
+braces of an ODBC value, or unquoted up to whitespace or punctuation; and an XML element so named.
+An unquoted value counts only when it holds a digit or a symbol: letters, `_`, `-` and `.` alone,
+a number, or a name that is called or indexed read as code, data or prose (`token: str`,
+`token = self.get_token()`, `'token': 3291`). Through `detect_keyed`, a value whose key names a
+secret is one whole, whatever its shape. After an `Authorization` name only the credentials after
+the scheme word are the secret, so a `Bearer` credential there has no minimum length. In both, a
+placeholder (`${VAR}`, `<password>`, `***`, `hf_...`, `null`), a value that itself names a secret
+or repeats its name (`{"password": "password"}`, which would otherwise fail the audit on a schema
+property of that name), and a path under `pwd` (the shell's working directory) are not secrets.
+
 Phone numbers are read with the matcher of `phonenumbers`, in the regions of `phone_regions`:
 grouped as the region writes them, or valid and written with an international prefix. A match
 starts at its first sign or digit: the rules leave out the space the matcher keeps after a slash
@@ -1195,4 +1214,5 @@ base URLs may carry a base path (§7).
 | The upstream client keeps no cookies (slice 40) | httpx's cookie persistence, the default of a client | One client serves every user, so a cookie a provider set on one user's answer (a CDN cookie) went with every later request, and the provider could link users with separate keys. |
 | Forward only the request headers on an allow list, plus the names the configuration adds (slice 40) | Forwarding every header but the hop-by-hop ones; a list of headers to block | The gateway runs behind an authenticating proxy, which adds the user's cookie, email, name, address and access token to every request: all 18 such headers tried reached both providers. A block list leaks the headers of every proxy nobody listed. |
 | A URL's password is a `SECRET` up to the last `@` of its run, and the `EMAIL` it forms with the host is dropped (slice 42) | A URL parser's userinfo, which ends at the first `/`, `?` or `#`; the email rule alone | People paste a failing connection URL to ask why it fails, often with a `#` or `/` written unescaped in the password, which a parser would cut. The email rule missed every host without a dot (`localhost`, a container's name) and took the host with the password. |
+| A value is a `SECRET` by the name of its field in a text or by its key: the names of passwords, secrets, the listed keys and tokens, `pwd`, `Authorization` and capitals ending in `_TOKEN`; an unquoted value only with a digit or a symbol; never a placeholder or a value that names a secret (slice 43) | Every value after a name; any `*_key` or `*token`; `pass`, `auth`, `credentials` and Spanish names; a value that names a secret is one too | The reproduction forwarded 120 of 120 named and 714 of 714 keyed requests, the prototype none. In code, an unquoted value after `password:` or `token =` is a type, a docstring or a variable: 354 spans in third-party code, 21 with the filter, and propagation would replace `str` or `The` everywhere. Any `*_key` added 59 spans and any `*token` 101, the special tokens of tokenizers (`unk_token="[UNK]"`). A tool whose schema names a property `password` would fail the audit whenever a call sent the word as the value. |
 | A base path in `base_url`, followed by the request path unchanged | Rewriting paths per route, or one upstream URL per endpoint | One prefix covers the known case (Azure OpenAI's `/openai`), and `{base_url}{path}` can be checked at start-up. Per-route rewriting would be a second routing table to get wrong. |

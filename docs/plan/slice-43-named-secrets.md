@@ -87,10 +87,12 @@ These follow from the decisions above or from the existing contracts. They are b
   the quote that closes a quoted name, optional spaces or tabs, `=` or `:`, and optional spaces
   or tabs. Then the value:
   - between `"` or `'`, on one line. A backslash escapes the next character (JSON, shells), and
-    the quote written twice stands for itself (ADO.NET). An unclosed quote gives no value.
+    the quote written twice stands for itself (ADO.NET). A quote that is not closed on its line
+    is read as unquoted after it (changed while implementing, below).
   - between `{` and the next `}`, when the braces hold no line break and the `}` is followed by
     `;`, a line break or the end of the text (an ODBC value). Format fields (`{token_name}`) and
-    dictionaries (`token = {"a": …}`) are not.
+    dictionaries (`token = {"a": …}`) are not. A brace with no `}` after it is read as unquoted
+    after it.
   - otherwise unquoted: up to the first whitespace, `;`, `&`, `,`, quote, angle bracket, backtick,
     bracket, brace or parenthesis, less any `.`, `,`, `:` or `;` that ends it (decision 2 says
     when it counts). A `!` or `?` at the end stays part of the value.
@@ -114,9 +116,9 @@ These follow from the decisions above or from the existing contracts. They are b
 - **The keys are those of slice 35.** `RuleDetector.detect_keyed(text, key)` adds the value's
   secret to what it reports. No dialect, engine or proxy change: the dialects already report the
   key of every value inside an object (`Slot.key`), and the engine already calls `detect_keyed`.
-- **The scan is linear.** It goes on after each value it reports and after each unquoted run.
-  It finds an unquoted run's end once, and a closing brace once for all the values before it. It
-  stops looking for a brace when none is left.
+- **The scan is linear.** It goes on after each value it reports and after each unquoted run, so
+  each character is in one run. It finds a closing brace once for all the values before it, and
+  stops looking for one when none is left.
 - **A value two rules report is reported once.** `Authorization: Bearer …` gives the same span
   through the `Bearer` rule and through the name, and `GITHUB_TOKEN=ghp_…` through the prefix and
   the name. Identical spans are reported once, and the order stays `(start, end)` as today.
@@ -187,7 +189,31 @@ decision 4. The property tests of `tests/detectors/test_rules.py`, `tests/test_e
 
 ## Decisions made while implementing
 
-None yet.
+None changes a decision taken with the maintainer. Recorded for the pull request:
+
+- **A quote or a brace that is never closed is read as unquoted after it.** The spec first said
+  it gave no value. A text cut short (a truncated log line or tool output,
+  `password="Zq7vPx3Lm9Kd`) would then send the value. Read unquoted, it is found when it holds a
+  digit or a symbol, and `password = """` still gives nothing.
+- **The secret under a key is added inside `_detect`.** `detect_keyed` passes the key to the
+  private detection, so the value goes through the same deduplication and, with `URL` enabled,
+  the same filtering of spans inside a URL as every other span.
+- **No cache for the end of an unquoted run.** The prototype kept the end of the last run.
+  Coverage showed it was never reused, because the search already goes on after each run.
+- **A `!` or a `?` at the end stays in an unquoted value.** Only `.`, `,`, `:` and `;` end a
+  sentence there, so `DB_PASSWORD=s3cr3t!` keeps its `!`.
+- **More tests than listed.**
+  - `test_a_value_that_names_a_secret_is_not_one_under_a_key`,
+    `test_an_authorization_key_gives_the_credentials_without_the_scheme` and
+    `test_secrets_under_a_key_are_not_reported_when_secrets_are_disabled`;
+  - XML forms in the placeholder and "names a secret" tests;
+  - `test_an_empty_or_unclosed_value_gives_nothing`, in place of
+    `test_an_unclosed_quote_or_brace_gives_no_value`: `password="` alone gives nothing, and
+    `password="Zq7v…` gives the value (above).
+- **The unquoted property excludes code-like values**, a name after an operator included:
+  Hypothesis found `+A`, which decision 2 skips.
+- **The gateway test sends nine of the text forms and four keyed values**, those whose syntax
+  differs, rather than every form of the probe, which runs them all.
 
 ## Dependencies to add
 
@@ -342,7 +368,7 @@ Approved by the maintainer on 2026-12-11, after the stress run:
 - `test_a_value_that_names_a_secret_is_not_one`: `password: password`, `{"secret": "SECRET"}`,
   `"api_key": "api key"`, `token=TOKEN`.
 - `test_a_path_under_pwd_is_not_a_secret`: `PWD=/home/app`, `~/x`, `C:\x`. `Pwd=Zq7v…;` is one.
-- `test_an_unclosed_quote_or_brace_gives_no_value`.
+- `test_an_unclosed_quote_or_brace_gives_no_value` (changed while implementing, above).
 - `test_a_value_under_a_key_that_names_a_secret_is_one`: `detect_keyed` with each value of the
   probe under `password`, `apiKey` and `client_secret`, a number, a value with spaces around it
   (trimmed), and `Authorization` with `Token …`.

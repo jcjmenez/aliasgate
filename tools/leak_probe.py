@@ -813,6 +813,51 @@ def _candidates() -> tuple[Candidate, ...]:
             ),
             keys=("note", "Authorization"),
         ),
+        Candidate(
+            "secret-named-in-text",
+            "a password, key or token after the name of its field in a text: a connection "
+            "string, an environment line, YAML, INI, JSON text, a header, a query, a command",
+            (
+                Form("ado-net", _ADO + "Password=" + _PASSWORD + ";", _PW),
+                Form("ado-net-quoted", _ADO + "Password='" + _PASSWORD + "';", _PW),
+                Form("odbc", "Driver={PostgreSQL};Server=db;Uid=app;Pwd=" + _PASSWORD + ";", _PW),
+                Form("env", "DB_HOST=db.example.com\nDB_PASSWORD=" + _PASSWORD + "\n", _PW),
+                Form("env-quoted", 'export API_KEY="' + _HEX + '"', _HEX_PW),
+                Form("yaml", "database:\n  user: app\n  password: " + _PASSWORD + "\n", _PW),
+                Form("ini", "[db]\nhost = db.example.com\npassword = " + _PASSWORD + "\n", _PW),
+                Form("json-text", '{"user": "app", "password": "' + _PASSWORD + '"}', _PW),
+                Form("authorization-token", "Authorization: Token " + _HEX, _HEX_PW),
+                Form("api-key-header", "X-API-Key: " + _HEX, _HEX_PW),
+                Form("oauth-answer", _OAUTH, _HEX_PW),
+                Form("query", "GET /v1/items?page=2&api_key=" + _HEX + "&q=x", _HEX_PW),
+                Form("cli", "mysql -h db.example.com -u app --password=" + _PASSWORD, _PW),
+                Form("python", 'connect(host="db", user="app", password="' + _PASSWORD + '")', _PW),
+                Form("xml", "<user>app</user><password>" + _PASSWORD + "</password>", _PW),
+                Form(
+                    "url-control",
+                    _url("postgres", _PASSWORD, "db.example.com/app"),
+                    _PW,
+                    control=True,
+                ),
+                Form("token-control", "OPENAI_API_KEY=" + _token(""), _TOKEN, control=True),
+            ),
+        ),
+        Candidate(
+            "secret-under-a-key",
+            "a password, key or token as the value of an object key that names it",
+            (
+                Form("mixed", _PASSWORD, _PW),
+                Form("short", "Kd9" + "xP2q", ("kd9xp2q",)),
+                Form("letters", "tangerine" + "harbor", ("tangerineharbor",)),
+                Form("passphrase", "violet tangerine harbor 42", ("violettangerineharbor",)),
+                Form("hex", _HEX, _HEX_PW),
+                Form("uuid", "3f2b9c1e-7a4d-4e8b-9c2f-1a2b3c4d5e6f", ("3f2b9c1e7a4d4e8b",)),
+                Form("token-control", _token(""), _TOKEN, control=True),
+            ),
+            places=OBJECT_PLACES,
+            keys=SECRET_KEYS,
+            shapes=("flat", "nested"),
+        ),
     )
 
 
@@ -858,6 +903,18 @@ def _url(scheme: str, password: str, rest: str) -> str:
 
 def _basic() -> str:
     return base64.b64encode(b"deploy:" + _PASSWORD.encode()).decode()
+
+
+_ADO = "Server=db.example.com;Database=app;User Id=app;"
+# Forty hexadecimal digits, the shape of a Django REST framework token.
+_HEX = "9f3c" * 10
+_HEX_PW = ("9f3c9f3c9f3c",)
+_OAUTH = json.dumps({"access_token": _HEX, "token_type": "Bearer", "expires_in": 3600})
+SECRET_KEYS = (
+    "password", "db_password", "adminPassword", "DB_PASSWORD", "passwd", "pwd", "api_key",
+    "apiKey", "x-api-key", "client_secret", "secret", "access_token", "refresh_token", "token",
+    "auth_token", "private_key", "secret_access_key",
+)  # fmt: skip
 
 
 _BASIC = (_basic()[:16].casefold(),)

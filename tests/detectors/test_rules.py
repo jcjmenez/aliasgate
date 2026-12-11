@@ -17,6 +17,7 @@ from aliasgate.detectors.rules import (
     DEFAULT_RULE_TYPES,
     RuleDetector,
     _national_lengths,
+    names_secret,
     names_ssn,
 )
 from aliasgate.resolve import resolve_overlaps
@@ -401,6 +402,18 @@ def test_detect_is_deterministic() -> None:
         ("SECRET", "Basic " + "A" * 100_000 + "==="),
         ("SECRET", "glpat-" + "a" * 20 + ".a" * 50_000),
         ("SECRET", "AIza" * 25_000),
+        # Slice 43: sized so that looking for the end of a value again from each name, which is
+        # quadratic, takes over 15 s locally.
+        ("SECRET", "password=" * 30_000),
+        ("SECRET", "token=x(" * 30_000),
+        ("SECRET", "password={" * 300_000),
+        ("SECRET", "password={a}b" * 30_000),
+        ("SECRET", 'password="' * 30_000),
+        ("SECRET", '"password": "' * 20_000),
+        ("SECRET", ("password=" + "'" * 3) * 25_000),
+        ("SECRET", "Authorization: Token " * 15_000),
+        ("SECRET", "<password>a" * 30_000),
+        ("SECRET", "token: a1 " * 30_000),
         ("URL", "http://" * 15_000),
     ],
     ids=lambda value: value if len(value) < 20 else repr(value[:6]),
@@ -762,7 +775,8 @@ def test_detect_keyed_holds_every_span_of_detect_and_no_more_under_other_keys(
     plain = DETECTOR.detect(text)
     keyed = DETECTOR.detect_keyed(text, key)
     assert set(plain) <= set(keyed)
-    if not names_ssn(key):
+    # Since slice 43 a key that names a secret adds its value (approved by the maintainer).
+    if not names_ssn(key) and not names_secret(key):
         assert keyed == plain
 
 
@@ -798,7 +812,8 @@ def test_rule_spans_inside_a_url_are_dropped_when_url_is_enabled(url: str) -> No
 
 def test_email_inside_a_url_is_an_email_when_url_is_disabled() -> None:
     text = "See https://example.com/reset?user=juan.perez@example.com&token=abc123 now"
-    assert _found(DETECTOR, text) == ["juan.perez@example.com"]
+    # Since slice 43 (decision 4, approved by the maintainer) the query's token is a secret.
+    assert _found(DETECTOR, text) == ["juan.perez@example.com", "abc123"]
 
 
 def test_value_that_only_partly_overlaps_a_url_still_wins_the_overlap() -> None:
@@ -1687,8 +1702,9 @@ def test_bearer_credentials_are_a_secret_without_the_scheme(template: str, token
 @pytest.mark.parametrize(
     "text",
     [
-        # RFC 6750's example token, 15 characters.
-        "Authorization: Bearer " + "mF_9.B5f-4.1JqM",
+        # RFC 6750's example token, 15 characters. After an Authorization name it is a secret
+        # since slice 43 (decision 4, approved by the maintainer).
+        "Bearer " + "mF_9.B5f-4.1JqM",
         "Use Bearer authentication for the API.",
         "Bearer bonds pay their holder.",
         "Bearer " + "Ab1x" * 3 + "abc.",
@@ -1912,3 +1928,306 @@ def test_provider_key_with_any_body_is_one_secret(
     body = data.draw(st.text(st.sampled_from(alphabet), min_size=minimum, max_size=minimum + 40))
     text = f"Key: {prefix}{body} ok"
     assert _only_secret(text, 5, 5 + len(prefix) + len(body))
+
+
+# Slice 43: a password, a key or a token under a name that names it ----------------------------
+
+# Forty hexadecimal digits, the shape of a Django REST framework token.
+_HEX = "9f3c" * 10
+_BACKSLASH = chr(92)
+_ELLIPSIS = chr(0x2026)
+
+SECRET_NAMES = [
+    "password", "Password", "PASSWORD", "db_password", "DB_PASSWORD", "adminPassword",
+    "admin-password", "passwd", "passphrase", "secret", "client_secret", "clientSecret",
+    "webhook_secret", "api_key", "apiKey", "APIKey", "apikey", "x-api-key", "X-API-Key",
+    "access_key", "secret_key", "AWS_SECRET_ACCESS_KEY", "secretAccessKey", "private_key",
+    "signing_key", "encryption_key", "master_key", "token", "Token", "TOKEN", "access_token",
+    "accessToken", "refresh_token", "refreshToken", "auth_token", "X-Auth-Token", "api_token",
+    "bearer_token", "session_token", "id_token", "oauth_token", "bot_token", "SLACK_BOT_TOKEN",
+    "user_token", "GITHUB_TOKEN", "NPM_TOKEN", "VAULT_TOKEN", "CI_JOB_TOKEN", "pwd", "PWD", "Pwd",
+    "authorization", "Authorization", "Proxy-Authorization", "S3_SECRET",
+]  # fmt: skip
+NOT_SECRET_NAMES = [
+    "max_tokens", "tokens", "tokenizer", "token_type", "unk_token", "page_token", "NextToken",
+    "password_hint", "passwordLength", "public_key", "sort_key", "key", "primary_key", "pass",
+    "bypass", "auth", "credentials", "OLDPWD", "cwd", "contrase" + chr(0xF1) + "a", "secretary",
+    "secrets_dir", "githubToken", "name", "",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("name", SECRET_NAMES)
+def test_names_that_name_a_secret(name: str) -> None:
+    assert names_secret(name)
+
+
+@pytest.mark.parametrize("name", NOT_SECRET_NAMES)
+def test_names_that_name_no_secret(name: str) -> None:
+    assert not names_secret(name)
+
+
+NAMED_IN_TEXT = [
+    ("Server=db.example.com;Database=app;User Id=app;Password=" + _PASSWORD + ";", _PASSWORD),
+    ("Server=db;Password='" + _PASSWORD + "';", _PASSWORD),
+    ('Server=db;Password="' + _PASSWORD + '";', _PASSWORD),
+    # ADO.NET writes the enclosing quote twice inside the value.
+    ("Server=db;Password='Zq7v''Px3L';", "Zq7v''Px3L"),
+    ("Driver={PostgreSQL};Server=db;Uid=app;Pwd=" + _PASSWORD + ";", _PASSWORD),
+    ("Driver={PostgreSQL};Uid=app;Pwd={Zq7v;Px3L};", "Zq7v;Px3L"),
+    ("Driver={PostgreSQL};Uid=app;Pwd={" + _PASSWORD + "}", _PASSWORD),
+    ("Uid=app;Pwd={" + _PASSWORD + "}\nnext", _PASSWORD),
+    ("DB_HOST=db.example.com\nDB_PASSWORD=" + _PASSWORD + "\n", _PASSWORD),
+    ('export API_KEY="' + _HEX + '"', _HEX),
+    ("database:\n  user: app\n  password: " + _PASSWORD + "\n", _PASSWORD),
+    ("[db]\nhost = db.example.com\npassword = " + _PASSWORD + "\n", _PASSWORD),
+    ('{"user": "app", "password": "' + _PASSWORD + '"}', _PASSWORD),
+    ('{"password": "Zq7v' + _BACKSLASH + '"Px3L"}', "Zq7v" + _BACKSLASH + '"Px3L'),
+    ("X-API-Key: " + _HEX, _HEX),
+    ('{"access_token": "' + _HEX + '", "token_type": "Bearer", "expires_in": 3600}', _HEX),
+    ("GET /v1/items?page=2&api_key=" + _HEX + "&q=x", _HEX),
+    ("mysql -h db.example.com -u app --password=" + _PASSWORD, _PASSWORD),
+    ('connect(host="db", user="app", password="' + _PASSWORD + '")', _PASSWORD),
+    ("<user>app</user><password>" + _PASSWORD + "</password>", _PASSWORD),
+    ("It fails with password=" + _PASSWORD + ".", _PASSWORD),
+    ("PASSWORD = " + _PASSWORD, _PASSWORD),
+    ("password : " + _PASSWORD, _PASSWORD),
+    ("password=Zq7vPx3L!", "Zq7vPx3L!"),
+    ("token=" + _HEX, _HEX),
+    ("GITHUB_TOKEN=" + _HEX, _HEX),
+    # An unclosed quote: the value is read as if it had none.
+    ('password="' + _PASSWORD, _PASSWORD),
+    ("Uid=app;Pwd={" + _PASSWORD, _PASSWORD),
+]
+
+
+@pytest.mark.parametrize(("text", "value"), NAMED_IN_TEXT)
+def test_a_field_in_a_text_gives_its_value(text: str, value: str) -> None:
+    assert _found(DETECTOR, text, "SECRET") == [value]
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        ("Authorization: Token " + _HEX, _HEX),
+        ("authorization: token " + _HEX, _HEX),
+        ("Authorization: ApiKey " + _HEX, _HEX),
+        # RFC 6750's example token, 15 characters (decision 4).
+        ("Authorization: Bearer " + "mF_9.B5f-4.1JqM", "mF_9.B5f-4.1JqM"),
+        ("Proxy-Authorization: Token " + _HEX, _HEX),
+        ('{"Authorization": "Token ' + _HEX + '"}', _HEX),
+        ("Authorization: " + _HEX, _HEX),
+    ],
+)
+def test_an_authorization_name_gives_the_credentials_without_the_scheme(
+    text: str, value: str
+) -> None:
+    assert _found(DETECTOR, text, "SECRET") == [value]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "token: str",
+        "password: The password to use.",
+        "token = self.get_token()",
+        "token = b64encode(raw)",
+        "password=password",
+        "password: Optional[str] = None",
+        "Token: Keyword.Type",
+        "Cache for the token: re-exchanging is slow.",
+        "{'token': 3291, 'token_str': 'x'}",
+        "DB_PASSWORD=postgres",
+        "If `token=True` the saved token is sent.",
+        "token = -index",
+        '"Authorization": "Bearer"',
+        "Authorization: Bearer",
+    ],
+)
+def test_a_code_like_unquoted_value_is_not_a_secret(text: str) -> None:
+    assert _found(DETECTOR, text, "SECRET") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'f"token: {token_name}."',
+        'token = {\n    "a": 1}',
+        "password={a1}b",
+        'print(f"password={password!r}")',
+    ],
+)
+def test_braces_that_are_no_odbc_value_give_nothing(text: str) -> None:
+    assert _found(DETECTOR, text, "SECRET") == []
+
+
+PLACEHOLDERS = [
+    "********", "xxxx", "<password>", "<user>:<password>", "hf_...", "sk-" + _ELLIPSIS,
+    "abc***", "${DB_PASSWORD}", "{{ vault_password }}", "$DB_PASSWORD", "$1", "$@",
+    "$(cat /run/secrets/db)", "%DB_PASSWORD%", "{password}", "%(password)s", "null", "None",
+    "nil", "TRUE", "false", "undefined", "REDACTED",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("value", PLACEHOLDERS)
+def test_a_placeholder_is_not_a_secret(value: str) -> None:
+    assert _found(DETECTOR, f'password: "{value}"', "SECRET") == []
+    assert _found(DETECTOR, f"password={value}", "SECRET") == []
+    assert _found(DETECTOR, f"<password>{value}</password>", "SECRET") == []
+    assert _keyed(DETECTOR, value, "password", "SECRET") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'password: "password"',
+        '{"secret": "SECRET"}',
+        '"api_key": "api key"',
+        '"token": "Token"',
+        '"S3_SECRET": "s3_secret"',
+        "<password>password</password>",
+    ],
+)
+def test_a_value_that_names_a_secret_is_not_one(text: str) -> None:
+    assert _found(DETECTOR, text, "SECRET") == []
+
+
+@pytest.mark.parametrize(
+    ("value", "key"),
+    [
+        ("password", "password"),
+        ("SECRET", "client_secret"),
+        ("api key", "apiKey"),
+        ("access_token", "token"),
+        ("s3_secret", "S3_SECRET"),
+    ],
+)
+def test_a_value_that_names_a_secret_is_not_one_under_a_key(value: str, key: str) -> None:
+    assert _keyed(DETECTOR, value, key, "SECRET") == []
+
+
+@pytest.mark.parametrize("path", ["/home/app", "~/projects", "C:" + _BACKSLASH + "Users"])
+def test_a_path_under_pwd_is_not_a_secret(path: str) -> None:
+    assert _found(DETECTOR, f"PWD={path}", "SECRET") == []
+    assert _keyed(DETECTOR, path, "pwd", "SECRET") == []
+    assert _found(DETECTOR, f"Pwd={_PASSWORD};", "SECRET") == [_PASSWORD]
+
+
+@pytest.mark.parametrize("text", ['password="', "password='", "Pwd={", 'password=""', "Pwd={}"])
+def test_an_empty_or_unclosed_value_gives_nothing(text: str) -> None:
+    assert _found(DETECTOR, text, "SECRET") == []
+
+
+KEYED_VALUES = [
+    _PASSWORD,
+    "Kd9" + "xP2q",
+    "tangerine" + "harbor",
+    "violet tangerine harbor 42",
+    _HEX,
+    "3f2b9c1e-7a4d-4e8b-9c2f-1a2b3c4d5e6f",
+    "12345678",
+]
+
+
+@pytest.mark.parametrize("key", ["password", "apiKey", "client_secret", "GITHUB_TOKEN"])
+@pytest.mark.parametrize("value", KEYED_VALUES)
+def test_a_value_under_a_key_that_names_a_secret_is_one(value: str, key: str) -> None:
+    assert _keyed(DETECTOR, value, key, "SECRET") == [value]
+    assert _keyed(DETECTOR, f"  {value}\n", key, "SECRET") == [value]
+
+
+@pytest.mark.parametrize("key", ["note", "max_tokens", "public_key", "token_type"])
+@pytest.mark.parametrize("value", KEYED_VALUES)
+def test_a_value_under_a_key_that_names_no_secret_is_not_one(value: str, key: str) -> None:
+    assert _keyed(DETECTOR, value, key, "SECRET") == []
+
+
+@pytest.mark.parametrize(
+    ("value", "secret"),
+    [
+        ("Token " + _HEX, _HEX),
+        ("Bearer " + "mF_9.B5f-4.1JqM", "mF_9.B5f-4.1JqM"),
+        (_HEX, _HEX),
+    ],
+)
+def test_an_authorization_key_gives_the_credentials_without_the_scheme(
+    value: str, secret: str
+) -> None:
+    assert _keyed(DETECTOR, value, "Authorization", "SECRET") == [secret]
+    assert _keyed(DETECTOR, "Bearer", "Authorization", "SECRET") == []
+
+
+def test_secrets_under_a_key_are_not_reported_when_secrets_are_disabled() -> None:
+    detector = RuleDetector(enabled_types={"EMAIL"}, phone_regions=())
+    assert detector.detect_keyed(_PASSWORD, "password") == []
+    assert detector.detect("Password=" + _PASSWORD + ";") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Authorization: Bearer " + _BEARER,
+        "GITHUB_TOKEN=" + "gh" + "p_" + "a1B2" * 9,
+        'export OPENAI_API_KEY="' + "sk-" + "proj_" + "Ab1-" * 6 + '"',
+    ],
+)
+def test_a_value_found_twice_is_reported_once(text: str) -> None:
+    assert len(_secret_offsets(text)) == 1
+
+
+# The characters an unquoted value may hold, but `_`, `-` and `.`, which alone read as a name.
+_UNQUOTED_SYMBOLS = "!#*+/=?@^|~:0123456789"
+_UNQUOTED = string.ascii_letters + "_-." + _UNQUOTED_SYMBOLS
+
+
+@given(st.text(st.sampled_from(_UNQUOTED), min_size=1, max_size=40))
+def test_a_password_of_any_characters_after_its_name_is_one_secret(value: str) -> None:
+    assume(any(char in _UNQUOTED_SYMBOLS for char in value))
+    assume(len(set(value)) > 1 and value[-1] not in ".:")
+    assume("..." not in value and "***" not in value)
+    # Not code-like: a name after an optional operator, or a number.
+    assume(re.fullmatch(r"[-+!~*&]?[A-Za-z_.-]+|[-+]?[0-9]+(?:\.[0-9]+)?", value) is None)
+    text = "Server=db;Password=" + value + ";"
+    start = text.index(";Password=") + len(";Password=")
+    assert _only_secret(text, start, start + len(value))
+
+
+_NOT_PLACEHOLDER_WORDS = {"null", "none", "nil", "true", "false", "undefined", "redacted"}
+
+
+def _placeholder_free(value: str) -> bool:
+    """A value none of whose characters or words could make it read as a placeholder."""
+    return (
+        value == value.strip()
+        and len(set(value)) > 1
+        and not any(mark in value for mark in ("$", "%", "<", ">", "{", "}", _ELLIPSIS))
+        and "..." not in value
+        and "***" not in value
+        and value.casefold() not in _NOT_PLACEHOLDER_WORDS
+        and not names_secret(value)
+    )
+
+
+@given(st.text(st.characters(codec="utf-8", exclude_characters='"\\\n'), min_size=1))
+def test_any_quoted_value_after_a_secret_name_is_one_secret(value: str) -> None:
+    assume(_placeholder_free(value) and value.casefold() != "password")
+    prefix = '{"password": "'
+    text = prefix + value + '"}'
+    assert _only_secret(text, len(prefix), len(prefix) + len(value))
+
+
+@given(
+    st.text(st.characters(codec="utf-8"), min_size=1),
+    st.sampled_from(
+        [name for name in SECRET_NAMES if "authorization" not in name.lower()] + ["db_password"]
+    ),
+)
+def test_any_value_under_a_secret_key_is_one_secret(value: str, key: str) -> None:
+    assume(_placeholder_free(value) and value.casefold() != key.casefold())
+    assume(key.lower() != "pwd" or not value.startswith(("/", "~")))
+    assume(re.match(r"[A-Za-z]:\\", value) is None)
+    offsets = [
+        (span.start, span.end)
+        for span in DETECTOR.detect_keyed(value, key)
+        if span.entity_type == "SECRET"
+    ]
+    assert (0, len(value)) in offsets

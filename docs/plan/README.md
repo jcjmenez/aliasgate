@@ -54,7 +54,7 @@ Read [AGENTS.md](../../AGENTS.md) first. Its rules apply to every slice.
 | 40 | [slice-40-forwarded-headers.md](slice-40-forwarded-headers.md) | Only provider headers reach the provider | 39 | done |
 | 41 | [slice-41-citations.md](slice-41-citations.md) | Citations and audio transcripts of earlier answers never reach the provider | 40 | done |
 | 42 | [slice-42-common-credentials.md](slice-42-common-credentials.md) | Keys of common providers, passwords in URLs and Authorization credentials | 41 | done |
-| 43 | [slice-43-named-secrets.md](slice-43-named-secrets.md) | A password, a key or a token under a name that names it | 42 | planned |
+| 43 | [slice-43-named-secrets.md](slice-43-named-secrets.md) | A password, a key or a token under a name that names it | 42 | done |
 
 Slices 02 and 03 can be done in either order. Slices 09 and 11 can be done any time after 04.
 The first usable end-to-end product exists after slice 06; the first one worth deploying, after

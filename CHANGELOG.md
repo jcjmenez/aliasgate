@@ -35,6 +35,15 @@ change the configuration or the command line.
   password that holds an `@`, a `/`, a `?` or a `#` is replaced together with a host that has a
   dot and with an address the URL holds after its host, and a password is replaced wherever it
   appears, as any detected value (`postgres://postgres:postgres@…` replaces every `postgres`).
+- A password, a key or a token reached the provider when only the name it was written under said
+  what it was: `Password=…;` or `Pwd={…};` in a connection string, `DB_PASSWORD=…` in an
+  environment file, `password: …` in YAML, `"password": "…"` in a JSON text, `X-API-Key: …`,
+  `Authorization: Token …`, `?api_key=…` in a query, `--password=…`, an OAuth answer's
+  `access_token`, and `{"client_secret": "…"}` or `{"apiKey": "…"}` in tool-call arguments, tool
+  inputs, input examples and metadata. The value is now replaced as a `SECRET` and the name stays.
+  A placeholder (`${DB_PASSWORD}`, `<password>`, `***`) and a value that itself names a secret
+  (`{"password": "password"}`) are not replaced, and in code an unquoted value of letters only,
+  such as a type or a variable (`token: str`), is not either.
 
 ### Changed
 
@@ -53,6 +62,10 @@ change the configuration or the command line.
   before.
 - An OpenAI message whose `audio` is neither an object nor null, or whose `audio.id` is not a
   string, is rejected with `400 malformed_request`; the provider rejects it too.
+- After an `Authorization` name, `Bearer` credentials shorter than 16 characters are replaced too,
+  and in a URL query the value of `token=`, `api_key=` or another name of a secret is replaced
+  (`https://example.com/reset?token=abc123`). A word under such a name is replaced wherever it
+  appears in the request (`{"password": "admin"}` replaces every `admin`).
 
 ### Added
 

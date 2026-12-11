@@ -394,7 +394,8 @@ number written with `+` that does not start with a plus sign, national or after 
 `CREDIT_CARD`, `NATIONAL_ID` (Spanish DNI and NIE, US SSN), `TAX_ID` (Spanish CIF),
 `IP_ADDRESS` and `SECRET` (keys and tokens with a known prefix: `sk-`, GitHub, AWS, Slack,
 Stripe, Google, Hugging Face and GitLab; JSON Web Tokens; PEM private keys; the password of a
-URL; and the credentials of `Bearer` and `Basic` authorization). `URL` exists
+URL; the credentials of `Bearer` and `Basic` authorization; and a password, key or token under a
+name that names it). `URL` exists
 and is off by default, because URLs are often needed as they are. Card, IBAN and identity
 numbers are checked with their checksums, phone numbers with `phonenumbers`; numbers without an
 international prefix are read in the regions of `detection.rules.phone_regions` (`ES` and `US`
@@ -467,9 +468,31 @@ The forms each rule recognises:
   more (`Authorization: Bearer <token>`, `"Authorization": "Bearer <token>"`, or the value `Bearer
   <token>` alone), and what follows `Basic` when it decodes from base64 to `user:password`, read as
   UTF-8 or Windows-1252. The word stays, and a word written twice (`Bearer Bearer <token>`) still
-  gives the credentials. Still sent as written: a shorter bearer token, and a password or a key
-  under a key that names it (`Password=…;`, `DB_PASSWORD=…`, `"password": "…"`, `Authorization:
-  Token …`).
+  gives the credentials. Still sent as written: a shorter bearer token without an `Authorization`
+  name before it (see the next item).
+- **A password, a key or a token under a name that names it** (slice 43). The names: those whose
+  words end in `password`, `passwd`, `passphrase` or `secret`; `api_key`, `access_key`,
+  `secret_key`, `private_key`, `signing_key`, `encryption_key` and `master_key`; `token`,
+  `access_token`, `refresh_token`, `auth_token`, `api_token`, `bearer_token`, `session_token`,
+  `id_token`, `oauth_token`, `bot_token` and `user_token`; `pwd`; `authorization`; and a name in
+  capitals that ends in `_TOKEN` (`GITHUB_TOKEN`), in any case and writing (`DB_PASSWORD`,
+  `adminPassword`, `x-api-key`, `clientSecret`). In a text, the value after such a name and `=` or
+  `:` is replaced: a connection string (`Password=…;`, `Pwd={…};`), an environment file
+  (`DB_PASSWORD=…`), YAML, INI, a JSON text (`"password": "…"`), a header (`X-API-Key: …`), a query
+  (`?api_key=…`), an option (`--password=…`), code (`password="…"`) and XML
+  (`<password>…</password>`). An unquoted value counts only when it holds a digit or a symbol, so
+  `token: str` or `password: The password to use` in code and documentation stay. As the value of
+  an object key that names one, in tool-call arguments, tool inputs, input examples and metadata,
+  the whole value is replaced (`{"client_secret": "…"}`). The name stays; after `Authorization`
+  only the credentials after the scheme word are replaced (`Authorization: Token <token>`, also a
+  short `Bearer` one). Not replaced: a placeholder (`${DB_PASSWORD}`, `<password>`, `***`,
+  `hf_...`, `null`), a value that itself names a secret (`{"password": "password"}`, so a tool
+  whose schema has a `password` property does not fail the audit), and a path under `pwd`. A word
+  that is a password is replaced wherever it appears (`{"password": "admin"}` replaces every
+  `admin`). Still sent as written: an unquoted value of letters only (`DB_PASSWORD=postgres`) or
+  a number, a value after a space (`--password value`, `the password is …`), a passphrase without
+  quotes in YAML or INI, other names (`pass`, `auth`, `credentials`, `githubToken`, Spanish
+  names), Ruby's `=>` and Go's `:=`, and the values of a tool schema.
 - **URL**, when enabled, is replaced whole, together with everything that overlaps it: an
   email, a token or credentials inside it, a dictionary term inside it, and a value that starts
   inside it and goes on after it, such as a card or a phone number written with spaces after
