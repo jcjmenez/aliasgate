@@ -127,6 +127,7 @@ regulation. Read the [threat model](https://github.com/jcjmenez/aliasgate/blob/m
 | 39 | A value glued to an occurrence that only propagation finds | done |
 | 40 | Only provider headers reach the provider | done |
 | 41 | Citations and audio transcripts of earlier answers never reach the provider | done |
+| 42 | Keys of common providers, passwords in URLs and Authorization credentials | planned |
 
 ## Development
 
