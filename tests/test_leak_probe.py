@@ -259,6 +259,13 @@ def test_the_citation_places_hold_the_value_in_every_string_field() -> None:
                 assert text == value
     held = [text for text in _strings(citations) if value in text]
     assert len(held) == 12
+    spoken = probe.PLACES["openai-transcript"].build(value)
+    assert spoken is not None
+    assert spoken["messages"][1] == {
+        "role": "assistant",
+        "content": None,
+        "audio": {"id": "audio_example", "transcript": value},
+    }
 
 
 # --- running and counting -----------------------------------------------------------------------

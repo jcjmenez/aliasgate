@@ -19,11 +19,12 @@ change the configuration or the command line.
   them with every later request to that provider, whoever made it, so the provider could link
   users with separate keys. It now keeps no cookie.
 - A client that sends an earlier answer back as it received it also sends that answer's
-  citations: OpenAI `annotations` and the `citations` of Anthropic text blocks. The gateway did
-  not read them, so a value found only there reached the provider (for example
-  `ana.vidal-ortiz@example.org` in a citation's title), and a value also found in the text made
-  the request fail with `500 leak_audit_failed`. Citations are now removed before the request is
-  pseudonymised.
+  citations and audio transcript: OpenAI `annotations` and `audio.transcript`, and the
+  `citations` of Anthropic text blocks. The gateway did not read them, so a value found only
+  there reached the provider (for example `ana.vidal-ortiz@example.org` in a citation's title,
+  or in a transcript the gateway had restored to real values), and a value also found in the
+  text made the request fail with `500 leak_audit_failed`. They are now removed before the
+  request is pseudonymised; the audio `id` stays.
 - An Anthropic stream that ended in an `error` event passed it on with its placeholders; it is now
   restored, as an OpenAI stream's error already was.
 
@@ -34,9 +35,9 @@ change the configuration or the command line.
   `idempotency-key`, `x-client-request-id`, and the names starting with `anthropic-`, `openai-`
   or `x-stainless-`. Every other request header is left out. A client that relies on another
   header needs `upstreams.forward_headers`.
-- The citations of earlier answers are removed from every request, whatever the policy. The model
-  no longer sees which source an earlier answer cited; the text of the answer is forwarded
-  pseudonymised, as before.
+- The citations and audio transcripts of earlier answers are removed from every request,
+  whatever the policy. The model no longer sees which source an earlier answer cited; the text of
+  the answer is forwarded pseudonymised, as before.
 
 ### Added
 

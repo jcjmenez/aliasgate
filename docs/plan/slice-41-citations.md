@@ -159,11 +159,23 @@ other property ("Data about a previous audio response from the model"). The resp
 - Both properties pass at 2,000 examples. Over 2,000 examples the generators gave 1,710
   messages with a `url_citation` annotation and 383 with a tool call (OpenAI), and 949 message,
   275 `system` and 168 `tool_result` text blocks with citations (Anthropic).
+- After decision 4 (`eaf491b`):
+  - the transcript reproduction gives **0 of 4** leaked and **0 of 4** rejected (all 200);
+  - `leak_probe.py citations` gives 18 of 18 on `main` and 0 of 18 on the branch, controls 0;
+  - `main`'s tests against the new code still fail only on
+    `test_ping_and_error_events_pass_unchanged`;
+  - the extended OpenAI property passes at 2,000 examples, whose messages held 1,960 `audio`
+    objects (751 with a non-empty string transcript, 889 with `data`, 361 on assistant
+    messages).
 
 ## Decisions made while implementing
 
-- OpenAI: `_Collector.message` removes `annotations` as its last step, after every check of the
-  message, so a malformed message is reported exactly as before.
+- OpenAI: `_Collector.message` removes `annotations`, then the audio `transcript`, as its last
+  steps, after every check of the message, so a malformed message is reported exactly as
+  before.
+- Security review: both properties carry `@settings(max_examples=300)`, as this file asks; the
+  OpenAI property was extended with audio objects after decision 4 and renamed
+  `test_property_removing_annotations_and_transcripts_is_the_only_change`.
 - Anthropic: `_Collector.text` is the one place a `text` block is walked (`system` and `block`
   call it). It adds the text slot, then removes `citations`.
 - The error event: `restore_all_strings` returns a new object, so comparing it with the parsed
@@ -304,8 +316,9 @@ unchanged.
   `expires_at` and a transcript holding an email address; only the transcript goes.
 - `test_audio_that_is_not_an_object_is_left_as_it_is`, parametrised: `null`, a string, a list.
 - `test_an_audio_transcript_is_removed_from_a_message_of_any_role_and_under_every_policy`.
-- Property, 300 examples: for any list of messages built from text, parts, names, tool calls,
-  arbitrary JSON annotations and audio objects with a transcript, preparing the request with
+- `test_property_removing_annotations_and_transcripts_is_the_only_change`, 300 examples: for
+  any list of messages built from text, parts, names, tool calls, arbitrary JSON annotations
+  and audio objects with a transcript, preparing the request with
   annotations and transcripts gives the same slot texts, the same labels and keys, and the same
   body after `apply`, as preparing it without them.
 

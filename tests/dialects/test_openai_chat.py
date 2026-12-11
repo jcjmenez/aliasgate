@@ -1450,16 +1450,25 @@ def _annotated_message(draw: st.DrawFn) -> dict[str, Any]:
         }
         message["tool_calls"] = [call]
     message["annotations"] = draw(st.lists(_ANNOTATION, max_size=2) | _JSON)
+    if draw(st.booleans()):
+        audio = {"id": draw(_FIELD_TEXT), "transcript": draw(_FIELD_TEXT | _JSON)}
+        if draw(st.booleans()):
+            audio |= {"data": "AAAA", "expires_at": 1763384400}
+        message["audio"] = audio
     return message
 
 
 @settings(max_examples=300)
 @given(messages=st.lists(_annotated_message(), min_size=1, max_size=4))
-def test_property_removing_annotations_is_the_only_change(messages: list[dict[str, Any]]) -> None:
+def test_property_removing_annotations_and_transcripts_is_the_only_change(
+    messages: list[dict[str, Any]],
+) -> None:
     annotated: dict[str, Any] = {"model": "gpt-example", "messages": messages}
     plain = copy.deepcopy(annotated)
     for message in plain["messages"]:
         del message["annotations"]
+        if "audio" in message:
+            del message["audio"]["transcript"]
     with_them = DIALECT.prepare_request(annotated, Policy())
     without = DIALECT.prepare_request(plain, Policy())
     assert with_them.texts() == without.texts()
@@ -1469,3 +1478,45 @@ def test_property_removing_annotations_is_the_only_change(messages: list[dict[st
     with_them.apply(new_texts)
     without.apply(new_texts)
     assert annotated == plain
+
+
+_AUDIO = {"id": "audio_0001", "data": "AAAA", "expires_at": 1763384400}
+
+
+def _spoken(audio: Any, *, role: str = "assistant") -> dict[str, Any]:
+    message = {"role": role, "content": None, "audio": audio}
+    return {
+        "model": "gpt-example",
+        "messages": [
+            {"role": "user", "content": "Who is it?"},
+            message,
+            {"role": "user", "content": "More, please."},
+        ],
+    }
+
+
+def test_the_audio_transcript_of_an_earlier_answer_is_removed() -> None:
+    body = _spoken({**_AUDIO, "transcript": "Mail juan.perez@example.com."})
+    assert _texts(body) == ["Who is it?", "More, please."]
+    assert body["messages"][1] == {"role": "assistant", "content": None, "audio": _AUDIO}
+
+
+@pytest.mark.parametrize("audio", [None, "audio_0001", ["juan.perez@example.com"]])
+def test_audio_that_is_not_an_object_is_left_as_it_is(audio: Any) -> None:
+    body = _spoken(audio)
+    DIALECT.prepare_request(body, Policy())
+    assert body["messages"][1]["audio"] == audio
+
+
+@pytest.mark.parametrize("role", ["assistant", "user", "system", "developer", "tool"])
+@pytest.mark.parametrize(
+    "policy",
+    [Policy(), Policy(tool_definitions=False), PASS, Policy(strip_user_identifiers=False)],
+    ids=["default", "tool-definitions-off", "pass", "stripping-off"],
+)
+def test_an_audio_transcript_is_removed_from_a_message_of_any_role_and_under_every_policy(
+    role: str, policy: Policy
+) -> None:
+    body = _spoken({"id": "audio_0001", "transcript": "juan.perez@example.com"}, role=role)
+    DIALECT.prepare_request(body, policy)
+    assert body["messages"][1]["audio"] == {"id": "audio_0001"}

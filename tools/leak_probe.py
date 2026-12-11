@@ -6,11 +6,12 @@ Each candidate is a set of synthetic values written in the forms a backlog item 
 probe builds the gateway in process from real settings (the default rules and a dictionary of
 three synthetic terms), mocks both upstreams with respx, sends every form in every place the
 candidate names (pasted text, a tool result, OpenAI tool-call arguments and metadata, an
-Anthropic tool input and input examples, tool schema values, the citations of an earlier
-answer) and reads what reaches the mocked upstream. A request leaks when the upstream body, read
-as `readings` reads it, still holds a fragment that identifies the value; a request the gateway
-rejects reaches no upstream and does not leak. Controls are the plain forms the gateway already
-finds: a control that leaks means the probe itself is broken, and the exit status is 1.
+Anthropic tool input and input examples, tool schema values, the citations and the audio
+transcript of an earlier answer) and reads what reaches the mocked upstream. A request leaks
+when the upstream body, read as `readings` reads it, still holds a fragment that identifies the
+value; a request the gateway rejects reaches no upstream and does not leak. Controls are the
+plain forms the gateway already finds: a control that leaks means the probe itself is broken,
+and the exit status is 1.
 
 With --ml the dictionary, the rules and the ML layer run, as in a deployment with the extra:
 `HF_HUB_OFFLINE=1 uv run --extra ml python tools/leak_probe.py --ml`.
@@ -266,6 +267,11 @@ def _openai_annotation(text: str) -> Body:
     return _openai(_answered(answer))
 
 
+def _openai_transcript(text: str) -> Body:
+    audio = {"id": "audio_example", "transcript": text}
+    return _openai(_answered({"role": "assistant", "content": None, "audio": audio}))
+
+
 def _anthropic_citation(text: str) -> Body:
     """One citation of each type, with the text in every string field."""
     url = "https://example.com/" + text
@@ -329,6 +335,7 @@ PLACES: dict[str, Place] = {
         Place("openai-schema", "openai", "schema", _openai_schema),
         Place("anthropic-schema", "anthropic", "schema", _anthropic_schema),
         Place("openai-annotation", "openai", "text", _openai_annotation),
+        Place("openai-transcript", "openai", "text", _openai_transcript),
         Place("anthropic-citation", "anthropic", "text", _anthropic_citation),
     )
 }
@@ -748,7 +755,7 @@ def _candidates() -> tuple[Candidate, ...]:
         ),
         Candidate(
             "citations",
-            "a value in the citations of an earlier answer sent back in the history",
+            "a value in the citations or the audio transcript of an earlier answer sent back",
             (
                 *_both(
                     "email", "ana.vidal-ortiz@example.org", "ana.vidal-ortiz@example.org", _EMAIL
@@ -761,7 +768,7 @@ def _candidates() -> tuple[Candidate, ...]:
                     "organisation", "Logística Norte Sur S.L.", "Logística Norte Sur S.L.", _ORG
                 ),
             ),
-            places=("openai-annotation", "anthropic-citation"),
+            places=("openai-annotation", "openai-transcript", "anthropic-citation"),
             control_places=("openai-text", "anthropic-text"),
         ),
     )

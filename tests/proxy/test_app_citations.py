@@ -63,6 +63,18 @@ def _openai(first: str) -> dict[str, Any]:
     }
 
 
+def _spoken(first: str) -> dict[str, Any]:
+    audio = {"id": "audio_example", "transcript": f"It is {EMAIL}."}
+    return {
+        "model": "gpt-example",
+        "messages": [
+            {"role": "user", "content": first},
+            {"role": "assistant", "content": None, "audio": audio},
+            {"role": "user", "content": "More, please."},
+        ],
+    }
+
+
 def _anthropic(first: str, **fields: Any) -> dict[str, Any]:
     cited = {"type": "text", "text": "Found it.", "citations": [CITATION]}
     return {
@@ -104,6 +116,20 @@ async def test_annotations_never_reach_the_openai_upstream(
     assert b"juan.perez" not in route.calls.last.request.content
 
 
+async def test_an_audio_transcript_never_reaches_the_openai_upstream(
+    client: httpx.AsyncClient, upstream: respx.MockRouter
+) -> None:
+    route = upstream.post(OPENAI + CHAT).respond(json=chat_response("ok"))
+    response = await client.post(CHAT, json=_spoken("Who is it?"))
+    assert response.status_code == 200
+    assert _sent(route)["messages"][1] == {
+        "role": "assistant",
+        "content": None,
+        "audio": {"id": "audio_example"},
+    }
+    assert b"juan.perez" not in route.calls.last.request.content
+
+
 @pytest.mark.parametrize("path", [MESSAGES, COUNT_TOKENS])
 async def test_citations_never_reach_the_anthropic_upstream(
     client: httpx.AsyncClient, upstream: respx.MockRouter, path: str
@@ -119,14 +145,15 @@ async def test_citations_never_reach_the_anthropic_upstream(
     assert b"juan.perez" not in route.calls.last.request.content
 
 
-@pytest.mark.parametrize("route_name", ["openai", "anthropic"])
+@pytest.mark.parametrize("route_name", ["openai", "openai-audio", "anthropic"])
 async def test_a_value_also_in_the_text_is_replaced_instead_of_rejected(
     client: httpx.AsyncClient, upstream: respx.MockRouter, route_name: str
 ) -> None:
     first = f"Write to {EMAIL}."
-    if route_name == "openai":
+    if route_name.startswith("openai"):
         route = upstream.post(OPENAI + CHAT).respond(json=chat_response("ok"))
-        response = await client.post(CHAT, json=_openai(first))
+        request = _openai(first) if route_name == "openai" else _spoken(first)
+        response = await client.post(CHAT, json=request)
     else:
         route = upstream.post(ANTHROPIC + MESSAGES).respond(json=MESSAGE)
         response = await client.post(MESSAGES, json=_anthropic(first), headers=HEADERS)

@@ -24,8 +24,9 @@ string only when their text changes) and the `enum`, `const`, `default` and `exa
 and numbers of schemas; schema keys never are.
 
 With the policy's `strip_user_location`, `web_search_options.user_location` is removed. Under
-every policy, each message loses its `annotations`: the citations of an earlier answer, which
-the engine never reads (architecture §6.1).
+every policy, each message loses its `annotations` and the `transcript` of its `audio` object:
+the citations and the audio transcript of an earlier answer, which the engine never reads
+(architecture §6.1).
 
 The request also reports the names it forwards unchanged, whatever the policy (architecture
 §6): its tool names (`tools[].function.name`, `tools[].custom.name`, `functions[].name`, each
@@ -108,6 +109,8 @@ class _Collector:
             where = f"{where}.function_call"
             self.arguments(_object(function_call, where), where)
         message.pop("annotations", None)
+        if isinstance(audio := message.get("audio"), dict):
+            audio.pop("transcript", None)
 
     def content(self, holder: dict[str, Any], where: str) -> None:
         value = holder.get("content")
@@ -319,12 +322,12 @@ class OpenAIChatDialect:
 
     def prepare_request(self, body: dict[str, Any], policy: Policy) -> PreparedRequest:
         """Collect the slots of `body` in the documented order, strip end-user identifiers
-        and location, and remove every message's `annotations`.
+        and location, and remove every message's `annotations` and audio `transcript`.
 
         Raises UnsupportedContentError for uninspectable content under policy `block`, and
         MalformedRequestError when a walked field has the wrong shape. Changes `body` only
-        through the returned slots and finalizers, and by removing identifiers, location and
-        annotations.
+        through the returned slots and finalizers, and by removing identifiers, location,
+        annotations and transcripts.
         """
         if not isinstance(body, dict):
             raise MalformedRequestError("body: expected an object")
