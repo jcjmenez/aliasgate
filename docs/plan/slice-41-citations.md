@@ -1,10 +1,11 @@
-# Slice 41: citations of earlier answers never reach the provider
+# Slice 41: citations and audio transcripts of earlier answers never reach the provider
 
 ## Goal
 
-A request no longer forwards the citations of earlier answers. The gateway removes OpenAI
-`messages[].annotations` and the `citations` of Anthropic `text` blocks before it pseudonymises
-the request, whatever the policy. The text the citations point into is still pseudonymised as
+A request no longer forwards the citations or the audio transcripts of earlier answers. The
+gateway removes OpenAI `messages[].annotations`, the `transcript` of OpenAI
+`messages[].audio` and the `citations` of Anthropic `text` blocks before it pseudonymises the
+request, whatever the policy. The text the citations point into is still pseudonymised as
 before. In an Anthropic stream, an `error` event now has its placeholders restored, as an
 OpenAI stream's error chunk already has.
 
@@ -16,7 +17,9 @@ conversation) sends those citations too:
 
 The engine never read them, so a value that appeared only there reached the provider unchanged.
 A value that also appeared in a text was found by the leak audit, and the request was rejected
-with 500 `leak_audit_failed`. Found by the audit of 2026-12-10 (`reports/`, local).
+with 500 `leak_audit_failed`. Found by the audit of 2026-12-10 (`reports/`, local). The security
+review of this slice found the same gap in an OpenAI answer's `audio.transcript`, which the
+gateway restores to real values in the answer and never read in a request (decision 4).
 
 ## Depends on
 
@@ -42,6 +45,15 @@ Slice 40 (merged). No pull request is open.
 3. **The Anthropic stream restores an `error` event**, with `restore_all_strings` on the
    event's data, as `OpenAIChatStreamTransformer` does with an error chunk. Nothing leaks
    upstream either way; the client no longer sees `[EMAIL_1]` when a provider error repeats it.
+
+## Decision taken with the maintainer after the security review (2026-12-11)
+
+4. **OpenAI `audio.transcript` is removed** from every message, in this slice. The gateway
+   restores the transcript of an audio answer to real values (slice 05), and a client that sends
+   the answer back as it received it sends the transcript too: the same mechanism as
+   `annotations`. The documented request shape of `audio` on an assistant message holds only
+   `id` ("data about a previous audio response from the model"), so removing the transcript
+   cannot break the request. The `id` is kept; it is how the provider finds the earlier audio.
 
 ## Decisions made while writing this spec
 
@@ -71,10 +83,17 @@ Slice 40 (merged). No pull request is open.
   transformer leaves alone.
 - **Nothing is logged about the removal.** A count would need a new log key; the request is
   already logged with its outcome.
-- **Leak probe**: a `citations` candidate with two new places, `openai-annotation` and
-  `anthropic-citation`. Its controls are the same values in plain text places, because a value
-  in a citation leaks on `main` whatever its form. That needs `Candidate.control_places`, a new
-  optional field: the places of the control forms, when they differ from `places`.
+- **Leak probe**: a `citations` candidate with three new places, `openai-annotation`,
+  `openai-transcript` and `anthropic-citation`. Its controls are the same values in plain text
+  places, because a value in a citation leaks on `main` whatever its form. That needs
+  `Candidate.control_places`, a new optional field: the places of the control forms, when they
+  differ from `places`.
+- **Audio: only the transcript goes** (decision 4). `id`, `data` and `expires_at` stay as the
+  client sent them. `data` is the model's own speech, generated from the pseudonymised request
+  and never restored, so it holds placeholders, not values; it is audio, which the gateway cannot
+  read in any case. An `audio` that is not an object (`null`, a string) is left as it is, like
+  any other field the dialect does not validate. The answer's transcript is still restored, as
+  before.
 
 ## Found while specifying (2026-12-11, synthetic data)
 
@@ -116,6 +135,19 @@ Provider shapes, checked on 2026-12-11 through Context7:
     `{"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}`
     (shape also checked in slice 08).
 
+## Found by the security review (2026-12-11, synthetic data)
+
+Recipe: the same script, with an assistant message `{"content": null, "audio": {"id":
+"audio_example", "transcript": "It is …."}}` between two user messages, for the same four
+values. On the branch at `6d3fd9e`, before decision 4: value only in the transcript, **4 of 4**
+reach the upstream readable (200); value also in the first user message, **4 of 4** rejected with
+500 `leak_audit_failed`.
+
+The request shape, checked on 2026-12-11 through Context7 (`openai/openai-openapi`):
+`ChatCompletionRequestAssistantMessage.audio` is an object or null, with `id` required and no
+other property ("Data about a previous audio response from the model"). The response's
+`message.audio` holds `id`, `data`, `expires_at` and `transcript`.
+
 ## Found after implementing (2026-12-11, synthetic data)
 
 - The reproduction above on the branch: **0 of 56** leaked with the value only in a citation,
@@ -146,13 +178,13 @@ None.
 
 ## Files
 
-- `src/aliasgate/dialects/openai_chat.py`: remove `annotations` from every message; module
-  and `prepare_request` docstrings.
+- `src/aliasgate/dialects/openai_chat.py`: remove `annotations` and `audio.transcript` from
+  every message; module and `prepare_request` docstrings.
 - `src/aliasgate/dialects/anthropic_messages.py`: remove `citations` from walked `text` blocks;
   restore `error` events in `AnthropicStreamTransformer`; module, `prepare_request` and
   transformer docstrings.
-- `tools/leak_probe.py`: places `openai-annotation` and `anthropic-citation`,
-  `Candidate.control_places`, candidate `citations`.
+- `tools/leak_probe.py`: places `openai-annotation`, `openai-transcript` and
+  `anthropic-citation`, `Candidate.control_places`, candidate `citations`.
 - `tests/dialects/test_openai_chat.py`, `tests/dialects/test_anthropic_messages.py`,
   `tests/dialects/test_anthropic_stream.py`, `tests/proxy/test_app_citations.py` (new),
   `tests/test_leak_probe.py`.
@@ -166,7 +198,8 @@ None.
 ### OpenAI (`dialects/openai_chat.py`)
 
 `_Collector.message` removes the key `annotations` from the message object after it has walked
-the message (name, content, refusal, tool calls, function call). No policy reads it.
+the message (name, content, refusal, tool calls, function call), and the key `transcript` from
+the message's `audio` when `audio` is an object. No policy reads either.
 
 ### Anthropic (`dialects/anthropic_messages.py`)
 
@@ -185,6 +218,9 @@ as in the OpenAI transformer and the non-streamed error path.
 - Place `openai-annotation` (route `openai`, kind `text`): a user message, an assistant message
   with content `Here it is.` and one `url_citation` annotation whose `title` is the text and
   whose `url` is `https://example.com/` followed by the text, then a user message.
+- Place `openai-transcript` (route `openai`, kind `text`): the same three messages, the
+  assistant message with `content: null` and `audio: {"id": "audio_example", "transcript":
+  <the text>}`.
 - Place `anthropic-citation` (route `anthropic`, kind `text`): the same three messages, the
   assistant's content a `text` block with one citation of each of the five types, every string
   field the text (`encrypted_index` a fixed synthetic string, `url` and `source` as above).
@@ -193,38 +229,42 @@ as in the OpenAI transformer and the non-streamed error path.
 - Candidate `citations`: forms `email` (`ana.vidal-ortiz@example.org`), `card`
   (`4111 1111 1111 1111`), `iban` (`ES91 2100 0418 4502 0005 1332`), `phone`
   (`+34 612 345 678`), `person` (`Ana María López`) and `organisation`
-  (`Logística Norte Sur S.L.`) in the two new places; the same six values as controls in
-  `openai-text` and `anthropic-text`. Expected: 12 of 12 leaked on `main`, 0 after.
+  (`Logística Norte Sur S.L.`) in the three new places; the same six values as controls in
+  `openai-text` and `anthropic-text`. Expected: 18 of 18 leaked on `main`, 0 after.
 
 ### Architecture (`docs/architecture.md`)
 
 - §6: `prepare_request` "also removes end-user identifiers when the policy says so" gains "and,
-  under every policy, the citations of earlier answers (§6.1)".
-- §6.1: a row "Citations of earlier answers (OpenAI `messages[].annotations`, the `citations`
-  of Anthropic `text` blocks) | removed, under every policy | untouched (they point into the
-  provider's sources)".
+  under every policy, the citations and audio transcripts of earlier answers (§6.1)".
+- §6.1: a row "Citations and audio transcripts of earlier answers (OpenAI
+  `messages[].annotations` and `messages[].audio.transcript`, the `citations` of Anthropic
+  `text` blocks) | removed, under every policy | citations untouched (they point into the
+  provider's sources); the transcript restored, as before".
 - §7, upstream error responses: error events inside a stream (an OpenAI chunk holding `error`,
   an Anthropic `error` event) are restored the same way.
-- Decisions table: removing citations; rejected: pseudonymising their strings, rejecting them
-  as uninspectable content, forwarding them.
+- Decisions table: removing citations and audio transcripts; rejected: pseudonymising their
+  strings, rejecting them as uninspectable content, forwarding them.
 
 ### Threat model (`docs/threat-model.md`)
 
-Residual risk 9: the citations of earlier answers are removed, not forwarded.
+Residual risk 9: the citations and audio transcripts of earlier answers are removed, not
+forwarded.
 
 ### Documentation
 
-- `usage.md` §7, "Fields forwarded unchanged": a paragraph saying that citations of earlier
-  answers are removed, and that the model then no longer sees which source an earlier answer
-  cited; the answer's own citations reach the client unchanged.
+- `usage.md` §7, "Fields forwarded unchanged": a paragraph saying that citations and audio
+  transcripts of earlier answers are removed, and that the model then no longer sees which
+  source an earlier answer cited; the answer's own citations reach the client unchanged, and
+  its transcript is restored.
 - `backlog.md` §4 (or §10): after an OpenAI answer's content is restored, the `start_index`
   and `end_index` of its annotations still count characters of the text with placeholders.
 - CHANGELOG `## [Unreleased]`:
-  - `### Fixed`: a value that appeared only in the citations of an earlier answer reached the
-    provider; one that also appeared in the text made the request fail with
-    `leak_audit_failed`.
+  - `### Fixed`: a value that appeared only in the citations or the audio transcript of an
+    earlier answer reached the provider; one that also appeared in the text made the request
+    fail with `leak_audit_failed`.
   - `### Fixed`: an Anthropic stream's `error` event kept its placeholders.
-  - `### Changed`: citations of earlier answers are removed from requests.
+  - `### Changed`: citations and audio transcripts of earlier answers are removed from
+    requests.
 
 ## Tests
 
@@ -239,7 +279,7 @@ Synthetic values only (`example.com`, `example.org`, the shared test data of the
     error event is covered by the new tests below.
 
 No other existing expectation changes. The request fixtures of both dialects hold no
-citations. The response tests that check citations and annotations are left unchanged
+citations, and the OpenAI one's `audio` holds only an `id`, which stays. The response tests that check citations and annotations are left unchanged
 (`test_text_blocks_are_restored_and_citations_left_unchanged`,
 `test_logprobs_usage_annotations_and_ids_are_unchanged`) still hold, since answers are
 unchanged.
@@ -260,10 +300,14 @@ unchanged.
 - `test_a_malformed_message_with_annotations_is_reported_at_its_position`: `content` 7 next to
   annotations raises `MalformedRequestError` naming `messages[1].content`, and the error holds
   no annotation text.
-- Property, 300 examples: for any list of messages built from text, parts, names, tool calls
-  and arbitrary JSON annotations, preparing the request with annotations gives the same slot
-  texts, the same labels and keys, and the same body after `apply`, as preparing it without
-  them.
+- `test_the_audio_transcript_of_an_earlier_answer_is_removed`: `audio` with `id`, `data`,
+  `expires_at` and a transcript holding an email address; only the transcript goes.
+- `test_audio_that_is_not_an_object_is_left_as_it_is`, parametrised: `null`, a string, a list.
+- `test_an_audio_transcript_is_removed_from_a_message_of_any_role_and_under_every_policy`.
+- Property, 300 examples: for any list of messages built from text, parts, names, tool calls,
+  arbitrary JSON annotations and audio objects with a transcript, preparing the request with
+  annotations and transcripts gives the same slot texts, the same labels and keys, and the same
+  body after `apply`, as preparing it without them.
 
 `tests/dialects/test_anthropic_messages.py`
 
@@ -296,10 +340,13 @@ unchanged.
 
 - `test_annotations_never_reach_the_openai_upstream`: a value only in an annotation; 200, and
   the upstream body has no `annotations` and does not hold the value.
+- `test_an_audio_transcript_never_reaches_the_openai_upstream`: the same with a transcript; the
+  `id` reaches the upstream.
 - `test_citations_never_reach_the_anthropic_upstream`, on `POST /v1/messages` and
   `POST /v1/messages/count_tokens`.
-- `test_a_value_also_in_the_text_is_replaced_instead_of_rejected`, both routes: the request
-  that gave 500 `leak_audit_failed` on `main` gives 200, with the value replaced in the text.
+- `test_a_value_also_in_the_text_is_replaced_instead_of_rejected`, an annotation, a transcript
+  and an Anthropic citation: the request that gave 500 `leak_audit_failed` on `main` gives 200,
+  with the value replaced in the text.
 - `test_a_streamed_answer_with_citations_is_restored_and_keeps_them`: the answer's citations
   reach the client unchanged, its text restored.
 - `test_a_streamed_error_event_reaches_the_client_restored`: an Anthropic stream that ends in
@@ -308,11 +355,14 @@ unchanged.
 `tests/test_leak_probe.py`
 
 - `test_control_forms_go_to_control_places_when_a_candidate_names_them`.
-- `test_the_citation_places_hold_the_value_in_every_string_field`.
+- `test_the_citation_places_hold_the_value_in_every_string_field`, the transcript place
+  included.
 
 Mutation:
 - keep `annotations` in the OpenAI message;
 - remove `annotations` only from assistant messages;
+- keep the audio `transcript`;
+- remove the whole `audio` object;
 - keep `citations` in system text blocks;
 - keep `citations` in `tool_result` text blocks;
 - remove `citations` before the `text` check;
@@ -324,9 +374,9 @@ Timing: none. Removing a key is constant time per walked object.
 
 ## Acceptance checklist
 
-- [ ] The reproduction gives 0 of 56 leaked and 0 of 56 rejected (recorded in the pull
-      request).
-- [ ] `leak_probe.py citations` gives 12 of 12 on `main` and 0 of 12 on the branch, controls 0.
+- [ ] The reproduction gives 0 of 56 leaked and 0 of 56 rejected, and the transcript's 0 of 4
+      and 0 of 4 (recorded in the pull request).
+- [ ] `leak_probe.py citations` gives 18 of 18 on `main` and 0 of 18 on the branch, controls 0.
 - [ ] Every existing test passes, apart from the expectation listed in "Changed by this slice".
 - [ ] The six evaluation reports and the other candidates' counts are identical to `main`'s.
 - [ ] The mutation checks are done and recorded in the pull request.
