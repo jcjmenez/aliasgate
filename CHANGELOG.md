@@ -27,9 +27,21 @@ change the configuration or the command line.
   request is pseudonymised; a message's `audio` keeps only its `id`.
 - An Anthropic stream that ended in an `error` event passed it on with its placeholders; it is now
   restored, as an OpenAI stream's error already was.
+- The password of a URL reached the provider when the host had no dot
+  (`postgres://app:<password>@localhost:5432/app`, a container's name such as `db`) or when the
+  password held a `#`, `&` or `!`, which cut it. With a dotted host it was replaced only by
+  accident, as part of an email address, together with the host. Only the password is now
+  replaced, as a `SECRET`, and the scheme, the user and the host stay, with two exceptions: a
+  password that holds an `@`, a `/`, a `?` or a `#` is replaced together with a host that has a
+  dot and with an address the URL holds after its host, and a password is replaced wherever it
+  appears, as any detected value (`postgres://postgres:postgres@…` replaces every `postgres`).
 
 ### Changed
 
+- The password of a URL is a secret even when it is a word or a default (`postgres`,
+  `password`), and like any detected value it is replaced wherever it appears in the request. A
+  request that also holds it where the gateway does not replace values, such as a tool schema
+  property named `password`, now fails with `500 leak_audit_failed`.
 - Only the request headers that the providers and their SDKs use are forwarded:
   `authorization`, `x-api-key`, `api-key`, `content-type`, `accept`, `user-agent`,
   `idempotency-key`, `x-client-request-id`, and the names starting with `anthropic-`, `openai-`
@@ -49,6 +61,12 @@ change the configuration or the command line.
   refused.
 - The request log line counts the request headers left out, as `dropped_headers`, never their
   names or values.
+- More `SECRET` formats: Stripe secret, restricted and organisation keys and webhook signing
+  secrets (`sk_live_…`, `rk_test_…`, `whsec_…`), Google API keys (`AIza…`), Hugging Face tokens
+  (`hf_…`), every GitLab token prefix (`glpat-…`, `gldt-…` and the others) and the
+  `_gitlab_session` cookie. The credentials after `Bearer` (16 characters or more) and after
+  `Basic` (base64 of `user:password`) are replaced too, in a header line, a JSON text or alone;
+  the word `Bearer` or `Basic` stays.
 
 ## [0.19.0] - 2026-12-10
 

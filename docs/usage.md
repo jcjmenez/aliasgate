@@ -392,8 +392,9 @@ number written with `+` that does not start with a plus sign, national or after 
 
 `detection.rules.enabled_types` selects the rules. The defaults are `EMAIL`, `PHONE`, `IBAN`,
 `CREDIT_CARD`, `NATIONAL_ID` (Spanish DNI and NIE, US SSN), `TAX_ID` (Spanish CIF),
-`IP_ADDRESS` and `SECRET` (keys and tokens with a known prefix, such as `sk-`, GitHub, AWS and
-Slack tokens, and PEM private keys). `URL` exists
+`IP_ADDRESS` and `SECRET` (keys and tokens with a known prefix: `sk-`, GitHub, AWS, Slack,
+Stripe, Google, Hugging Face and GitLab; JSON Web Tokens; PEM private keys; the password of a
+URL; and the credentials of `Bearer` and `Basic` authorization). `URL` exists
 and is off by default, because URLs are often needed as they are. Card, IBAN and identity
 numbers are checked with their checksums, phone numbers with `phonenumbers`; numbers without an
 international prefix are read in the regions of `detection.rules.phone_regions` (`ES` and `US`
@@ -440,6 +441,35 @@ The forms each rule recognises:
   written on the BEGIN line itself, joined with spaces, tabs or nothing. On one line, the key
   runs while each piece follows a full line of 64 characters, so the word after the key is kept
   unless its last piece has 64 characters or more. The line breaks may be JSON escapes (`\n`).
+- **Keys of common providers**: Stripe secret, restricted and organisation keys, live and test
+  (`sk_live_…`, `rk_test_…`, `sk_org_live_…`), and webhook signing secrets (`whsec_…`), with 20
+  letters and digits or more; Google API keys (`AIza` and 35 or more letters, digits, `-` or
+  `_`); Hugging Face tokens (`hf_…`, `hf_oauth_…`, 20 or more); every token prefix of GitLab's
+  table (`glpat-`, `gldt-`, `glrt-`, `gloas-` and the others, 20 or more, with the dots of a
+  routable token) and the value of the `_gitlab_session` cookie. A key glued to more letters is
+  replaced with them. Publishable Stripe keys (`pk_…`) are not secrets, and a GitLab personal
+  access token with a custom prefix is not found.
+- **The password of a URL**, in any scheme (`postgres://app:<password>@localhost:5432/app`,
+  `redis://:<password>@cache:6379/0`): only the password is replaced, and the scheme, the user, the
+  host and the path stay. It runs to the last `@` before a space, a quote or an angle bracket, so a
+  `#`, `&`, `/` or `@` written unescaped stays inside it, and a URL that also holds an `@` after its
+  host (`?to=ana@example.org`) has everything up to that `@` replaced. A port and a path after a
+  host (`http://localhost:3000/@alice`) are not a password. A password and the host after it are not
+  taken for an email address, as they were before slice 42, unless the password holds an `@`, a `/`,
+  a `?` or a `#`: then a host with a dot, and an address the URL holds after its host, are replaced
+  with the password as one value. A password is a secret even when it is a word or a default
+  (`postgres`, `password`): like any detected value it is replaced wherever it appears in the
+  request, and a request that also holds it where the gateway does not replace values, such as a
+  schema property named `password`, fails with `500 leak_audit_failed`. Still sent as written: a
+  password with a space, a quote or an angle bracket inside it, and one that starts with digits
+  followed by `/`, `?` or `#`, which is read as a port (`postgres://app:2024#Spring@…`).
+- **Authorization credentials**: what follows `Bearer`, in any case, when it has 16 characters or
+  more (`Authorization: Bearer <token>`, `"Authorization": "Bearer <token>"`, or the value `Bearer
+  <token>` alone), and what follows `Basic` when it decodes from base64 to `user:password`, read as
+  UTF-8 or Windows-1252. The word stays, and a word written twice (`Bearer Bearer <token>`) still
+  gives the credentials. Still sent as written: a shorter bearer token, and a password or a key
+  under a key that names it (`Password=…;`, `DB_PASSWORD=…`, `"password": "…"`, `Authorization:
+  Token …`).
 - **URL**, when enabled, is replaced whole, together with everything that overlaps it: an
   email, a token or credentials inside it, a dictionary term inside it, and a value that starts
   inside it and goes on after it, such as a card or a phone number written with spaces after

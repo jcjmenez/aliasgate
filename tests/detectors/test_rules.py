@@ -1,3 +1,5 @@
+import base64
+import re
 import string
 import sys
 import time
@@ -5,7 +7,7 @@ import unicodedata
 
 import phonenumbers
 import pytest
-from hypothesis import given
+from hypothesis import assume, given
 from hypothesis import strategies as st
 
 from aliasgate.dashes import DASHES, HYPHENS
@@ -46,6 +48,17 @@ SECRETS = [
     "ey" + "JhbGciOi" + ".ey" + "JzdWIiOi" + ".c2lnbmF0dXJl",
     _pem(),
     _pem("-----BEGIN " + "RSA PRIVATE KEY-----", "-----END " + "RSA PRIVATE KEY-----"),
+    "sk" + "_live_" + "51H" + "Ab1x" * 6,
+    "sk" + "_test_" + "Ab1x" * 6,
+    "rk" + "_live_" + "Ab1x" * 6,
+    "rk" + "_test_" + "Ab1x" * 6,
+    "sk" + "_org_live_" + "Ab1x" * 6,
+    "wh" + "sec_" + "Ab1x" * 8,
+    "AI" + "za" + "Sy" + "Ab1x" * 8 + "_",
+    "hf" + "_" + "AbCx" * 8 + "Yz",
+    "hf" + "_oauth_" + "Ab1x" * 6,
+    "gl" + "pat-" + "Ab1x_" * 4,
+    "gl" + "dt-" + "Ab1x" * 5,
 ]
 
 VALID = [
@@ -378,6 +391,16 @@ def test_detect_is_deterministic() -> None:
         ("CREDIT_CARD", "1\u20131+" * 5_000),
         ("SECRET", "sk-" * 33_000),
         ("SECRET", "ey" + "J." * 50_000),
+        ("SECRET", "a://b:" * 20_000),
+        ("SECRET", "a://:" * 25_000),
+        ("SECRET", "a://b:" * 20_000 + "@h"),
+        ("SECRET", "p://u:p@" + "a@b.co " * 15_000),
+        ("SECRET", "bearer " * 15_000),
+        ("SECRET", "Bearer " + "." * 100_000),
+        ("SECRET", ("bearer " + "a" * 15) * 5_000),
+        ("SECRET", "Basic " + "A" * 100_000 + "==="),
+        ("SECRET", "glpat-" + "a" * 20 + ".a" * 50_000),
+        ("SECRET", "AIza" * 25_000),
         ("URL", "http://" * 15_000),
     ],
     ids=lambda value: value if len(value) < 20 else repr(value[:6]),
@@ -394,6 +417,8 @@ def test_adversarial_input_is_scanned_in_linear_time(entity_type: str, text: str
 _PIECES = st.sampled_from(
     [value for _, value in VALID + INVALID]
     + [" ", ".", "-", "\n", "@", ":", "'", "\u00e9", "SSN ", PEM_BEGIN, "\\n", "https://"]
+    + ["Bearer ", "Basic ", base64.b64encode(b"Aladdin:open sesame").decode(), "#", "/", "://"]
+    + ["postgres://app:"]
 )
 _TEXTS = st.one_of(st.text(), st.lists(_PIECES | st.text(max_size=3), max_size=8).map("".join))
 
@@ -1542,3 +1567,348 @@ def test_a_value_with_any_of_its_spaces_written_as_plus_is_found_whole(
         ("+" if plus else " ") + piece for plus, piece in zip(pluses, pieces[1:], strict=False)
     )
     assert written in _found(DETECTOR, place.format(written), entity_type)
+
+
+# --- Slice 42: keys of common providers, URL passwords, Authorization credentials -------------
+# Secret-shaped values are assembled at run time (docs/plan/README.md, "Secrets").
+
+GITLAB_PREFIXES = (
+    "glpat", "gloas", "gldt", "glrt", "glrtr", "glcbt", "gljsrt", "glptt", "glft", "glimt",
+    "glagent", "glwt", "glsoat", "glffct",
+)  # fmt: skip
+_TAB, _NEWLINE = chr(9), chr(10)
+# A synthetic password, assembled so that no URL with credentials is written in the source.
+_PASSWORD = "Zq7v" + "Px3L" + "m9Kd"
+_BEARER = _PASSWORD + "Ab1x" * 3
+_ALNUM = string.ascii_letters + string.digits
+_B64TOKEN = _ALNUM + "-._~+/"
+
+
+def _b64(text: str, encoding: str = "utf-8") -> str:
+    return base64.b64encode(text.encode(encoding)).decode()
+
+
+def _url(scheme: str, user: str, password: str, rest: str) -> str:
+    return scheme + "://" + user + ":" + password + "@" + rest
+
+
+def _secret_offsets(text: str) -> list[tuple[int, int]]:
+    return [
+        (span.start, span.end) for span in DETECTOR.detect(text) if span.entity_type == "SECRET"
+    ]
+
+
+def _only_secret(text: str, start: int, end: int) -> bool:
+    """The span is a secret, and every secret of the text lies inside it."""
+    offsets = _secret_offsets(text)
+    return (start, end) in offsets and all(start <= a and b <= end for a, b in offsets)
+
+
+@pytest.mark.parametrize("prefix", GITLAB_PREFIXES)
+def test_every_gitlab_token_prefix_is_a_secret(prefix: str) -> None:
+    token = prefix + "-" + "Ab1x" * 5
+    assert _found(DETECTOR, f"Token: {token}.", "SECRET") == [token]
+
+
+def test_routable_gitlab_token_keeps_its_dots_but_not_one_that_ends_a_sentence() -> None:
+    token = "gl" + "pat-" + "Ab1x" * 6 + ".01." + "q2w3e4r5t"
+    assert _found(DETECTOR, f"Use {token}. Thanks", "SECRET") == [token]
+
+
+def test_gitlab_session_cookie_gives_its_value() -> None:
+    value = "Ab1x" * 8
+    text = f"Cookie: _gitlab_session={value}; path=/"
+    assert _found(DETECTOR, text, "SECRET") == [value]
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["AI" + "za" + "Sy" + "Ab1x" * 8 + "_" + "Ab1x", "sk" + "_live_" + "Ab1x" * 6 + "Zz9"],
+    ids=["google", "stripe"],
+)
+def test_key_glued_to_more_letters_is_taken_whole(key: str) -> None:
+    assert _found(DETECTOR, f"Key: {key} ok", "SECRET") == [key]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "sk" + "_org_live_" + "Ab1x" * 6,
+        "sk" + "_org_test_" + "Ab1x" * 6,
+        "hf" + "_oauth_" + "Ab1x" * 6,
+    ],
+    ids=["stripe-organisation-live", "stripe-organisation-test", "hugging-face-oauth"],
+)
+def test_organisation_and_oauth_keys_are_secrets(value: str) -> None:
+    assert _found(DETECTOR, f"Key: {value} ok", "SECRET") == [value]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "sk" + "_live_" + "A" * 19,
+        "rk" + "_test_" + "A" * 19,
+        "wh" + "sec_" + "A" * 19,
+        "AI" + "za" + "A" * 34,
+        "hf" + "_" + "A" * 19,
+        "gl" + "pat-" + "A" * 19,
+        "pk" + "_live_" + "Ab1x" * 6,
+        "pk" + "_test_" + "Ab1x" * 6,
+        "desk" + "_live_" + "Ab1x" * 6,
+        "xhf" + "_" + "Ab1x" * 6,
+        "my" + "glpat-" + "Ab1x" * 5,
+        "_gitlab_session=" + "a" * 15,
+    ],
+)
+def test_short_publishable_or_embedded_keys_are_not_secrets(value: str) -> None:
+    assert _found(DETECTOR, f"Key: {value} ok", "SECRET") == []
+
+
+@pytest.mark.parametrize(
+    ("template", "token"),
+    [
+        ("Authorization: Bearer {}", _BEARER),
+        ("authorization: bearer {}", _BEARER),
+        ("AUTHORIZATION: BEARER {}", _BEARER),
+        ("Authorization: Bearer" + _TAB + "{}", _BEARER),
+        ("curl -H 'Authorization: Bearer {}' https://api.example.com/v1", _BEARER),
+        ('{{"Authorization": "Bearer {}"}}', _BEARER),
+        ("Bearer {}", _BEARER),
+        ("Send Bearer {}. Then retry.", _BEARER),
+        ("Bearer {}", "Ab1x" * 4),
+        ("Bearer {}", "Ab1x" * 4 + "+/=="),
+        ("Bearer {}", "Ab1x.Ab1x-Ab1x_Ab1x~1"),
+    ],
+)
+def test_bearer_credentials_are_a_secret_without_the_scheme(template: str, token: str) -> None:
+    assert _found(DETECTOR, template.format(token), "SECRET") == [token]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # RFC 6750's example token, 15 characters.
+        "Authorization: Bearer " + "mF_9.B5f-4.1JqM",
+        "Use Bearer authentication for the API.",
+        "Bearer bonds pay their holder.",
+        "Bearer " + "Ab1x" * 3 + "abc.",
+    ],
+)
+def test_bearer_credentials_shorter_than_16_characters_are_not_a_secret(text: str) -> None:
+    assert _found(DETECTOR, text, "SECRET") == []
+
+
+_ALADDIN = _b64("Aladdin:open sesame")  # RFC 7617's example
+
+
+@pytest.mark.parametrize(
+    ("text", "token"),
+    [
+        (f"Authorization: Basic {_ALADDIN}", _ALADDIN),
+        (f"Authorization: Basic {_ALADDIN.rstrip('=')}", _ALADDIN.rstrip("=")),
+        (f"authorization: basic {_ALADDIN}.", _ALADDIN),
+        ('{"Authorization": "Basic ' + _ALADDIN + '"}', _ALADDIN),
+        ("Basic " + _b64(":" + _PASSWORD), _b64(":" + _PASSWORD)),
+        # Not UTF-8: the RFC leaves the charset undefined, and Windows-1252 is read too.
+        (
+            "Basic " + _b64("deploy:contrase\u00f1a", "latin-1"),
+            _b64("deploy:contrase\u00f1a", "latin-1"),
+        ),
+        (
+            "Basic " + _b64("deploy:contrase\u00f1a\u20ac", "cp1252"),
+            _b64("deploy:contrase\u00f1a\u20ac", "cp1252"),
+        ),
+    ],
+)
+def test_basic_credentials_are_a_secret_without_the_scheme(text: str, token: str) -> None:
+    assert _found(DETECTOR, text, "SECRET") == [token]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Basic authentication is enabled.",
+        "Basic internationalization comes first.",
+        "Basic " + _b64("no colon here"),
+        # Not Windows-1252 (0x81 is undefined there), and control characters in Latin-1.
+        "Basic " + base64.b64encode(bytes([0x80, 0x3A, 0x81])).decode(),
+        "Basic " + _b64("user:" + _TAB + "pw"),
+    ],
+)
+def test_basic_word_without_credentials_is_not_a_secret(text: str) -> None:
+    assert _found(DETECTOR, text, "SECRET") == []
+
+
+@pytest.mark.parametrize(
+    ("scheme", "user", "password", "rest"),
+    [
+        ("postgres", "app", _PASSWORD, "localhost:5432/app"),
+        ("postgresql", "app", _PASSWORD, "db:5432/app"),
+        ("mysql", "root", _PASSWORD, "192.0.2.44:3306/shop"),
+        ("redis", "", _PASSWORD, "cache:6379/0"),
+        ("mongodb+srv", "admin", _PASSWORD, "cluster0.example.com/test"),
+        ("https", "deploy", _PASSWORD, "git.example.com/repo.git"),
+        ("amqp", "guest", "Zq7v" + "#Px3L", "rabbit.example.com:5672/"),
+        ("postgres", "app", "Zq7v" + "&Px3L!", "db.example.com/app"),
+        ("postgres", "app", "Zq7v" + "/Px3L", "db.example.com/app"),
+        ("postgres", "app", "Zq7v" + "@Px3L", "db.example.com/app"),
+        ("postgres", "app", "Zq7v" + "%40Px3L", "db.example.com/app"),
+        ("https", "user", "1234", "host.example.com/"),
+    ],
+)
+def test_url_password_is_a_secret_up_to_the_last_at(
+    scheme: str, user: str, password: str, rest: str
+) -> None:
+    url = _url(scheme, user, password, rest)
+    assert _found(DETECTOR, f"DATABASE_URL={url} now", "SECRET") == [password]
+
+
+def test_url_password_and_its_host_are_not_an_email() -> None:
+    text = "postgres://app:" + _PASSWORD + "@db.example.com/app"
+    found = [(span.entity_type, text[span.start : span.end]) for span in DETECTOR.detect(text)]
+    assert found == [("SECRET", _PASSWORD)]
+
+
+def test_other_email_addresses_next_to_a_url_password_are_kept() -> None:
+    text = "postgres://app:" + _PASSWORD + "@db.example.com/app, ana.vidal@example.org"
+    found = [(span.entity_type, text[span.start : span.end]) for span in DETECTOR.detect(text)]
+    assert found == [("SECRET", _PASSWORD), ("EMAIL", "ana.vidal@example.org")]
+
+
+def test_url_password_is_still_an_email_with_its_host_when_secrets_are_off() -> None:
+    detector = RuleDetector(enabled_types=DEFAULT_RULE_TYPES - {"SECRET"})
+    text = "postgres://app:" + _PASSWORD + "@db.example.com/app"
+    assert _found(detector, text) == [_PASSWORD + "@db.example.com"]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://localhost:3000/@alice",
+        "http://example.com:8080/users/@bob",
+        "https://host.example.com:443?x=@y",
+        "https://host.example.com:8080#@frag",
+    ],
+)
+def test_port_and_path_are_not_a_password(url: str) -> None:
+    assert _found(DETECTOR, f"See {url} now", "SECRET") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://user@host.example.com/",
+        "https://host.example.com/a:b@c",
+        "mailto:ana@example.org",
+        "redis://:@cache:6379",
+        "a://b: with no at sign",
+        "postgres://app:pw",
+    ],
+)
+def test_url_without_a_password_has_no_secret(text: str) -> None:
+    assert _found(DETECTOR, text, "SECRET") == []
+
+
+@pytest.mark.parametrize("end", ['"', "'", "<", ">", " ", _NEWLINE])
+def test_url_password_ends_at_a_space_a_quote_or_an_angle_bracket(end: str) -> None:
+    text = _url("postgres", "app", _PASSWORD, f"db{end}ana.vidal@example.org")
+    assert _found(DETECTOR, text, "SECRET") == [_PASSWORD]
+
+
+def test_url_password_runs_to_the_last_at_of_its_run_and_keeps_the_address_there() -> None:
+    text = _url("https", "u", _PASSWORD, "host.example.com/?to=ana.vidal@example.org")
+    assert _found(DETECTOR, text, "SECRET") == [_PASSWORD + "@host.example.com/?to=ana.vidal"]
+    assert "ana.vidal@example.org" in _found(DETECTOR, text, "EMAIL")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "dsn=" + _url("postgres", "app", "Zq7v", "db/app,owner=ana.vidal@vidal.example.org"),
+        "http://localhost:${PORT}/api/invite?email=ana.vidal@vidal.example.org",
+        "http://localhost:PORT/x?e=ana.vidal@vidal.example.org",
+        "http://[2001:db8::1]:8080/?email=ana.vidal@vidal.example.org",
+        "http://localhost:PORT#ana.vidal@vidal.example.org",
+    ],
+    ids=["an-at", "template-port", "word-port", "ipv6", "fragment"],
+)
+def test_an_address_after_a_url_password_that_may_run_past_the_host_is_kept(text: str) -> None:
+    assert "ana.vidal@vidal.example.org" in _found(DETECTOR, text, "EMAIL")
+
+
+@pytest.mark.parametrize(
+    ("text", "token"),
+    [
+        ("Authorization: Bearer Bearer " + _BEARER, _BEARER),
+        ("Authorization: Basic Basic " + _ALADDIN, _ALADDIN),
+    ],
+    ids=["bearer", "basic"],
+)
+def test_a_scheme_written_twice_still_gives_its_credentials(text: str, token: str) -> None:
+    assert _found(DETECTOR, text, "SECRET") == [token]
+
+
+_URL_PASSWORD_CHARACTERS = st.characters(
+    codec="utf-8", exclude_categories=("Cc", "Cs", "Zs", "Zl", "Zp"), exclude_characters="\"'<>"
+)
+
+
+@given(
+    st.text(_URL_PASSWORD_CHARACTERS, min_size=1),
+    st.sampled_from(["app", "", "user.name", "ana%40example.org"]),
+    st.sampled_from(["db", "localhost:5432/app", "db.example.com/app?ssl=true"]),
+)
+def test_url_password_of_any_characters_is_one_secret(password: str, user: str, host: str) -> None:
+    assume(re.match(r"\d+[/?#]", password) is None)
+    prefix = f"Use postgres://{user}:"
+    text = f"{prefix}{password}@{host} now"
+    assert _only_secret(text, len(prefix), len(prefix) + len(password))
+
+
+_PRINTABLE = st.characters(codec="utf-8", categories=("L", "M", "N", "P", "S")) | st.just(" ")
+
+
+@given(st.text(_PRINTABLE.filter(lambda char: char != ":")), st.text(_PRINTABLE))
+def test_basic_credentials_of_any_user_and_password_are_one_secret(
+    user: str, password: str
+) -> None:
+    token = _b64(f"{user}:{password}")
+    prefix = "Authorization: Basic "
+    assert _only_secret(prefix + token, len(prefix), len(prefix) + len(token))
+
+
+@given(
+    st.text(st.sampled_from(_B64TOKEN), min_size=15),
+    st.sampled_from(_ALNUM + "-_~+/"),
+    st.sampled_from(["", "=", "=="]),
+)
+def test_bearer_credentials_of_any_b64token_are_one_secret(
+    body: str, last: str, padding: str
+) -> None:
+    token = body + last + padding
+    prefix = "Authorization: Bearer "
+    assert _only_secret(prefix + token, len(prefix), len(prefix) + len(token))
+
+
+_PROVIDER_KEYS = [
+    ("sk" + "_live_", _ALNUM, 20),
+    ("sk" + "_test_", _ALNUM, 20),
+    ("rk" + "_live_", _ALNUM, 20),
+    ("rk" + "_test_", _ALNUM, 20),
+    ("sk" + "_org_live_", _ALNUM, 20),
+    ("wh" + "sec_", _ALNUM, 20),
+    ("AI" + "za", _ALNUM + "_-", 35),
+    ("hf" + "_", _ALNUM, 20),
+    ("hf" + "_oauth_", _ALNUM, 20),
+    *((prefix + "-", _ALNUM + "_-", 20) for prefix in GITLAB_PREFIXES),
+]
+
+
+@given(st.sampled_from(_PROVIDER_KEYS), st.data())
+def test_provider_key_with_any_body_is_one_secret(
+    key: tuple[str, str, int], data: st.DataObject
+) -> None:
+    prefix, alphabet, minimum = key
+    body = data.draw(st.text(st.sampled_from(alphabet), min_size=minimum, max_size=minimum + 40))
+    text = f"Key: {prefix}{body} ok"
+    assert _only_secret(text, 5, 5 + len(prefix) + len(body))

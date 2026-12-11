@@ -53,7 +53,7 @@ Read [AGENTS.md](../../AGENTS.md) first. Its rules apply to every slice.
 | 39 | [slice-39-glued-to-propagated.md](slice-39-glued-to-propagated.md) | A value glued to an occurrence that only propagation finds | 38 | done |
 | 40 | [slice-40-forwarded-headers.md](slice-40-forwarded-headers.md) | Only provider headers reach the provider | 39 | done |
 | 41 | [slice-41-citations.md](slice-41-citations.md) | Citations and audio transcripts of earlier answers never reach the provider | 40 | done |
-| 42 | [slice-42-common-credentials.md](slice-42-common-credentials.md) | Keys of common providers, passwords in URLs and Authorization credentials | 41 | planned |
+| 42 | [slice-42-common-credentials.md](slice-42-common-credentials.md) | Keys of common providers, passwords in URLs and Authorization credentials | 41 | done |
 
 Slices 02 and 03 can be done in either order. Slices 09 and 11 can be done any time after 04.
 The first usable end-to-end product exists after slice 06; the first one worth deploying, after

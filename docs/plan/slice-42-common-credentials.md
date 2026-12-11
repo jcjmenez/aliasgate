@@ -11,7 +11,8 @@ which reached the provider unchanged:
 
 Each is replaced as a `SECRET`. Only the password of a URL and only the credentials after
 `Bearer` or `Basic` are replaced, so the model still sees the scheme, the user, the host and
-the word `Bearer`.
+the word `Bearer`. A password that is a word is replaced wherever the word appears, as any
+detected value (decision 5).
 
 Before this slice the `SECRET` rules knew `sk-` keys, GitHub, AWS and Slack tokens, JSON Web
 Tokens and PEM keys. A URL's password was replaced only by accident, when it and the host after
@@ -89,13 +90,28 @@ Slice 41 (merged). No pull request is open.
   password at the first `/`, `?` or `#` after the user, as a URL parser does. A password
   written unescaped with one of them (`Gu3st#Pass`) would be cut, and pasting such a URL is
   how people ask why their connection fails.
-- **The email the password forms with the host is dropped.** When `SECRET` is enabled, an
-  `EMAIL` span whose `@` is the `@` that ends a URL password is not reported. That `@` separates
+- **The email the password forms with the host is dropped** (narrowed after the security
+  review, see below). When `SECRET` is enabled, an `EMAIL` span whose `@` is the `@` that ends
+  a URL password holding none of `@`, `/`, `?` and `#` is not reported. That `@` separates
   the credentials from the host, not a mailbox from a domain, and the email span would take the
   host with the password. With `SECRET` disabled the email is still reported, so the password
   is still replaced as before. This happens inside the rule detector, between two of its own
   types. The resolution and the absorption of the engine are unchanged.
 - **The ML layer is unchanged.** It does not read keys or tokens.
+
+## Decision taken with the maintainer after the security review (2026-12-11)
+
+5. **A URL password is a secret even when it is a word or a default.**
+   `postgres://postgres:postgres@localhost:5432/postgres` sends
+   `[SECRET_1]://[SECRET_1]:[SECRET_1]@localhost:5432/[SECRET_1]`, and the word is replaced in
+   the prose too, because propagation replaces a detected value wherever it appears. With
+   `app:password` and a tool whose schema has a property `password`, the leak audit finds the
+   password in the property name, which is forwarded as written, and the request fails with
+   `500 leak_audit_failed`. A weak or default password is still the credential of something.
+  The CHANGELOG says so under "Changed".
+   Rejected: a password equal to the user is not a secret (the provider would see it), and a
+   fixed list of default passwords (arbitrary, and they can be real). Two gateway tests pin
+   both effects.
 
 ## Found while specifying (2026-12-11, synthetic data)
 
@@ -170,6 +186,61 @@ passed unchanged (6,752 tests).
   `postgresql://[userspec@][hostspec][/dbname][?paramspec]`, `userspec` is
   `user[:password]`, the scheme is `postgresql://` or `postgres://`, and symbols with special
   meaning must be percent-encoded.
+
+## Found by the security review (2026-12-11, synthetic data)
+
+- **Blocker: a test domain outside the plan's.** `cluster0.example.net` became
+  `cluster0.example.com` (AGENTS.md rule 1 names `example.com` and `example.org`).
+- **The domain of an address after a URL password.** The password runs to the last `@` of the
+  run, so in `dsn=postgres://app:<pw>@db/app,owner=ana.vidal@vidal.example.org` it ran to the
+  address's `@`, the address's email span was dropped, and `@vidal.example.org` reached the
+  provider. On `main` the address was replaced whole. Fixed: the email is dropped only when the
+  password holds none of `@`, `/`, `?` and `#`, the characters that end the authority or the
+  userinfo (RFC 3986), and then that `@` separates the credentials from the URL's own host.
+  Otherwise the address is kept and the engine merges it with the password (slice 38's
+  absorption), so the request sends one `[SECRET_1]`. The same holds for an escaped address
+  (`?notify=ana.vidal%40vidal.example.org`), which the decoded level finds. A first fix checked
+  only `@`; the second review found that a port that is not digits
+  (`http://localhost:${PORT}/api/invite?email=ana.vidal@vidal.example.org`, a word, an IPv6
+  host in brackets) still let the domain through. The cost: a password with a `#` or a `/`
+  written unescaped takes the host with it, as on `main` for a host with a dot.
+- **A scheme written twice.** `Bearer Bearer <token>` sent the token: the group `Bearer` was
+  rejected (too short) and `_scan` resumed one character after the group's start, inside the
+  second word. Fixed: it resumes one character after the match's start, as before slice 42.
+  Each rejected group is searched again at most once, so the scan stays linear.
+- **Basic credentials in Windows-1252 and Latin-1.** RFC 7617 leaves the charset undefined,
+  so a token is a secret when it reads as printable text with a colon in UTF-8 or in
+  Windows-1252 (`€`, and `contraseña` as Latin-1 writes it). A third, Latin-1 reading was
+  tried and dropped: the mutation run showed it could accept nothing more, since Windows-1252
+  reads Latin-1's printable characters the same way and the five bytes it cannot read are
+  control characters in Latin-1. A token whose every reading holds a control character is
+  still not a secret. The false-positive scan was run again with these rules: no new span in
+  third-party code.
+- **Credential-shaped literals.** The synthetic password and the URLs with credentials in the
+  tests and the probe are assembled at run time, as the plan README asks, and no `noqa: S105`
+  is left.
+- **Docs.** "The scheme, the user and the host stay" now names its two exceptions, and the
+  threat model lists what is still sent: a URL password with a space, a quote or an angle
+  bracket, one starting with digits followed by `/`, `?` or `#` (read as a port), and Basic
+  credentials with a control character.
+- **Accepted (utility, nothing leaks).** In a compact JSON text that escapes its quotes as
+  `\u0022`, the raw level reads the whole text as one run, so a URL password there runs to the
+  text's last `@`. The decoded level reads the quotes, and the merge sends no part of an
+  address.
+
+## Decisions made while implementing
+
+- **The validators have names.** `_bearer_credentials` (at least `_BEARER_MIN` characters) and
+  `_basic_credentials`, rather than lambdas, so a mutation can target each and their
+  docstrings say why.
+- **The run end has no `\Z` branch.** `_URL_RUN_END` matches whitespace, a quote or an angle
+  bracket, and a run with none ends at the end of the text, so both branches are reachable.
+- **More tests than listed.** `test_organisation_and_oauth_keys_are_secrets` (`sk_org_live_`,
+  `sk_org_test_`, `hf_oauth_`) and `test_other_email_addresses_next_to_a_url_password_are_kept`.
+  The gateway test file also has an `ml` test, which sends the same values with the ML layer on.
+- **`test_url_password_is_still_an_email_with_its_host_when_secrets_are_off` passes on `main`.**
+  It records behaviour this slice keeps, and kills the mutant that drops the email with secrets
+  off.
 
 ## Dependencies to add
 
@@ -309,7 +380,10 @@ password with `SECRET` and `EMAIL` both enabled and expects the email.
   `base64`), without padding, lower case, then a final `.`.
 - `test_basic_word_without_credentials_is_not_a_secret`, parametrised:
   `Basic authentication`, `Basic internationalization`, a token that decodes without a colon,
-  one that is not UTF-8, one that decodes to a tab and a colon.
+  one that decodes to two control characters and a colon, one that decodes to a tab and a
+  colon. `test_basic_credentials_are_a_secret_without_the_scheme` also takes a Latin-1 and a
+  Windows-1252 token.
+- `test_a_scheme_written_twice_still_gives_its_credentials`: `Bearer Bearer` and `Basic Basic`.
 - `test_url_password_is_a_secret_up_to_the_last_at`, parametrised: `localhost`, a service
   name, an IPv4 address, no user, `mongodb+srv`, `https`, a `#`, a `&`, a `/`, an `@` and a
   `%40` inside it. The surface is the password.
@@ -320,8 +394,11 @@ password with `SECRET` and `EMAIL` both enabled and expects the email.
 - `test_url_without_a_password_has_no_secret`, parametrised: `https://user@host`,
   `https://host/a:b@c`, `mailto:ana@example.org`, `redis://:@host`, `a://b:` with no `@`.
 - `test_url_password_ends_at_a_space_a_quote_or_an_angle_bracket`.
-- `test_url_password_runs_to_the_last_at_of_its_run`: `https://u:pw@host/?to=ana@example.org`
-  gives `pw@host/?to=ana`.
+- `test_url_password_runs_to_the_last_at_of_its_run_and_keeps_the_address_there`:
+  `https://u:pw@host/?to=ana@example.org` gives `pw@host/?to=ana`, and the email
+  `ana@example.org` is still reported.
+- `test_an_address_after_a_url_password_that_may_run_past_the_host_is_kept`, parametrised:
+  a password with an `@`, a template port, a word port, an IPv6 host, a fragment.
 - `test_adversarial_input_is_scanned_in_linear_time` gains the inputs of "Timing".
 - Property `test_url_password_of_any_characters_is_one_secret`: any non-empty password without
   whitespace, quotes or angle brackets, and not a port and a path, in
@@ -334,10 +411,15 @@ password with `SECRET` and `EMAIL` both enabled and expects the email.
 - Property `test_provider_key_with_any_body_is_one_secret`: each prefix and any body of its
   alphabet at its minimum length or more.
 
-`tests/proxy/test_app_credentials.py` (new): each form of the probe candidate goes once as a
-tool result and once pasted into the user message, on both routes. The upstream body holds no
-fragment of the value. The scheme word, the user and the host still reach it. The answer, which
-echoes the placeholders, gives the value back to the client.
+`tests/proxy/test_app_credentials.py` (new): ten of the probe candidate's forms go once as a
+tool result and once pasted into the user message, on both routes, with and without (`ml`) the
+ML layer. The upstream body holds no
+fragment of the value. The scheme word and the user still reach it, and the host unless the
+password holds a `#` (`url-hash`). The answer, which
+echoes the placeholders, gives the value back to the client. Three more forms put an address
+after a URL password: after a path, plainly and percent-escaped. Two tests pin decision 5:
+`test_a_url_password_that_is_a_word_is_replaced_wherever_the_word_is` and
+`test_a_url_password_named_by_a_schema_property_fails_the_leak_audit`.
 
 **Mutation** (`tools/mutants.py`):
 - `group` ignored by `_scan`;
@@ -351,7 +433,10 @@ echoes the placeholders, gives the value back to the client.
 - the email dropped with secrets off;
 - `(?:org_)?` and `hf_oauth_` removed;
 - the GitLab dot pieces removed;
-- `{35,}` for `{35}`.
+- `{35,}` for `{35}`;
+- after the security review: the delimiter check of the dropped email removed or reduced to
+  `@`, `_scan` resuming after the group's start again, the Windows-1252 reading removed, and
+  `_credentials_text`'s colon and printable checks removed.
 
 ## Acceptance checklist
 
