@@ -147,8 +147,11 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    the text is sent as written there too, since the ML layer never reports it; that leaks only a
    tool named like someone's user name (`juan_perez`), which the tool definitions already send
    unchanged. The end user's approximate location is removed by default
-   (`policy.strip_user_location`). The values of the request headers the gateway forwards
-   (architecture §7) pass neither the engine nor the leak audit: a customer value an
+   (`policy.strip_user_location`), and the citations of earlier answers (OpenAI `annotations`,
+   the `citations` of the Anthropic text blocks the dialect walks) always are; under
+   `unsupported_content: pass`, a `document` or `search_result` block is forwarded whole, the
+   citations of its inner text blocks included. The values of the request headers the gateway
+   forwards (architecture §7) pass neither the engine nor the leak audit: a customer value an
    application puts in `x-client-request-id`, `idempotency-key` or a header named in
    `upstreams.forward_headers` is sent as written.
 10. **A front proxy writing into a forwarded header.** The gateway tells request headers apart

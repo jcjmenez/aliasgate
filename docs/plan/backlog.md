@@ -83,6 +83,13 @@ OpenAI Responses API (stateless mode first), Google Gemini, AWS Bedrock and Vert
 the Anthropic API, embeddings (one-way: pseudonymise only, with a warning about retrieval
 quality).
 
+**Annotation offsets after restoration** (found while specifying slice 41). An OpenAI answer's
+`annotations` give a `start_index` and an `end_index` into `message.content`. The provider counts
+them in the text with placeholders, so once the content is restored they point at the wrong
+characters whenever a placeholder and its value differ in length. Nothing leaks; a client that
+underlines the cited span underlines the wrong one. A fix needs `restore` to report where each
+placeholder went, and the streamed path the same.
+
 ## 5. Utility evaluation
 
 Measure how much answers degrade: a fixed task set (summarise, extract, draft a reply, answer

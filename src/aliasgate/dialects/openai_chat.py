@@ -23,7 +23,9 @@ the numbers of tool-call arguments (integers and floats with an integral value, 
 string only when their text changes) and the `enum`, `const`, `default` and `examples` strings
 and numbers of schemas; schema keys never are.
 
-With the policy's `strip_user_location`, `web_search_options.user_location` is removed.
+With the policy's `strip_user_location`, `web_search_options.user_location` is removed. Under
+every policy, each message loses its `annotations`: the citations of an earlier answer, which
+the engine never reads (architecture §6.1).
 
 The request also reports the names it forwards unchanged, whatever the policy (architecture
 §6): its tool names (`tools[].function.name`, `tools[].custom.name`, `functions[].name`, each
@@ -105,6 +107,7 @@ class _Collector:
         if function_call is not None:
             where = f"{where}.function_call"
             self.arguments(_object(function_call, where), where)
+        message.pop("annotations", None)
 
     def content(self, holder: dict[str, Any], where: str) -> None:
         value = holder.get("content")
@@ -315,12 +318,13 @@ class OpenAIChatDialect:
     name = "openai_chat"
 
     def prepare_request(self, body: dict[str, Any], policy: Policy) -> PreparedRequest:
-        """Collect the slots of `body` in the documented order and strip end-user identifiers
-        and location.
+        """Collect the slots of `body` in the documented order, strip end-user identifiers
+        and location, and remove every message's `annotations`.
 
         Raises UnsupportedContentError for uninspectable content under policy `block`, and
         MalformedRequestError when a walked field has the wrong shape. Changes `body` only
-        through the returned slots and finalizers, and by removing identifiers and location.
+        through the returned slots and finalizers, and by removing identifiers, location and
+        annotations.
         """
         if not isinstance(body, dict):
             raise MalformedRequestError("body: expected an object")

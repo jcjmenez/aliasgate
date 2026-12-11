@@ -4,6 +4,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from aliasgate.detectors.dictionary import DictionaryDetector, Term
 from aliasgate.detectors.rules import RuleDetector
@@ -1177,3 +1179,220 @@ def test_tool_input_and_input_example_values_report_their_key_and_nothing_else_d
         ("219099999", "ssns"),
         ("078 05 1120", "Social Security Number"),
     ]
+
+
+# Citations of earlier answers are removed (slice 41)
+
+_EMAIL = "juan.perez@example.com"
+_CITATIONS: dict[str, dict[str, Any]] = {
+    "char_location": {
+        "cited_text": f"Mail {_EMAIL}",
+        "document_index": 0,
+        "document_title": f"Notes on {_EMAIL}",
+        "start_char_index": 0,
+        "end_char_index": 9,
+    },
+    "page_location": {
+        "cited_text": f"Mail {_EMAIL}",
+        "document_index": 0,
+        "document_title": f"Notes on {_EMAIL}",
+        "start_page_number": 1,
+        "end_page_number": 2,
+    },
+    "content_block_location": {
+        "cited_text": f"Mail {_EMAIL}",
+        "document_index": 0,
+        "document_title": f"Notes on {_EMAIL}",
+        "start_block_index": 0,
+        "end_block_index": 1,
+    },
+    "web_search_result_location": {
+        "cited_text": f"Mail {_EMAIL}",
+        "encrypted_index": "ZW5jcnlwdGVkLWV4YW1wbGU=",
+        "title": f"Profile of {_EMAIL}",
+        "url": f"https://example.com/people/{_EMAIL}",
+    },
+    "search_result_location": {
+        "cited_text": f"Mail {_EMAIL}",
+        "search_result_index": 0,
+        "source": f"https://example.com/people/{_EMAIL}",
+        "title": f"Profile of {_EMAIL}",
+        "start_block_index": 0,
+        "end_block_index": 1,
+    },
+}
+
+
+def _cited(kind: str = "char_location") -> dict[str, Any]:
+    return {"type": "text", "text": "Found it.", "citations": [{"type": kind, **_CITATIONS[kind]}]}
+
+
+def _answered(block: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "model": "claude-example",
+        "max_tokens": 64,
+        "messages": [
+            {"role": "user", "content": "Who is it?"},
+            {"role": "assistant", "content": [block]},
+            {"role": "user", "content": "More, please."},
+        ],
+    }
+
+
+@pytest.mark.parametrize("kind", list(_CITATIONS))
+def test_citations_are_removed_from_text_blocks(kind: str) -> None:
+    body = _answered(_cited(kind))
+    assert _texts(body) == ["Who is it?", "Found it.", "More, please."]
+    assert body["messages"][1]["content"] == [{"type": "text", "text": "Found it."}]
+    assert _EMAIL not in json.dumps(body)
+
+
+def test_citations_are_removed_from_system_message_and_tool_result_text_blocks() -> None:
+    use = {"type": "tool_use", "id": "toolu_1", "name": "lookup", "input": {}}
+    result = {"type": "tool_result", "tool_use_id": "toolu_1", "content": [_cited("char_location")]}
+    body: dict[str, Any] = {
+        "model": "claude-example",
+        "system": [_cited("search_result_location")],
+        "messages": [
+            {"role": "user", "content": [_cited("page_location")]},
+            {"role": "assistant", "content": [use]},
+            {"role": "user", "content": [result]},
+        ],
+    }
+    assert _texts(body) == ["Found it.", "Found it.", "Found it."]
+    assert body["system"] == [{"type": "text", "text": "Found it."}]
+    assert body["messages"][0]["content"] == [{"type": "text", "text": "Found it."}]
+    assert body["messages"][2]["content"][0]["content"] == [{"type": "text", "text": "Found it."}]
+    assert _EMAIL not in json.dumps(body)
+
+
+@pytest.mark.parametrize(
+    "citations",
+    [[], None, {"cited_text": _EMAIL}, _EMAIL],
+    ids=["empty", "null", "object", "string"],
+)
+def test_citations_are_removed_whatever_their_value(citations: Any) -> None:
+    body = _answered({"type": "text", "text": "Found it.", "citations": citations})
+    DIALECT.prepare_request(body, Policy())
+    assert body["messages"][1]["content"] == [{"type": "text", "text": "Found it."}]
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        Policy(tool_definitions=False),
+        PASS,
+        Policy(strip_user_identifiers=False, strip_user_location=False),
+    ],
+    ids=["tool-definitions-off", "pass", "stripping-off"],
+)
+def test_citations_are_removed_under_every_policy(policy: Policy) -> None:
+    body = _answered(_cited())
+    DIALECT.prepare_request(body, policy)
+    assert "citations" not in body["messages"][1]["content"][0]
+
+
+def test_document_and_search_result_blocks_keep_their_citations_switch() -> None:
+    document = {**DOCUMENT, "citations": {"enabled": True}}
+    search_result = {
+        "type": "search_result",
+        "source": "https://example.com/s",
+        "title": "Result",
+        "content": [{"type": "text", "text": "Alice Johnson"}],
+        "citations": {"enabled": True},
+    }
+    body = _user([document, search_result, {"type": "text", "text": "Summarise."}])
+    original = copy.deepcopy(body)
+    assert _texts(body, PASS) == ["Summarise."]
+    assert body == original
+
+
+def test_thinking_blocks_are_untouched_next_to_removed_citations() -> None:
+    thinking = {"type": "thinking", "thinking": f"Mail {_EMAIL}.", "signature": SIGNATURE}
+    body = _answered(_cited())
+    body["messages"][1]["content"].insert(0, copy.deepcopy(thinking))
+    DIALECT.prepare_request(body, Policy())
+    assert body["messages"][1]["content"] == [thinking, {"type": "text", "text": "Found it."}]
+
+
+def test_a_text_block_without_text_is_reported_at_its_position_even_with_citations() -> None:
+    block = _cited()
+    del block["text"]
+    with pytest.raises(MalformedRequestError) as raised:
+        DIALECT.prepare_request(_answered(block), Policy())
+    assert str(raised.value) == "messages[1].content[0].text: expected a string"
+    assert _EMAIL not in str(raised.value)
+
+
+_FIELD_TEXT = st.text(max_size=12)
+_JSON = st.recursive(
+    st.none() | st.booleans() | st.integers() | st.text(max_size=8),
+    lambda inner: st.lists(inner, max_size=3) | st.dictionaries(st.text(max_size=5), inner),
+    max_leaves=8,
+)
+_CITATION = st.builds(
+    lambda kind, text: {
+        "type": kind,
+        **{
+            key: text if isinstance(value, str) else value
+            for key, value in _CITATIONS[kind].items()
+        },
+    },
+    st.sampled_from(list(_CITATIONS)),
+    _FIELD_TEXT,
+)
+_TEXT_BLOCK = st.builds(
+    lambda text, citations: {"type": "text", "text": text, "citations": citations},
+    _FIELD_TEXT,
+    st.lists(_CITATION, max_size=2) | _JSON,
+)
+
+
+@st.composite
+def _cited_content(draw: st.DrawFn) -> str | list[dict[str, Any]]:
+    if draw(st.booleans()):
+        return draw(_FIELD_TEXT)
+    blocks = draw(st.lists(_TEXT_BLOCK, max_size=2))
+    if draw(st.booleans()):
+        tool_input = draw(st.dictionaries(st.text(max_size=5), _FIELD_TEXT, max_size=3))
+        blocks.append({"type": "tool_use", "id": "toolu_1", "name": "f", "input": tool_input})
+    if draw(st.booleans()):
+        inner = draw(_FIELD_TEXT | st.lists(_TEXT_BLOCK, max_size=2))
+        blocks.append({"type": "tool_result", "tool_use_id": "toolu_1", "content": inner})
+    return blocks
+
+
+def _without_citations(value: Any) -> Any:
+    if isinstance(value, list):
+        return [_without_citations(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            key: _without_citations(item)
+            for key, item in value.items()
+            if not (key == "citations" and value.get("type") == "text")
+        }
+    return value
+
+
+@settings(max_examples=300)
+@given(
+    system=st.none() | _FIELD_TEXT | st.lists(_TEXT_BLOCK, max_size=2),
+    contents=st.lists(_cited_content(), min_size=1, max_size=3),
+)
+def test_property_removing_citations_is_the_only_change(
+    system: str | list[dict[str, Any]] | None, contents: list[Any]
+) -> None:
+    messages = [
+        {"role": ("user", "assistant")[n % 2], "content": c} for n, c in enumerate(contents)
+    ]
+    cited: dict[str, Any] = {"model": "claude-example", "system": system, "messages": messages}
+    plain = _without_citations(copy.deepcopy(cited))
+    with_them = DIALECT.prepare_request(cited, Policy())
+    without = DIALECT.prepare_request(plain, Policy())
+    assert with_them.texts() == without.texts()
+    assert with_them.labels() == without.labels()
+    assert with_them.keys() == without.keys()
+    new_texts = [f"[SLOT_{number}]" for number in range(1, len(with_them.texts()) + 1)]
+    with_them.apply(new_texts)
+    without.apply(new_texts)
+    assert cited == plain

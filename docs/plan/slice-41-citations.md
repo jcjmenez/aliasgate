@@ -116,6 +116,30 @@ Provider shapes, checked on 2026-12-11 through Context7:
     `{"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}`
     (shape also checked in slice 08).
 
+## Found after implementing (2026-12-11, synthetic data)
+
+- The reproduction above on the branch: **0 of 56** leaked with the value only in a citation,
+  **0 of 56** rejected with it also in the text (all 200).
+- `leak_probe.py citations`: 12 of 12 leaked on `main` (run with the branch's probe against
+  `main`'s `src`), 0 of 12 on the branch; controls 0 of 12 on both.
+- `main`'s tests against the new code: only `test_ping_and_error_events_pass_unchanged` fails,
+  the expectation listed in "Changed by this slice".
+- Both properties pass at 2,000 examples. Over 2,000 examples the generators gave 1,710
+  messages with a `url_citation` annotation and 383 with a tool call (OpenAI), and 949 message,
+  275 `system` and 168 `tool_result` text blocks with citations (Anthropic).
+
+## Decisions made while implementing
+
+- OpenAI: `_Collector.message` removes `annotations` as its last step, after every check of the
+  message, so a malformed message is reported exactly as before.
+- Anthropic: `_Collector.text` is the one place a `text` block is walked (`system` and `block`
+  call it). It adds the text slot, then removes `citations`.
+- The error event: `restore_all_strings` returns a new object, so comparing it with the parsed
+  data tells whether anything was restored; the original event is returned when nothing was.
+- Leak probe: both new places share `_answered` (an earlier answer between two user messages).
+  The candidate's control forms are the same six values, sent to the plain text places through
+  `control_places`.
+
 ## Dependencies to add
 
 None.

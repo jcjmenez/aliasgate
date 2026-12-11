@@ -210,6 +210,57 @@ def test_object_shapes_hold_the_value_under_the_key() -> None:
     }
 
 
+def test_control_forms_go_to_control_places_when_a_candidate_names_them() -> None:
+    forms = (
+        probe.Form("bare", "078051120", ("078051120",)),
+        probe.Form("control", "078-05-1120", ("078051120",), control=True),
+    )
+    candidate = probe.Candidate(
+        "c", "x", forms, places=("openai-annotation",), control_places=("anthropic-text",)
+    )
+    placed = [(case.form, case.place) for case in probe.cases(candidate)]
+    assert placed == [("bare", "openai-annotation"), ("control", "anthropic-text")]
+    unnamed = probe.Candidate("c", "x", forms, places=("openai-text",))
+    assert [case.place for case in probe.cases(unnamed)] == ["openai-text"] * 2
+
+
+def _strings(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [text for item in value.values() for text in _strings(item)]
+    if isinstance(value, list):
+        return [text for item in value for text in _strings(item)]
+    return []
+
+
+def test_the_citation_places_hold_the_value_in_every_string_field() -> None:
+    value = "Ana María López"
+    openai = probe.PLACES["openai-annotation"].build(value)
+    assert openai is not None
+    annotations = openai["messages"][1]["annotations"]
+    assert [item["url_citation"]["title"] for item in annotations] == [value]
+    assert [item["url_citation"]["url"] for item in annotations] == ["https://example.com/" + value]
+    anthropic = probe.PLACES["anthropic-citation"].build(value)
+    assert anthropic is not None
+    citations = anthropic["messages"][1]["content"][0]["citations"]
+    assert [citation["type"] for citation in citations] == [
+        "char_location",
+        "page_location",
+        "content_block_location",
+        "web_search_result_location",
+        "search_result_location",
+    ]
+    for citation in citations:
+        for key, text in citation.items():
+            if key in ("url", "source"):
+                assert text == "https://example.com/" + value
+            elif key not in ("type", "encrypted_index") and isinstance(text, str):
+                assert text == value
+    held = [text for text in _strings(citations) if value in text]
+    assert len(held) == 12
+
+
 # --- running and counting -----------------------------------------------------------------------
 
 
