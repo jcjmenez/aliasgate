@@ -85,6 +85,15 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    hyphens is found in a text that names an SSN keyword and as the value of an object key that
    names one (`{"ssn": "078051120"}` in tool-call arguments); still sent as written is one
    anywhere else, such as under a key that names no SSN or in the examples of a tool schema.
+   Keys and tokens are found by their prefix, a URL's password by its place in the URL, and `Bearer`
+   and `Basic` credentials after the word (slice 42); still sent as written are a password or a key
+   under a key that names it (`Password=…;` in a connection string, `DB_PASSWORD=…`, `"password":
+   "…"`, `Authorization: Token …`, an OAuth answer's `access_token`), `Bearer` credentials shorter
+   than 16 characters, `Basic` credentials holding a control character or written in a charset other
+   than UTF-8 and Windows-1252 (a password in Shift_JIS or GBK), a URL password with a space, a
+   quote or an angle bracket inside it or one that starts with digits followed by `/`, `?` or `#`
+   (read as a port: `postgres://app:2024#Spring@localhost/app`), a GitLab personal access token with
+   a custom prefix, and the keys of providers whose keys have no known prefix.
 2. **Identification by context.** Job titles, rare events, small-town references or combinations
    of facts can identify a person without any detectable entity. No mitigation in the gateway.
 3. **Content the gateway cannot read.** Images, audio and file attachments are rejected by

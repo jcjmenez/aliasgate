@@ -1,5 +1,7 @@
 """Rule-based detection of structured identifiers, validated by checksums or libraries."""
 
+import base64
+import binascii
 import ipaddress
 import itertools
 import re
@@ -52,6 +54,11 @@ _INTERNATIONAL_SOURCES: Final = frozenset(
     }
 )
 _SECRET_SCORE: Final = 1.0
+_BEARER_MIN: Final = 16
+# How Basic credentials are read (RFC 7617 leaves the charset undefined). Windows-1252 reads
+# Latin-1's printable characters the same way, and the bytes it cannot read are control
+# characters in Latin-1, so a Latin-1 reading would accept nothing more.
+_BASIC_ENCODINGS: Final = ("utf-8", "cp1252")
 # Above the phone score: nine digits grouped 3-2-4 with hyphens are written as an SSN, even
 # when they also form a valid Spanish number.
 _SSN_SCORE: Final = 0.95
@@ -76,6 +83,31 @@ def _ipv6_valid(candidate: str) -> bool:
     except ValueError:
         return False
     return True
+
+
+def _bearer_credentials(token: str) -> bool:
+    """At least 16 characters: shorter, the English words after "bearer" would be taken."""
+    return len(token) >= _BEARER_MIN
+
+
+def _basic_credentials(token: str) -> bool:
+    """The token is the base64 of a user-id, a colon and a password (RFC 7617): read as UTF-8
+    or Windows-1252 (the RFC leaves the charset undefined), it is printable text that holds a
+    colon."""
+    try:
+        decoded = base64.b64decode(token + "=" * (-len(token) % 4), validate=True)
+    except binascii.Error:
+        return False
+    return any(_credentials_text(decoded, encoding) for encoding in _BASIC_ENCODINGS)
+
+
+def _credentials_text(data: bytes, encoding: str) -> bool:
+    """`data`, read in `encoding`, is printable text that holds a colon."""
+    try:
+        text = data.decode(encoding)
+    except UnicodeDecodeError:
+        return False
+    return ":" in text and text.isprintable()
 
 
 def _card_valid(candidate: str) -> bool:
@@ -140,8 +172,9 @@ def _iban_shorten(candidate: str) -> str | None:
 
 @dataclass(frozen=True, slots=True)
 class _Rule:
-    """A candidate pattern, an optional validator, how to shorten a rejected candidate, and
-    whether a value may start inside an accepted one."""
+    """A candidate pattern, an optional validator, how to shorten a rejected candidate,
+    whether a value may start inside an accepted one, and the group of the pattern that is the
+    value (the whole match by default)."""
 
     entity_type: str
     pattern: re.Pattern[str]
@@ -149,6 +182,7 @@ class _Rule:
     validate: Callable[[str], bool] | None = None
     shorten: Callable[[str], str | None] | None = None
     inside: bool = False
+    group: int = 0
 
 
 # Unicode's space separators (category Zs) but the space itself: people and documents copied
@@ -283,6 +317,42 @@ _RULES: Final[tuple[_Rule, ...]] = (
         ),
         _SECRET_SCORE,
     ),
+    # Stripe secret and restricted keys, live, test or of an organisation, and webhook signing
+    # secrets (slice 42).
+    _Rule(
+        SECRET,
+        re.compile(r"(?<![A-Za-z0-9])(?:(?:sk|rk)_(?:org_)?(?:live|test)|whsec)_[A-Za-z0-9]{20,}"),
+        _SECRET_SCORE,
+    ),
+    # Google API keys: AIza and 35 more characters, as the example key on Google Cloud's page.
+    _Rule(SECRET, re.compile(r"(?<![A-Za-z0-9])AIza[A-Za-z0-9_-]{35,}"), _SECRET_SCORE),
+    _Rule(SECRET, re.compile(r"(?<![A-Za-z0-9])hf_(?:oauth_)?[A-Za-z0-9]{20,}"), _SECRET_SCORE),
+    # Every token prefix of GitLab's table; a routable token may hold dots.
+    _Rule(
+        SECRET,
+        re.compile(
+            r"(?<![A-Za-z0-9])(?:glpat|gloas|gldt|glrtr|glrt|glcbt|gljsrt|glptt|glft|glimt"
+            r"|glagent|glwt|glsoat|glffct)-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*"
+        ),
+        _SECRET_SCORE,
+    ),
+    _Rule(SECRET, re.compile(r"(?<=_gitlab_session=)[A-Za-z0-9]{16,}"), _SECRET_SCORE),
+    # The credentials of a Bearer scheme (RFC 6750 b64token) of at least 16 characters, without
+    # a dot that ends a sentence, and those of a Basic scheme that decode to user:password.
+    _Rule(
+        SECRET,
+        re.compile(r"(?<![A-Za-z0-9])(?i:bearer)[ \t]+([A-Za-z0-9._~+/-]*[A-Za-z0-9_~+/-]=*)"),
+        _SECRET_SCORE,
+        _bearer_credentials,
+        group=1,
+    ),
+    _Rule(
+        SECRET,
+        re.compile(r"(?<![A-Za-z0-9])(?i:basic)[ \t]+([A-Za-z0-9+/]+={0,2})(?![A-Za-z0-9+/=])"),
+        _SECRET_SCORE,
+        _basic_credentials,
+        group=1,
+    ),
 )
 
 # Nine digits without hyphens are an SSN only in a text that names an SSN keyword, anywhere in
@@ -349,7 +419,8 @@ _PEM_FULL_LINE: Final = 64
 
 
 def _scan(rule: _Rule, text: str) -> Iterator[tuple[int, int]]:
-    """Yield (start, end) of every accepted candidate, leftmost first.
+    """Yield (start, end) of every accepted candidate, the rule's group of each match,
+    leftmost first.
 
     A rejected candidate is shortened while that is possible; if no version validates, the
     search resumes one character after the start of the match, so a valid value that begins
@@ -360,10 +431,10 @@ def _scan(rule: _Rule, text: str) -> Iterator[tuple[int, int]]:
     position = 0
     reported = 0  # the end of the last candidate yielded
     while (match := rule.pattern.search(text, position)) is not None:
-        start = match.start()
-        length = _accepted_length(rule, match.group())
+        start = match.start(rule.group)
+        length = _accepted_length(rule, match.group(rule.group))
         if length is None:
-            position = start + 1
+            position = match.start() + 1
         elif not rule.inside:
             yield start, start + length
             position = start + length
@@ -383,6 +454,37 @@ def _accepted_length(rule: _Rule, candidate: str) -> int | None:
             return len(current)
         current = rule.shorten(current) if rule.shorten is not None else None
     return None
+
+
+# A URL up to the colon after its user, which may be empty: a password may follow (slice 42).
+_URL_USER: Final = re.compile(r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[^\s:/?#@\"'<>]*:")
+# Where the run of characters that holds a URL ends, if not at the end of the text.
+_URL_RUN_END: Final = re.compile(r"[\s\"'<>]")
+# A port and the path after it, which follow the colon after a host in place of a password.
+_PORT_AND_PATH: Final = re.compile(r"\d+[/?#]")
+# The characters that end a URL's authority or its userinfo (RFC 3986).
+_URL_DELIMITERS: Final = frozenset("@/?#")
+
+
+def _scan_url_passwords(text: str) -> Iterator[tuple[int, int]]:
+    """Yield the password of each URL that holds one: from the colon after the user to the
+    last @ of the run of characters without a space, a quote or an angle bracket, so that a
+    password keeps a #, a / or an @ written unescaped. Linear: the end of a run and its last @
+    are found once per run."""
+    position = 0
+    run_end = -1
+    last_at = -1
+    while (match := _URL_USER.search(text, position)) is not None:
+        start = match.end()
+        if start > run_end:
+            end = _URL_RUN_END.search(text, start)
+            run_end = end.start() if end is not None else len(text)
+            last_at = text.rfind("@", start, run_end)
+        if last_at > start and _PORT_AND_PATH.match(text, start, last_at) is None:
+            yield start, last_at
+            position = last_at + 1
+        else:
+            position = start
 
 
 def _scan_pem(text: str) -> Iterator[tuple[int, int]]:
@@ -453,15 +555,17 @@ class RuleDetector:
 
     Deterministic: the same text always yields the same spans, sorted by (start, end). Overlaps
     between rules are kept, and resolving them is the engine's job (it merges those of numbers),
-    with one exception: when URL is enabled, a span that lies entirely inside a URL span is
-    dropped, so the URL is replaced whole. A US SSN without hyphens is reported only in a text
-    that names an SSN keyword, wherever the keyword is, and, through `detect_keyed`, in a value
-    whose key names an SSN (`names_ssn`). Every rule reads the Unicode hyphens as
-    "-", and the rules for numbers (IBAN, card, identifiers, phone numbers) read the dashes as
-    "-" too; but for phone numbers, they also read each dash as a space. They also read a `+`
-    between two letters or digits as a space, with the dashes read either way, phone numbers
-    only between two digits and in a number that starts with a plus sign. A phone number is also
-    found where it shares a run of digit groups with other numbers.
+    with two exceptions: when URL is enabled, a span that lies entirely inside a URL span is
+    dropped, so the URL is replaced whole; when SECRET is enabled, an email whose @ ends the
+    password of a URL is dropped, so the host stays, unless the password holds an @, a /, a ? or
+    a #. A US SSN without hyphens is reported only in a text that names an SSN keyword, wherever
+    the keyword is, and, through `detect_keyed`, in a value whose key names an SSN
+    (`names_ssn`). Every rule reads the Unicode hyphens as "-", and the rules for numbers (IBAN,
+    card, identifiers, phone numbers) read the dashes as "-" too; but for phone numbers, they
+    also read each dash as a space. They also read a `+` between two letters or digits as a
+    space, with the dashes read either way, phone numbers only between two digits and in a
+    number that starts with a plus sign. A phone number is also found where it shares a run of
+    digit groups with other numbers.
     """
 
     name = "rules"
@@ -520,9 +624,20 @@ class RuleDetector:
             )
         ]
         if self._secrets:
+            passwords = list(_scan_url_passwords(text))
+            # The password and the host after it have the shape of an email address, which
+            # would take the host with the password (slice 42). A password that holds an @, a /,
+            # a ? or a # may have run past the URL's host to a later @, an address's: that
+            # address is kept, and the engine replaces it with the password as one value.
+            ends = {end for start, end in passwords if _URL_DELIMITERS.isdisjoint(text[start:end])}
+            spans = [
+                span
+                for span in spans
+                if span.entity_type != EMAIL or text.find("@", span.start, span.end) not in ends
+            ]
             spans.extend(
                 Span(start, end, SECRET, _SECRET_SCORE, _SOURCE, PRIORITY_RULE)
-                for start, end in _scan_pem(text)
+                for start, end in itertools.chain(_scan_pem(text), passwords)
             )
         spans.extend(
             Span(start, end, PHONE, _PHONE_SCORE, _SOURCE, PRIORITY_RULE)

@@ -155,6 +155,23 @@ keyword, or its words, split at punctuation and where the case changes, hold `ss
 `social` followed by `security` (`ssn`, `customer_ssn`, `customerSSN`, `socialSecurityNumber`,
 `Social Security Number`). A key of a taxpayer number (`tin`, `tax_id`) names none.
 
+The password of a URL (`scheme://user:password@host`, any scheme, the user possibly empty) is a
+`SECRET` from the colon after the user to the last `@` of the run of characters that holds the URL,
+which ends at whitespace, a quote or an angle bracket (slice 42). A `#`, `&`, `/` or `@` written
+unescaped stays inside it; a URL with another `@` after its host has everything up to that `@`
+replaced; digits followed by `/`, `?` or `#` after the colon are a port and a path, not a password.
+The scan finds a run's end and its last `@` once per run, so it is linear. A password and the host
+after it have the shape of an email address, and that `@` is no mailbox's: when `SECRET` is enabled,
+the rules drop an `EMAIL` span whose `@` ends a URL password that holds none of `@`, `/`, `?` and
+`#`, so the host stays. A password that holds one of them may have run past the URL's host to a
+later `@`, which may be an address's (`…@db/app,owner=ana.vidal@example.org`): the email is kept,
+and the engine merges it with the password (§3.3, slice 38), so a host with a dot goes with such a
+password even when no address follows. With `SECRET` disabled the email is reported as before, and
+the password goes with the host. A password is a detected value like any other, so propagation
+replaces it wherever it appears, a word or a default one included. The credentials after `Bearer`
+(16 characters or more) and after `Basic` (base64 of `user:password`) are found with the word before
+them, and only the credentials are the span: a rule may take one group of its pattern as the value.
+
 Phone numbers are read with the matcher of `phonenumbers`, in the regions of `phone_regions`:
 grouped as the region writes them, or valid and written with an international prefix. A match
 starts at its first sign or digit: the rules leave out the space the matcher keeps after a slash
@@ -1177,4 +1194,5 @@ base URLs may carry a base path (§7).
 | Reject unknown endpoints and uninspectable content | Forward unchanged | Fail closed is the only safe default for this product. |
 | The upstream client keeps no cookies (slice 40) | httpx's cookie persistence, the default of a client | One client serves every user, so a cookie a provider set on one user's answer (a CDN cookie) went with every later request, and the provider could link users with separate keys. |
 | Forward only the request headers on an allow list, plus the names the configuration adds (slice 40) | Forwarding every header but the hop-by-hop ones; a list of headers to block | The gateway runs behind an authenticating proxy, which adds the user's cookie, email, name, address and access token to every request: all 18 such headers tried reached both providers. A block list leaks the headers of every proxy nobody listed. |
+| A URL's password is a `SECRET` up to the last `@` of its run, and the `EMAIL` it forms with the host is dropped (slice 42) | A URL parser's userinfo, which ends at the first `/`, `?` or `#`; the email rule alone | People paste a failing connection URL to ask why it fails, often with a `#` or `/` written unescaped in the password, which a parser would cut. The email rule missed every host without a dot (`localhost`, a container's name) and took the host with the password. |
 | A base path in `base_url`, followed by the request path unchanged | Rewriting paths per route, or one upstream URL per endpoint | One prefix covers the known case (Azure OpenAI's `/openai`), and `{base_url}{path}` can be checked at start-up. Per-route rewriting would be a second routing table to get wrong. |

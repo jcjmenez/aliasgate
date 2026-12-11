@@ -251,6 +251,28 @@ Still open after it:
 - A card or an SSN joined to another number by a hyphen (`612 345 678-4111 1111 1111 1111`),
   which slice 30 decided to read as part of a longer number.
 
+**Keys of common providers, passwords in URLs and Authorization credentials cut into
+[slice 42](slice-42-common-credentials.md)** (2026-12-11). The audit of 2026-12-10 found that the
+rules knew only `sk-`, GitHub, AWS and Slack tokens, JSON Web Tokens and PEM keys. The leak
+probe's `common-credentials` candidate (Stripe, Google, Hugging Face and GitLab keys, URL
+passwords with a host without a dot or with `#` or `&` inside, `Bearer` and `Basic`
+credentials) forwarded 228 of 228 requests with the rules, 216 of 228 with the ML layer. A URL
+password whose host had a dot was replaced only as part of an email address, with the host.
+Slice 42 adds the prefixes, scans a URL's password to the last `@` of its run, and finds the
+credentials after `Bearer` (16 characters or more) and `Basic` (base64 of `user:password`): the
+prototype forwards none. Still open after it:
+
+- **A password or a key under a key that names it.** `Password=…;` and `Pwd=…;` in ADO.NET and
+  ODBC connection strings, `DB_PASSWORD=…` in an environment file, `password: …` in YAML,
+  `"password": "…"` in a JSON text, `Authorization: Token …`, an OAuth answer's
+  `access_token`, and a bare password as the value of an object key `password`, `api_key` or
+  `client_secret` in tool-call arguments, tool inputs, input examples and metadata: a scratchpad
+  candidate with the probe's settings forwarded 128 of 128 requests, on `main` and on slice 42.
+  It needs detection by key, as slice 35 does for SSNs, and its own measure of false positives.
+- `Bearer` credentials shorter than 16 characters (RFC 6750's own example has 15).
+- npm (`npm_`), PyPI (`pypi-`), SendGrid (`SG.`) and other providers' prefixes, each verified
+  against its vendor's page.
+
 ## 10. Request fields forwarded unchanged
 
 Slice 05 leaves some OpenAI request fields that can carry end-user data untouched, because

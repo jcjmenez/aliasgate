@@ -21,6 +21,7 @@ Nothing leaves the process: respx refuses any request that matches no mocked rou
 
 import argparse
 import asyncio
+import base64
 import html
 import json
 import logging
@@ -771,6 +772,47 @@ def _candidates() -> tuple[Candidate, ...]:
             places=("openai-annotation", "openai-transcript", "anthropic-citation"),
             control_places=("openai-text", "anthropic-text"),
         ),
+        Candidate(
+            "common-credentials",
+            "a key of a common provider, a password in a URL or the credentials of an "
+            "Authorization header",
+            (
+                Form("stripe-secret-live", "Key: " + _stripe("sk_live_") + " ok", _TOKEN),
+                Form("stripe-secret-test", "Key: " + _stripe("sk_test_") + " ok", _TOKEN),
+                Form("stripe-restricted", "Key: " + _stripe("rk_live_") + " ok", _TOKEN),
+                Form("stripe-webhook", "Secret: " + "whsec" + "_" + "Ab1x" * 8, _TOKEN),
+                Form("google", "Key: " + _google() + " ok", _TOKEN),
+                Form("hugging-face", "Token: " + "hf" + "_" + "AbCx" * 8 + "Yz", ("abcxabcxabcx",)),
+                Form("gitlab-personal", "Token: " + "glpat" + "-" + "Ab1x" * 5, _TOKEN),
+                Form("gitlab-deploy", "Token: " + "gldt" + "-" + "Ab1x" * 5, _TOKEN),
+                Form("url-localhost", _url("postgres", _PASSWORD, "localhost:5432/app"), _PW),
+                Form("url-service", _url("postgresql", _PASSWORD, "db:5432/app"), _PW),
+                Form("url-no-user", "redis://:" + _PASSWORD + "@cache:6379/0", _PW),
+                Form("url-hash", _url("amqp", "Zq7vPx3L#m9Kd", "rabbit.example.com/"), _PW8),
+                Form("url-ampersand", _url("mysql", "Zq7vPx3L&m9Kd", "db.example.com/a"), _PW8),
+                Form("url-http", "http://admin:" + _PASSWORD + "@localhost:8080/", _PW),
+                Form("bearer-header", "Authorization: Bearer " + _BEARER, _PW),
+                Form("bearer-curl", f"curl -H 'Authorization: Bearer {_BEARER}' {_API}", _PW),
+                Form("bearer-value", "Bearer " + _BEARER, _PW),
+                Form("basic-header", "Authorization: Basic " + _basic(), _BASIC),
+                Form("basic-json", '{"Authorization": "Basic ' + _basic() + '"}', _BASIC),
+                Form("token-control", "Use " + _token("") + " now.", _TOKEN, control=True),
+                Form(
+                    "url-control",
+                    _url("postgres", _PASSWORD, "db.example.com/app"),
+                    _PW,
+                    control=True,
+                ),
+                # Decoded, the escaped @ ends an email address that holds the whole password.
+                Form(
+                    "url-percent-control",
+                    _url("postgres", "Zq7vPx3L%40m9Kd", "db.example.com/a"),
+                    _PW8,
+                    control=True,
+                ),
+            ),
+            keys=("note", "Authorization"),
+        ),
     )
 
 
@@ -790,6 +832,35 @@ def _pem_key(body: str) -> str:
 
 def _token(middle: str) -> str:
     return "sk-" + middle + "Ab1x" * 6
+
+
+# A synthetic password, assembled so that no URL with credentials is written in the source.
+_PASSWORD = "Zq7v" + "Px3L" + "m9Kd"
+_PW = ("zq7vpx3lm9kd",)
+# What a password cut at its first character outside an email address's local part leaves.
+_PW8 = ("zq7vpx3l",)
+_BEARER = _PASSWORD + "Ab1x" * 3
+_API = "https://api.example.com/v1"
+
+
+def _stripe(prefix: str) -> str:
+    return prefix + "51H" + "Ab1x" * 6
+
+
+def _google() -> str:
+    """The shape of the example key on Google Cloud's API keys page: 39 characters."""
+    return "AI" + "za" + "Sy" + "Ab1x" * 8 + "_"
+
+
+def _url(scheme: str, password: str, rest: str) -> str:
+    return "DATABASE_URL=" + scheme + "://app:" + password + "@" + rest
+
+
+def _basic() -> str:
+    return base64.b64encode(b"deploy:" + _PASSWORD.encode()).decode()
+
+
+_BASIC = (_basic()[:16].casefold(),)
 
 
 CANDIDATES: dict[str, Candidate] = {candidate.name: candidate for candidate in _candidates()}
