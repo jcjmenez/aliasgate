@@ -23,7 +23,10 @@ are their numbers (integers and floats with an integral value, replaced by a str
 their text changes) and the `enum`, `const`, `default` and `examples` strings and numbers of
 schemas; schema keys never are.
 
-With the policy's `strip_user_location`, every tool loses its `user_location`.
+With the policy's `strip_user_location`, every tool loses its `user_location`. Under every
+policy, each walked `text` block (in `system`, in a message's content, in a tool result's
+content) loses its `citations`: the citations of an earlier answer, which the engine never reads
+(architecture §6.1).
 
 The request also reports the names it forwards unchanged, whatever the policy (architecture
 §6): its tool names (`tools[].name`, the `name` of each `tool_use` block of the messages and
@@ -36,7 +39,8 @@ and are never slots, in either direction. Every other block type is uninspectabl
 
 Answers are restored by `restore_response` and `AnthropicStreamTransformer`. The `input` of a
 `tool_use` block is restored only when the tool restore policy restores the tool named by the
-block's `name` (architecture §6); otherwise it is left as received.
+block's `name` (architecture §6); otherwise it is left as received. A stream's `error` event is
+restored like an error body.
 
 Where the dialect expects a shape and finds another, it raises MalformedRequestError naming the
 position (for example `messages[2].content[0].input`), never the content.
@@ -114,7 +118,7 @@ class _Collector:
             block = _object(item, where)
             kind = _kind(block, where)
             if kind == "text":
-                self.required_string(block, "text", where)
+                self.text(block, where)
             else:
                 self.unsupported(kind)
 
@@ -136,7 +140,7 @@ class _Collector:
         block = _object(value, where)
         kind = _kind(block, where)
         if kind == "text":
-            self.required_string(block, "text", where)
+            self.text(block, where)
         elif kind == "tool_use":
             tool_input = block.get("input")
             if not isinstance(tool_input, dict):
@@ -148,6 +152,11 @@ class _Collector:
             self.content(block, where)
         elif kind not in _SIGNED_BLOCKS:
             self.unsupported(kind)
+
+    def text(self, block: dict[str, Any], where: str) -> None:
+        """A `text` block: its text is a slot, and its citations are removed."""
+        self.required_string(block, "text", where)
+        block.pop("citations", None)
 
     def required_string(self, holder: dict[str, Any], key: str, where: str) -> None:
         if not isinstance(holder.get(key), str):
@@ -260,13 +269,13 @@ class AnthropicMessagesDialect:
     name = "anthropic_messages"
 
     def prepare_request(self, body: dict[str, Any], policy: Policy) -> PreparedRequest:
-        """Collect the slots of `body` in the documented order and strip `metadata.user_id`
-        and the tools' `user_location`.
+        """Collect the slots of `body` in the documented order, strip `metadata.user_id`
+        and the tools' `user_location`, and remove the `citations` of every walked text block.
 
         Raises UnsupportedContentError for uninspectable content under policy `block`, and
         MalformedRequestError when a walked field has the wrong shape. Changes `body` only
-        through the returned slots and finalizers, and by removing the identifier and the
-        location. Thinking blocks are never read or written.
+        through the returned slots and finalizers, and by removing the identifier, the
+        location and the citations. Thinking blocks are never read or written.
         """
         if not isinstance(body, dict):
             raise MalformedRequestError("body: expected an object")
@@ -350,7 +359,8 @@ class AnthropicStreamTransformer:
     held when a block stops, at `message_stop` or at `end()` is sent in a synthetic
     `content_block_delta` just before; nothing held is emitted any other way. The
     `stop_sequence` of a `message_delta` is restored whole, since it never arrives in parts.
-    Thinking deltas, signatures, citations and every other event pass unchanged, as the
+    An `error` event has every key and string restored, like an error body; held text stays
+    held. Thinking deltas, signatures, citations and every other event pass unchanged, as the
     original object. So does every event of a `tool_use` block that `tools` does not restore,
     its start included: such a block gets no restorer.
     """
@@ -376,6 +386,11 @@ class AnthropicStreamTransformer:
             return [*self._flush_all(), event]
         if kind == "message_delta":
             return [self._message_delta(event, data)]
+        if kind == "error":  # a provider error sent in the stream; it may echo placeholders
+            restored = restore_all_strings(data, self._mapping)
+            if restored == data:
+                return [event]
+            return [SSEEvent(event.event, _dumps(restored), event.raw_fields)]
         index = _index(data)
         if index is None:
             return [event]

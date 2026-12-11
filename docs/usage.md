@@ -801,12 +801,25 @@ End-user identifiers (`user`, `safety_identifier`, Anthropic `metadata.user_id`)
 default (`policy.strip_user_identifiers`). So is the end user's approximate location given to
 hosted web search (`user_location` in OpenAI `web_search_options` and in Anthropic's web search
 tools), with `policy.strip_user_location`; search results are then not localised.
-`web_search_options` itself is kept, since it turns web search on. A detected value inside any
-forwarded field, in any key or in any number, makes the leak audit reject the request, with one
-exception: `model` is compared as a whole value, so `claude` inside `claude-sonnet-5-5` does not
-count (the model id is the same whatever the text says), while a `model` equal to a detected
-value does. A value detected only written with `+` for its spaces is not found written plainly
-there (section 9).
+`web_search_options` itself is kept, since it turns web search on.
+
+The citations and audio of earlier answers are removed whatever the policy: OpenAI
+`annotations` (the `url_citation` of web search) on any message, every key of a message's
+`audio` but its `id` (the transcript, the audio `data`, `expires_at`), and the `citations` of
+Anthropic `text` blocks in `system`, in messages and in tool results. A client that sends an
+answer back as it received it sends them too, and the engine does not read them. The text they
+belong to is pseudonymised as usual; the model no longer sees which source an earlier answer
+cited. The audio `id` stays, so the provider still finds the earlier audio; an `audio` that is
+neither an object nor null, or whose `id` is not a string, is rejected with
+`400 malformed_request`. An answer's own citations reach your client as the provider sent
+them, and its audio transcript is restored. A `document` or `search_result` block keeps its
+`citations` switch; under `unsupported_content: pass` the whole block is forwarded unchanged.
+
+A detected value inside any forwarded field, in any key or in any number, makes the leak audit
+reject the request, with one exception: `model` is compared as a whole value, so `claude` inside
+`claude-sonnet-5-5` does not count (the model id is the same whatever the text says), while a
+`model` equal to a detected value does. A value detected only written with `+` for its spaces is
+not found written plainly there (section 9).
 
 A placeholder can be longer than what it replaces (`Ana` becomes `[PERSON_1]`), so a metadata
 value close to OpenAI's 512-character limit may go over it, and the provider then rejects the

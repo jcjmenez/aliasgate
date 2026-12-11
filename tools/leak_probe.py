@@ -6,11 +6,12 @@ Each candidate is a set of synthetic values written in the forms a backlog item 
 probe builds the gateway in process from real settings (the default rules and a dictionary of
 three synthetic terms), mocks both upstreams with respx, sends every form in every place the
 candidate names (pasted text, a tool result, OpenAI tool-call arguments and metadata, an
-Anthropic tool input and input examples, tool schema values) and reads what reaches the mocked
-upstream. A request leaks when the upstream body, read as `readings` reads it, still holds a
-fragment that identifies the value; a request the gateway rejects reaches no upstream and does
-not leak. Controls are the plain forms the gateway already finds: a control that leaks means the
-probe itself is broken, and the exit status is 1.
+Anthropic tool input and input examples, tool schema values, the citations and the audio
+transcript of an earlier answer) and reads what reaches the mocked upstream. A request leaks
+when the upstream body, read as `readings` reads it, still holds a fragment that identifies the
+value; a request the gateway rejects reaches no upstream and does not leak. Controls are the
+plain forms the gateway already finds: a control that leaks means the probe itself is broken,
+and the exit status is 1.
 
 With --ml the dictionary, the rules and the ML layer run, as in a deployment with the extra:
 `HF_HUB_OFFLINE=1 uv run --extra ml python tools/leak_probe.py --ml`.
@@ -250,6 +251,56 @@ def _anthropic_schema(properties: dict[str, Any]) -> Body:
     return _anthropic([{"role": "user", "content": "Hi"}], tools=[tool])
 
 
+def _answered(answer: dict[str, Any]) -> list[dict[str, Any]]:
+    """An earlier answer sent back between two user messages."""
+    return [
+        {"role": "user", "content": "Find it."},
+        answer,
+        {"role": "user", "content": "Thanks."},
+    ]
+
+
+def _openai_annotation(text: str) -> Body:
+    citation = {"title": text, "url": "https://example.com/" + text, "start_index": 0}
+    annotation = {"type": "url_citation", "url_citation": {**citation, "end_index": 5}}
+    answer = {"role": "assistant", "content": "Here it is.", "annotations": [annotation]}
+    return _openai(_answered(answer))
+
+
+def _openai_transcript(text: str) -> Body:
+    audio = {"id": "audio_example", "transcript": text}
+    return _openai(_answered({"role": "assistant", "content": None, "audio": audio}))
+
+
+def _anthropic_citation(text: str) -> Body:
+    """One citation of each type, with the text in every string field."""
+    url = "https://example.com/" + text
+    document = {"cited_text": text, "document_index": 0, "document_title": text}
+    blocks = {"start_block_index": 0, "end_block_index": 1}
+    citations = [
+        {"type": "char_location", **document, "start_char_index": 0, "end_char_index": 5},
+        {"type": "page_location", **document, "start_page_number": 1, "end_page_number": 2},
+        {"type": "content_block_location", **document, **blocks},
+        {
+            "type": "web_search_result_location",
+            "cited_text": text,
+            "encrypted_index": "ZW5jcnlwdGVkLWV4YW1wbGU=",
+            "title": text,
+            "url": url,
+        },
+        {
+            "type": "search_result_location",
+            "cited_text": text,
+            "search_result_index": 0,
+            "source": url,
+            "title": text,
+            **blocks,
+        },
+    ]
+    block = {"type": "text", "text": "Here it is.", "citations": citations}
+    return _anthropic(_answered({"role": "assistant", "content": [block]}))
+
+
 PLACES: dict[str, Place] = {
     place.name: place
     for place in (
@@ -283,6 +334,9 @@ PLACES: dict[str, Place] = {
         Place("anthropic-input-examples", "anthropic", "object", _anthropic_examples),
         Place("openai-schema", "openai", "schema", _openai_schema),
         Place("anthropic-schema", "anthropic", "schema", _anthropic_schema),
+        Place("openai-annotation", "openai", "text", _openai_annotation),
+        Place("openai-transcript", "openai", "text", _openai_transcript),
+        Place("anthropic-citation", "anthropic", "text", _anthropic_citation),
     )
 }
 TEXT_PLACES = ("openai-text", "anthropic-text", "openai-tool-result", "anthropic-tool-result")
@@ -321,7 +375,8 @@ class Form:
 @dataclass(frozen=True, slots=True)
 class Candidate:
     """A backlog gap as a matrix: every form in every place, under every key in every shape for
-    object places, with every group of schema keywords for schema places."""
+    object places, with every group of schema keywords for schema places. Control forms go to
+    `control_places` when it is set, for a gap where a value leaks whatever its form."""
 
     name: str
     summary: str
@@ -330,6 +385,7 @@ class Candidate:
     keys: tuple[str, ...] = ("note",)
     shapes: tuple[str, ...] = ("flat",)
     schema_keywords: tuple[tuple[str, ...], ...] = (("examples",),)
+    control_places: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -374,7 +430,10 @@ def cases(candidate: Candidate) -> list[Case]:
         written = json.dumps({"value": form.value}).encode()
         if not all(recoverable((fragment,), written) for fragment in form.fragments):
             raise ValueError(f"{candidate.name}/{form.name}: a fragment is not readable")
-        for name in candidate.places:
+        places = candidate.places
+        if form.control and candidate.control_places is not None:
+            places = candidate.control_places
+        for name in places:
             place = PLACES[name]
             for body in _bodies(candidate, place, form.value):
                 if body is not None:
@@ -693,6 +752,24 @@ def _candidates() -> tuple[Candidate, ...]:
                     control=True,
                 ),
             ),
+        ),
+        Candidate(
+            "citations",
+            "a value in the citations or the audio transcript of an earlier answer sent back",
+            (
+                *_both(
+                    "email", "ana.vidal-ortiz@example.org", "ana.vidal-ortiz@example.org", _EMAIL
+                ),
+                *_both("card", card, card, _CARD),
+                *_both("iban", iban, iban, _IBAN),
+                *_both("phone", "+34 612 345 678", "+34 612 345 678", _PHONE),
+                *_both("person", "Ana María López", "Ana María López", _PERSON),
+                *_both(
+                    "organisation", "Logística Norte Sur S.L.", "Logística Norte Sur S.L.", _ORG
+                ),
+            ),
+            places=("openai-annotation", "openai-transcript", "anthropic-citation"),
+            control_places=("openai-text", "anthropic-text"),
         ),
     )
 

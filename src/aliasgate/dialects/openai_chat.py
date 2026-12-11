@@ -23,7 +23,11 @@ the numbers of tool-call arguments (integers and floats with an integral value, 
 string only when their text changes) and the `enum`, `const`, `default` and `examples` strings
 and numbers of schemas; schema keys never are.
 
-With the policy's `strip_user_location`, `web_search_options.user_location` is removed.
+With the policy's `strip_user_location`, `web_search_options.user_location` is removed. Under
+every policy, each message loses its `annotations`, and its `audio` object keeps only its `id`:
+the citations and the audio (transcript, data) of an earlier answer, which the engine never
+reads (architecture §6.1). An `audio` that is neither an object nor null, or whose `id` is not
+a string, is malformed.
 
 The request also reports the names it forwards unchanged, whatever the policy (architecture
 §6): its tool names (`tools[].function.name`, `tools[].custom.name`, `functions[].name`, each
@@ -103,8 +107,25 @@ class _Collector:
         self.tool_calls(message.get("tool_calls"), f"{where}.tool_calls")
         function_call = message.get("function_call")
         if function_call is not None:
-            where = f"{where}.function_call"
-            self.arguments(_object(function_call, where), where)
+            at = f"{where}.function_call"
+            self.arguments(_object(function_call, at), at)
+        message.pop("annotations", None)
+        self.audio(message, where)
+
+    def audio(self, message: dict[str, Any], where: str) -> None:
+        """An earlier answer's audio keeps only its `id`, a string; null is left; anything
+        else is malformed."""
+        audio = message.get("audio")
+        if audio is None:
+            return
+        if not isinstance(audio, dict):
+            raise MalformedRequestError(f"{where}.audio: expected an object or null")
+        kept: dict[str, str] = {}
+        if "id" in audio:
+            if not isinstance(audio["id"], str):
+                raise MalformedRequestError(f"{where}.audio.id: expected a string")
+            kept["id"] = audio["id"]
+        message["audio"] = kept
 
     def content(self, holder: dict[str, Any], where: str) -> None:
         value = holder.get("content")
@@ -315,12 +336,14 @@ class OpenAIChatDialect:
     name = "openai_chat"
 
     def prepare_request(self, body: dict[str, Any], policy: Policy) -> PreparedRequest:
-        """Collect the slots of `body` in the documented order and strip end-user identifiers
-        and location.
+        """Collect the slots of `body` in the documented order, strip end-user identifiers
+        and location, remove every message's `annotations` and keep only the `id` of its
+        `audio`.
 
         Raises UnsupportedContentError for uninspectable content under policy `block`, and
         MalformedRequestError when a walked field has the wrong shape. Changes `body` only
-        through the returned slots and finalizers, and by removing identifiers and location.
+        through the returned slots and finalizers, and by removing identifiers, location,
+        annotations and every audio key but `id`.
         """
         if not isinstance(body, dict):
             raise MalformedRequestError("body: expected an object")

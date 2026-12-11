@@ -180,14 +180,54 @@ def test_thinking_and_signature_deltas_pass_unchanged() -> None:
     assert json.loads(out[2].data)["delta"]["thinking"] == "Mail [PERSON_1] at [EMAIL_1]."
 
 
-def test_ping_and_error_events_pass_unchanged() -> None:
+def test_ping_events_pass_unchanged() -> None:
     ping = _event({"type": "ping"})
-    error = _event(
-        {"type": "error", "error": {"type": "overloaded_error", "message": "About [PERSON_1]"}}
-    )
     transformer = _transformer()
     assert transformer.feed(ping) == [ping]
-    assert transformer.feed(error)[0] is error
+
+
+def _error(message: str) -> dict[str, Any]:
+    return {"type": "error", "error": {"type": "overloaded_error", "message": message}}
+
+
+def test_an_error_event_is_restored() -> None:
+    event = SSEEvent(
+        "error",
+        json.dumps(_error("About [PERSON_1] at [EMAIL_1]")),
+        (("id", "7"),),
+    )
+    (result,) = _transformer().feed(event)
+    assert json.loads(result.data) == _error('About Juan "JP" Pérez at juan.perez@example.com')
+    assert result.event == "error"
+    assert result.raw_fields == (("id", "7"),)
+
+
+def test_an_error_event_without_placeholders_is_the_original_object() -> None:
+    event = _event(_error("Overloaded"))
+    assert _transformer().feed(event)[0] is event
+
+
+def test_an_error_event_does_not_flush_held_text() -> None:
+    transformer = _transformer()
+    transformer.feed(_start(0, TEXT_BLOCK))
+    assert _decoded(transformer.feed(_delta(0, "Hi [PERS"))) == [
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Hi "}}
+    ]
+    event = _event(_error("[ORG_1] is overloaded"))
+    assert _decoded(transformer.feed(event)) == [_error("ACME Corporation is overloaded")]
+    assert _decoded(transformer.end()) == [
+        {
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": "text_delta", "text": "[PERS"},
+        }
+    ]
+
+
+def test_an_error_event_does_not_count_unresolved_placeholders() -> None:
+    transformer = _transformer()
+    transformer.feed(_event(_error("About [PERSON_9]")))
+    assert transformer.unresolved == 0
 
 
 def test_unknown_event_types_pass_unchanged_even_with_an_index() -> None:

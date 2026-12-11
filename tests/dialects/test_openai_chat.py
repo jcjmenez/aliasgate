@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from hypothesis import given
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from aliasgate.detectors.dictionary import DictionaryDetector, Term
@@ -1332,3 +1332,233 @@ def test_argument_and_metadata_values_report_their_key_and_nothing_else_does() -
         ("219099999", "socialSecurityNumber"),
         ("078051120", "customer_ssn"),
     ]
+
+
+# Annotations of earlier answers are removed (slice 41)
+
+_CITATION = {
+    "type": "url_citation",
+    "url_citation": {
+        "title": "Profile of juan.perez@example.com",
+        "url": "https://example.com/people/juan.perez@example.com",
+        "start_index": 0,
+        "end_index": 9,
+    },
+}
+
+
+def _answered(annotations: Any, *, role: str = "assistant") -> dict[str, Any]:
+    message = {"role": role, "content": "Found it.", "annotations": annotations}
+    return {
+        "model": "gpt-example",
+        "messages": [
+            {"role": "user", "content": "Who is it?"},
+            message,
+            {"role": "user", "content": "More, please."},
+        ],
+    }
+
+
+def test_annotations_are_removed_from_an_assistant_message() -> None:
+    body = _answered([_CITATION])
+    message = body["messages"][1]
+    message["name"] = "helper"
+    message["refusal"] = None
+    prepared = DIALECT.prepare_request(body, Policy())
+    assert prepared.texts() == ["Who is it?", "helper", "Found it.", "More, please."]
+    assert message == {
+        "role": "assistant",
+        "content": "Found it.",
+        "name": "helper",
+        "refusal": None,
+    }
+    assert "juan.perez" not in json.dumps(body)
+
+
+@pytest.mark.parametrize(
+    "annotations",
+    [[], None, [_CITATION, _CITATION], {"title": "juan.perez@example.com"}, "juan.perez"],
+    ids=["empty", "null", "two", "object", "string"],
+)
+def test_annotations_are_removed_whatever_their_value(annotations: Any) -> None:
+    body = _answered(annotations)
+    DIALECT.prepare_request(body, Policy())
+    assert body["messages"][1] == {"role": "assistant", "content": "Found it."}
+
+
+@pytest.mark.parametrize("role", ["user", "system", "developer", "tool", "function"])
+def test_annotations_are_removed_from_a_message_of_any_role(role: str) -> None:
+    body = _answered([_CITATION], role=role)
+    DIALECT.prepare_request(body, Policy())
+    assert "annotations" not in body["messages"][1]
+    assert body["messages"][1]["content"] == "Found it."
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [
+        Policy(tool_definitions=False),
+        PASS,
+        Policy(strip_user_identifiers=False, strip_user_location=False),
+    ],
+    ids=["tool-definitions-off", "pass", "stripping-off"],
+)
+def test_annotations_are_removed_under_every_policy(policy: Policy) -> None:
+    body = _answered([_CITATION])
+    DIALECT.prepare_request(body, policy)
+    assert "annotations" not in body["messages"][1]
+
+
+def test_a_malformed_message_with_annotations_is_reported_at_its_position() -> None:
+    body = _answered([_CITATION])
+    body["messages"][1]["content"] = 7
+    with pytest.raises(MalformedRequestError) as raised:
+        DIALECT.prepare_request(body, Policy())
+    assert str(raised.value) == "messages[1].content: expected a string, a list or null"
+    assert "juan.perez" not in str(raised.value)
+
+
+_JSON = st.recursive(
+    st.none() | st.booleans() | st.integers() | st.text(max_size=8),
+    lambda inner: st.lists(inner, max_size=3) | st.dictionaries(st.text(max_size=5), inner),
+    max_leaves=8,
+)
+_ANNOTATION = st.builds(
+    lambda title, url: {"type": "url_citation", "url_citation": {"title": title, "url": url}},
+    _FIELD_TEXT,
+    _FIELD_TEXT,
+)
+
+
+@st.composite
+def _annotated_message(draw: st.DrawFn) -> dict[str, Any]:
+    role = draw(st.sampled_from(["user", "assistant", "system", "developer", "tool"]))
+    content = draw(
+        st.none()
+        | _FIELD_TEXT
+        | st.lists(st.builds(lambda text: {"type": "text", "text": text}, _FIELD_TEXT), max_size=2)
+    )
+    message: dict[str, Any] = {"role": role, "content": content}
+    if draw(st.booleans()):
+        message["name"] = draw(_FIELD_TEXT)
+    if role == "assistant" and draw(st.booleans()):
+        arguments = json.dumps(draw(st.dictionaries(st.text(max_size=5), _FIELD_TEXT, max_size=3)))
+        call = {
+            "id": "call_1",
+            "type": "function",
+            "function": {"name": "f", "arguments": arguments},
+        }
+        message["tool_calls"] = [call]
+    message["annotations"] = draw(st.lists(_ANNOTATION, max_size=2) | _JSON)
+    if draw(st.booleans()):
+        audio = {"id": draw(_FIELD_TEXT), "transcript": draw(_FIELD_TEXT | _JSON)}
+        if draw(st.booleans()):
+            audio |= {"data": "AAAA", "expires_at": 1763384400}
+        message["audio"] = audio
+    return message
+
+
+@settings(max_examples=300)
+@given(messages=st.lists(_annotated_message(), min_size=1, max_size=4))
+def test_property_removing_annotations_and_transcripts_is_the_only_change(
+    messages: list[dict[str, Any]],
+) -> None:
+    annotated: dict[str, Any] = {"model": "gpt-example", "messages": messages}
+    plain = copy.deepcopy(annotated)
+    for message in plain["messages"]:
+        del message["annotations"]
+        if "audio" in message:
+            message["audio"] = {"id": message["audio"]["id"]}
+    with_them = DIALECT.prepare_request(annotated, Policy())
+    without = DIALECT.prepare_request(plain, Policy())
+    assert with_them.texts() == without.texts()
+    assert with_them.labels() == without.labels()
+    assert with_them.keys() == without.keys()
+    new_texts = [f"[SLOT_{number}]" for number in range(1, len(with_them.texts()) + 1)]
+    with_them.apply(new_texts)
+    without.apply(new_texts)
+    assert annotated == plain
+
+
+_AUDIO = {"id": "audio_0001", "data": "AAAA", "expires_at": 1763384400}
+
+
+def _spoken(audio: Any, *, role: str = "assistant") -> dict[str, Any]:
+    message = {"role": role, "content": None, "audio": audio}
+    return {
+        "model": "gpt-example",
+        "messages": [
+            {"role": "user", "content": "Who is it?"},
+            message,
+            {"role": "user", "content": "More, please."},
+        ],
+    }
+
+
+def test_an_earlier_answers_audio_keeps_only_its_id() -> None:
+    body = _spoken({**_AUDIO, "transcript": "Mail juan.perez@example.com."})
+    assert _texts(body) == ["Who is it?", "More, please."]
+    assert body["messages"][1] == {
+        "role": "assistant",
+        "content": None,
+        "audio": {"id": "audio_0001"},
+    }
+    nameless = _spoken({"data": "AAAA", "transcript": "Mail juan.perez@example.com."})
+    DIALECT.prepare_request(nameless, Policy())
+    assert nameless["messages"][1]["audio"] == {}
+
+
+def test_a_null_audio_is_left_as_it_is() -> None:
+    body = _spoken(None)
+    DIALECT.prepare_request(body, Policy())
+    assert body["messages"][1] == {"role": "assistant", "content": None, "audio": None}
+
+
+@pytest.mark.parametrize("with_function_call", [False, True])
+@pytest.mark.parametrize(
+    "audio", ["Mail juan.perez@example.com", ["juan.perez@example.com"], 612345678, True]
+)
+def test_an_audio_that_is_not_an_object_or_null_is_malformed(
+    audio: Any, with_function_call: bool
+) -> None:
+    body = _spoken(audio)
+    if with_function_call:
+        body["messages"][1]["function_call"] = {"name": "f", "arguments": "{}"}
+    with pytest.raises(MalformedRequestError) as raised:
+        DIALECT.prepare_request(body, Policy())
+    assert str(raised.value) == "messages[1].audio: expected an object or null"
+    assert "juan.perez" not in str(raised.value)
+    assert "612345678" not in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    "audio_id",
+    [["juan.perez@example.com"], {"transcript": "juan.perez@example.com"}, 612345678, None],
+)
+def test_an_audio_id_that_is_not_a_string_is_malformed(audio_id: Any) -> None:
+    body = _spoken({**_AUDIO, "id": audio_id})
+    with pytest.raises(MalformedRequestError) as raised:
+        DIALECT.prepare_request(body, Policy())
+    assert str(raised.value) == "messages[1].audio.id: expected a string"
+    assert "juan.perez" not in str(raised.value)
+    assert "612345678" not in str(raised.value)
+
+
+@pytest.mark.parametrize("role", ["assistant", "user", "system", "developer", "tool", "function"])
+@pytest.mark.parametrize(
+    "policy",
+    [
+        Policy(),
+        Policy(tool_definitions=False),
+        PASS,
+        Policy(strip_user_identifiers=False, strip_user_location=False),
+    ],
+    ids=["default", "tool-definitions-off", "pass", "stripping-off"],
+)
+def test_an_audio_keeps_only_its_id_for_any_role_and_under_every_policy(
+    role: str, policy: Policy
+) -> None:
+    audio = {**_AUDIO, "transcript": "juan.perez@example.com"}
+    body = _spoken(audio, role=role)
+    DIALECT.prepare_request(body, policy)
+    assert body["messages"][1]["audio"] == {"id": "audio_0001"}
