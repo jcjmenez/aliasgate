@@ -55,7 +55,7 @@ class ToolRestore:
 RESTORE_ALL: Final = ToolRestore()
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class Slot:
     """One string inside a payload: `get` reads its current value, `set` replaces it.
 

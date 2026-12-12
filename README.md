@@ -11,7 +11,7 @@ answer. **The model never sees real data. The user never sees placeholders.**
  user / app                    aliasgate                         LLM provider
  ───────────                   ─────────                         ────────────
  "Email Juan Pérez      ──▶    detect + replace      ──▶   "Email [PERSON_1]
-  (juan@acme.es) about                                       ([EMAIL_1]) about
+  (juan@example.com) about                                   ([EMAIL_1]) about
   the ACME contract"                                         the [ORG_1] contract"
 
  "Dear Juan Pérez, ..." ◀──    restore               ◀──   "Dear [PERSON_1], ..."

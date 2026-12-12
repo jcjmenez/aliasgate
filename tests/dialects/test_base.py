@@ -1,5 +1,6 @@
 import ast
 import copy
+import dataclasses
 import json
 import math
 from pathlib import Path
@@ -167,6 +168,15 @@ def test_slots_are_plain_get_and_set_pairs() -> None:
     slot = Slot(get=lambda: box[0], set=lambda value: box.__setitem__(0, value))
     slot.set("other")
     assert slot.get() == "other"
+
+
+def test_a_slot_is_frozen_so_its_key_and_label_cannot_be_reassigned() -> None:
+    slot = Slot(get=lambda: "value", set=lambda value: None, key="ssn")
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        slot.key = "note"  # type: ignore[misc]
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        slot.label = True  # type: ignore[misc]
+    assert dataclasses.replace(slot, label=True).key == "ssn"
 
 
 def test_unsupported_content_error_carries_a_kind_label() -> None:

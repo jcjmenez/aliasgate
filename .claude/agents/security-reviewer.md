@@ -55,6 +55,12 @@ and follow every changed function to its callers when the risk depends on them.
     (secret scanners block those; tests build them at run time).
 11. **Public interfaces (rule 6).** A changed signature of something the architecture or a
     merged slice defines, without the architecture document changed in the same diff.
+12. **Only provider headers, no cookies (invariant 7).** A header name added to the allow list
+    or the prefixes of `proxy/headers.py`, or taken out of `TRANSPORT_HEADERS`; a request header
+    copied to the upstream request without `filter_request_headers`; an upstream client built
+    without the cookieless jar or with `follow_redirects` on. The client's query string is
+    forwarded unread (threat model, residual risk 9): forwarding more of the request URL, or
+    adding a parameter to it, is a blocker unless the slice file decides it.
 
 ## Report
 

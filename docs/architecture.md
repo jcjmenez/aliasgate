@@ -21,9 +21,9 @@ Three layers, with dependencies pointing only downwards:
 
 | Layer | Package | Knows about | Must not know about |
 |---|---|---|---|
-| Core | `aliasgate.types`, `placeholders`, `dashes`, `invisible`, `forms`, `mapping`, `names`, `common_words`, `terms`, `escapes`, `resolve`, `engine`, `stream`, `audit`, `detectors.*` | Strings and spans (`audit` walks any JSON value, without knowing its shape) | Provider JSON shapes, HTTP |
+| Core | `aliasgate.types`, `placeholders`, `dashes`, `invisible`, `forms`, `mapping`, `names`, `orgs`, `common_words`, `terms`, `escapes`, `resolve`, `engine`, `stream`, `audit`, `detectors.*` | Strings and spans (`audit` walks any JSON value, without knowing its shape) | Provider JSON shapes, HTTP |
 | Dialects | `aliasgate.dialects.*` | The JSON shape of one provider API | HTTP, sockets |
-| Proxy | `aliasgate.proxy.*`, `config`, `cli`, `metrics` | HTTP, configuration, wiring | Detection internals |
+| Proxy | `aliasgate.proxy.*`, `config`, `cli`, `metrics`, `factory` | HTTP, configuration, wiring | Detection internals |
 | Evaluation | `aliasgate.eval.*` | The core, plus configuration and wiring (`config`, `factory`) to build the engine as the gateway does | HTTP, dialects |
 
 The core has no third-party dependency except `phonenumbers` (and the optional ML extra). This
@@ -929,7 +929,7 @@ writes the results back with `prepared.apply(new_texts)`, which sets every slot 
 the finalisers.
 
 ```python
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)  # frozen: a value changes through `set`, never a field
 class Slot:
     get: Callable[[], str]
     set: Callable[[str], None]
