@@ -492,7 +492,10 @@ The forms each rule recognises:
   Not replaced: a placeholder (`${DB_PASSWORD}`, `<password>`, `***`, `hf_...`, `null`), a value
   that is itself the name of a secret (`{"password": "password"}`, `"GITHUB_TOKEN"`,
   `"my-secret"`, so a tool whose schema has such a property does not fail the audit;
-  `mysecretpassword` is replaced), and a path under `pwd`. A
+  `mysecretpassword`, `ADMINPASSWORD` and `Summer2024-Secret` are replaced), and a path under
+  `pwd`. More than the secret is sometimes replaced: a first word with a digit after
+  `Authorization` in prose (`OAuth2`), and a variable in braces before `;` in code
+  (`f"PWD={db_pass};"`). A
   word that is a password is replaced wherever it appears (`{"password": "admin"}` replaces every
   `admin`), and when the request also holds it where the gateway does not replace values, such as
   a role or a type (`{"password": "user"}` with `"role": "user"`), it fails with

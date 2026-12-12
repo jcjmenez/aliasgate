@@ -548,9 +548,10 @@ _ELIDED: Final = ("\u2026", "***", "...")
 _NAME_SHAPE: Final = re.compile(r"[A-Za-z_. -]+")
 # The joined words of a value that is itself the name of a secret (decision 3).
 _SECRET_WORDS: Final = _SECRET_NAMES | frozenset(_SECRET_ENDINGS)
-# A value written as a name: words joined by `_`, `-` or spaces, or capitals and digits.
-_SEPARATED_NAME: Final = re.compile(r"[A-Za-z0-9]+(?:[_ -]+[A-Za-z0-9]+)+")
-_CAPITALS_NAME: Final = re.compile(r"[A-Z0-9_]+")
+# A value written as a name: words of letters joined by `_`, `-` or spaces, or words of capitals
+# and digits joined by `_` (decision 11).
+_SEPARATED_NAME: Final = re.compile(r"[A-Za-z]+(?:[_ -]+[A-Za-z]+)+")
+_CAPITALS_NAME: Final = re.compile(r"[A-Z0-9]+(?:_+[A-Z0-9]+)+")
 # The start of a path, which the shell's PWD holds.
 _PATH: Final = re.compile(r"[/~]|[A-Za-z]:\\")
 # What may follow the closing brace of an ODBC value whatever it holds. In code anything but a
@@ -597,14 +598,15 @@ def _secret_value(text: str, start: int, end: int, name: str) -> tuple[int, int]
 
 
 def _a_secret_name(value: str) -> bool:
-    """Whether a value is itself the name of a secret (decisions 3, 6 and 10): exactly one of
-    the names (`password`, `api key`), or a name of a secret written with words joined by `_`,
-    `-` or spaces, or in capitals (`my-secret`, `GITHUB_TOKEN`). One word in lower or mixed
-    case (`mysecretpassword`, `TopSecret`) is a password."""
+    """Whether a value is itself the name of a secret (decisions 3, 6, 10 and 11): exactly one
+    of the names (`password`, `api key`), or a name of a secret written as a name, in words of
+    letters joined by `_`, `-` or spaces (`my-secret`) or in capitals and digits joined by `_`
+    (`GITHUB_TOKEN`, `S3_SECRET`). One word in any case (`mysecretpassword`, `ADMINPASSWORD`),
+    and words with digits otherwise (`Summer2024-Secret`), are passwords."""
     if _NAME_SHAPE.fullmatch(value) is not None and _joined(value) in _SECRET_WORDS:
         return True
-    written_as_a_name = _SEPARATED_NAME.fullmatch(value) is not None or (
-        value.isupper() and _CAPITALS_NAME.fullmatch(value) is not None
+    written_as_a_name = (
+        _SEPARATED_NAME.fullmatch(value) is not None or _CAPITALS_NAME.fullmatch(value) is not None
     )
     return written_as_a_name and names_secret(value)
 

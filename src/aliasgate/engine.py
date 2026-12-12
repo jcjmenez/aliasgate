@@ -526,9 +526,10 @@ def _replaced_inside(
 def _inside_secrets(
     spans: Sequence[Span], resolved: Sequence[Span], kept: Collection[Span]
 ) -> list[Span]:
-    """The spans that the resolution of `spans` without the secrets of `resolved` accepts inside
-    one of those secrets, other than the secret's own value, but those in `kept`. In
-    O(n log n): the spans of `resolved` do not overlap one another and are sorted."""
+    """The spans inside a secret of `resolved`, other than the secret's own value, that stay
+    entities, but those in `kept`: every secret of the rules there, and the other spans that their
+    resolution without the secret accepts. In O(n log n): the spans of `resolved` do not overlap
+    one another and are sorted."""
     secrets = [span for span in resolved if span.entity_type == SECRET]
     starts = [secret.start for secret in secrets]
 
@@ -540,9 +541,12 @@ def _inside_secrets(
         return span.end <= secret.end and (span.start, span.end) != (secret.start, secret.end)
 
     covered = [span for span in spans if span.entity_type != LITERAL and inside(span)]
-    return [
-        span for span in resolve_overlaps(merge_overlaps(covered, _rule_number)) if span not in kept
-    ]
+    # The secrets of the rules that the merge took in stay entities each, even when they overlap:
+    # a URL password the value found by its name cuts would otherwise not be one.
+    parts = [span for span in covered if _rule_secret(span)]
+    others = [span for span in covered if not _rule_secret(span)]
+    accepted = parts + resolve_overlaps(merge_overlaps(others, _rule_number))
+    return [span for span in accepted if span not in kept]
 
 
 def _overlap(a: Span, b: Span) -> bool:

@@ -416,7 +416,7 @@ def test_detect_is_deterministic() -> None:
         ("SECRET", "token: a1 " * 30_000),
         ("SECRET", "token=***" + ":token=***" * 60_000),
         # Braced values that share one closing brace (found by the second security review).
-        ("SECRET", "password={" * 100_000 + "***}"),
+        ("SECRET", "password={" * 300_000 + "***}"),
         ("SECRET", "pwd={/" * 100_000 + "}"),
         ("SECRET", "token={x:" * 100_000 + '}"'),
         ("SECRET", "token={x[" * 100_000 + '}"'),
@@ -2048,6 +2048,11 @@ def test_a_field_in_a_text_gives_its_value(text: str, value: str) -> None:
         ('{"Authorization": "' + _PASSWORD + ' "}', _PASSWORD),
         # A first word that holds a digit is a credential too (decision 9).
         ('{"Authorization": "' + _PASSWORD + ' expired"}', _PASSWORD),
+        # A first word without a digit before a credential is the scheme.
+        ("Authorization: Digest-Auth " + _PASSWORD, _PASSWORD),
+        ('{"Authorization": "Digest-Auth ' + _PASSWORD + '"}', _PASSWORD),
+        # One word of letters, `-` and `_` and a trailing space is the credential itself.
+        ('{"Authorization": "tok-en_ZqvPxL "}', "tok-en_ZqvPxL"),
     ],
 )
 def test_an_authorization_name_gives_the_credentials_without_the_scheme(
@@ -2092,6 +2097,7 @@ def test_a_code_like_unquoted_value_is_not_a_secret(text: str) -> None:
         'f"token={len(self.tokens)}"',
         'f"token: {value:>10}"',
         'f"password: {passwords[0]}"',
+        'cfg = "token={Zq7vPx3L}_old"',
     ],
 )
 def test_braces_that_are_no_odbc_value_give_nothing(text: str) -> None:
@@ -2131,7 +2137,10 @@ def test_a_value_that_names_a_secret_is_not_one(text: str) -> None:
 
 def test_a_value_ending_in_a_secret_word_is_a_secret_under_a_key() -> None:
     # Decision 3 skips only the exact name of a secret (narrowed after the security review).
-    for value in ("supersecret", "mysecret" + "password", "TopSecret", "adminpassword"):
+    words = ("supersecret", "mysecret" + "password", "TopSecret", "adminpassword")
+    # With digits, or one word in capitals, it is a password too (decision 11).
+    with_digits = ("Summer2024-Secret", "Acme_2024_Password", "ADMIN" + "PASSWORD", "MYSECRET")
+    for value in (*words, *with_digits, "keep the vault code 4821 secret"):
         assert _keyed(DETECTOR, value, "password", "SECRET") == [value]
 
 
@@ -2153,7 +2162,7 @@ def test_one_character_repeated_in_mixed_case_is_a_secret_under_a_key() -> None:
         ("my_secret_key", "webhook_secret"),
         ("your-replicate-api-key", "api_key"),
         ("GITHUB_TOKEN", "token"),
-        ("MYSECRET", "password"),
+        ("S3_SECRET", "password"),
         ("X-Xet-Access-Token", "token"),
     ],
 )

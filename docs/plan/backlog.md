@@ -283,6 +283,8 @@ prototype forwards none. Still open after it:
     names (`githubToken`), and Spanish names (`contraseña`, `clave`);
   - a value that is itself the name of a secret (`password: password`, `token: GITHUB_TOKEN`);
   - a span of the ML layer that a secret found in a text cuts at its end rather than covers;
+  - a braced value of a field between the one that finds a closing brace and the last opening
+    brace before it, when both of those are rejected (`token={... password={Zq7v pwd={/}`);
   - names the security review listed: Django's `password1` and `password2`, `API_KEY_2`,
     `secret_key_base`, `MYSQL_PWD`, and plural keys holding lists (`{"passwords": [...]}`);
   - the part of an unquoted value after a `&`, a `,` or a bracket, and `$NAME` under a key, which

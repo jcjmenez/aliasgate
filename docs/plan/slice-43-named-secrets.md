@@ -120,10 +120,11 @@ These follow from the decisions above or from the existing contracts. They are b
     `$@` and the other special parameters, `$(…)`, `%NAME%`, `{name}`, `%(name)s`, and, in any
     case, `null`, `none`, `nil`, `true`, `false`, `undefined` and `redacted`;
   - a value that is itself the name of a secret: one whose joined words are exactly such a name
-    (`password`, `api key`, `access_token`), or a name of a secret written with words joined by
-    `_`, `-` or spaces, or in capitals (`my-secret`, `GITHUB_TOKEN`); and a value equal to its
-    name, case aside (decisions 3, 6 and 10). One word in lower or mixed case that only ends in
-    such a name (`mysecretpassword`, `TopSecret`) is a password;
+    (`password`, `api key`, `access_token`), or a name of a secret written as a name, in words
+    of letters joined by `_`, `-` or spaces (`my-secret`) or in capitals and digits joined by `_`
+    (`GITHUB_TOKEN`, `S3_SECRET`); and a value equal to its name, case aside (decisions 3, 6, 10
+    and 11). One word in any case that only ends in such a name (`mysecretpassword`,
+    `ADMINPASSWORD`), and words with digits otherwise (`Summer2024-Secret`), are passwords;
   - a path under `pwd`.
 
   Under a key, the whole value counts otherwise, letters only and numbers included: a JSON value
@@ -224,6 +225,27 @@ On `a3871a8`: one blocker, fixed.
   read as a password; a span of the ML layer that a secret of a text cuts at its end, rather
   than covers, is still dropped (backlog §9).
 
+## Decision taken with the maintainer after the third security review (2026-12-12)
+
+11. **Decision 10 holds only for names written as names.** It also skipped real passwords
+    (`Summer2024-Secret`, `Acme_2024_Password`, `ADMINPASSWORD`, and keyed prose such as
+    `keep the vault code 4821 secret`). Now a value is a name only in words of letters joined by
+    `_`, `-` or spaces, or in capitals and digits joined by `_` (`GITHUB_TOKEN`, `S3_SECRET`);
+    one word in any case, and words with digits otherwise, are passwords. The 23 placeholders
+    of third-party code are still skipped. Rejected: keeping decision 10 and documenting it.
+
+## Found by the third security review (2026-12-12, synthetic data)
+
+On `e7f0925`: one blocker, fixed. The merge of overlapping secrets replaced
+`password=postgres://app:Zq7v;Px3L@db/app` whole, but `_inside_secrets` resolved the parts
+against each other, so the URL password `Zq7v;Px3L` stopped being an entity: a second text
+`psql also rejects Zq7v;Px3L` was sent as written, where `main` replaced it. Every secret of the
+rules that a merge took in now stays an entity, even where they overlap. Documented, not changed
+(nits): a first word with a digit in prose after `Authorization` (`OAuth2 with PKCE`) and a
+variable in braces before `;` (`f"PWD={db_pass};"`) are replaced, which replaces too much and
+sends nothing; a braced value between the first and the last of one closing brace is not read
+when both are rejected (backlog §9).
+
 ## Found by the stress run and the mutation check (2026-12-12)
 
 - **verify.py at 20,000 examples** (on `bb364dd`): the one-character-repeated placeholder ignored
@@ -240,6 +262,12 @@ On `a3871a8`: one blocker, fixed.
   of `_FORMAT_FIELD` was equivalent (`_BRACED_CODE` rejects brackets) and is removed. The `kept`
   filter of `_inside_secrets` is equivalent today (the spans earlier passes kept are not in the
   list it reads) and stays as a guard.
+- **Mutation** (on `e7f0925`): 14 of 20 killed. Tests were added for `_` after a brace in code,
+  a first word without a digit before a credential (`Digest-Auth`), one word of letters, `-` and
+  `_` with a trailing space, and a larger shared-brace input for the timing test. The priority
+  check of `_rule_secret` is equivalent in the pipeline: a secret of another layer that overlaps
+  one of the rules is already absorbed by slice 37's pass. The `isupper` check went with
+  decision 11.
 
 ## Found while specifying (2026-12-11, synthetic data)
 

@@ -92,7 +92,8 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    an unquoted value of letters only (`DB_PASSWORD=postgres`) or a number after such a name, a
    value after a space (`--password value`, `the password is …`) or a YAML or INI passphrase
    without quotes, the part of an unquoted value after a `&`, a `,` or a bracket, a value that is
-   itself the name of a secret (`password: password`, `token: GITHUB_TOKEN`), a name outside the list (`pass`,
+   itself the name of a secret (`password: password`, `token: GITHUB_TOKEN`, `secret: my-secret`;
+   `Summer2024-Secret` and `ADMINPASSWORD` are replaced), a name outside the list (`pass`,
    `auth`, `credentials`, `githubToken`, `password1`, Spanish names), Ruby's `=>` and Go's `:=`,
    the values of a tool schema, `Bearer` credentials shorter than 16 characters without an
    `Authorization` name, `Basic` credentials holding a control character or written in a charset other

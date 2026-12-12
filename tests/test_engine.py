@@ -3462,3 +3462,14 @@ def test_the_values_inside_a_secret_are_resolved_before_they_stay_entities() -> 
     assert batch.texts == ("[SECRET_1]",)
     # The longer value, `Example Corp`, wins their resolution.
     assert sorted(entity.entity_type for entity in batch.mapping.entities()) == ["ORG", "SECRET"]
+
+
+def test_every_secret_inside_a_merged_secret_stays_an_entity() -> None:
+    # The URL password that the value found by its name cuts is replaced elsewhere too (found by
+    # the third security review).
+    texts = ["password=postgres://app:Zq7v;Px3L@db/app", "psql also rejects Zq7v;Px3L"]
+    batch = _rules_engine().pseudonymize(texts)
+    assert batch.texts[0] == "password=[SECRET_1]@db/app"
+    assert re.fullmatch(r"psql also rejects \[SECRET_\d\]", batch.texts[1])
+    audit = audit_outbound({"x": "Zq7v;Px3L"}, batch.mapping, min_length=3)
+    assert audit.leaked_types == ("SECRET",)

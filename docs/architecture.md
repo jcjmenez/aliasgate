@@ -193,11 +193,14 @@ credentials after the scheme word are the secret, so a `Bearer` credential there
 length; a first word followed by nothing is the credential itself, and a first word that holds a
 digit is one too unless it is `SCRAM-SHA-1`, `SCRAM-SHA-256` or `AWS4-HMAC-SHA256`. In both, a
 placeholder (`${VAR}`, `<password>`, `***`, `hf_...`, `null`, one character repeated), a value
-that is itself the name of a secret (exactly `password` or `api key`, or written as a name:
+that is itself the name of a secret (exactly `password` or `api key`, or written as a name, in
+words of letters joined by `_`, `-` or spaces or in capitals and digits joined by `_`:
 `my-secret`, `GITHUB_TOKEN`) or repeats its name (`{"password": "password"}`, which would
 otherwise fail the audit on a schema property of that name), and a path under `pwd` (the shell's
 working directory) are not secrets; one word that only ends in such a name
-(`mysecretpassword`) is a password. Any other word is a secret, replaced wherever it
+(`mysecretpassword`, `ADMINPASSWORD`), or words with digits (`Summer2024-Secret`), is a
+password. For each closing brace, only the braced value of the field that finds it and that of
+the last opening brace before it are read, which keeps the scan linear. Any other word is a secret, replaced wherever it
 appears, and a request that also holds it where nothing is replaced (`{"password": "user"}` with
 `"role": "user"`) fails the audit.
 
@@ -296,6 +299,8 @@ Input: all spans for one text. Output: a list of non-overlapping spans sorted by
    resolution, the `SECRET` spans of the rules that overlap one another become one, as the
    numbers below do: a value found by its name that a URL password in it runs past
    (`password=postgres://app:Zq7v;Px3L@db/app`) would otherwise lose the part of the shorter.
+   Every secret of the rules such a merge took in stays an entity too, even where they overlap,
+   so the URL password is still replaced wherever else it appears.
    After that (`merge_overlaps`, slice 32), each group of rule spans (priority 60) of type
    `PHONE`, `CREDIT_CARD`, `IBAN`, `NATIONAL_ID` or `TAX_ID` that overlap one another becomes one
    span over the group, with the type, score, source and priority of its first span in the order
