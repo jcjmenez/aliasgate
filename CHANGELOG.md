@@ -7,6 +7,15 @@ change the configuration or the command line.
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-12
+
+Credentials, and what travels with the text. A password, a key or a token is replaced when its
+format or the name it is written under says what it is, and the password of a URL is replaced
+whatever its host; the provider no longer receives the headers an authenticating proxy adds, nor
+the cookies it set on earlier requests; and the citations and audio transcripts of earlier
+answers are removed from every request. A secret that is a common word is replaced wherever it
+appears, and only the providers' own request headers are forwarded (see Changed).
+
 ### Fixed
 
 - The gateway forwarded to the provider every request header except the hop-by-hop ones,
@@ -661,7 +670,8 @@ it has not run in production yet. Read the threat model before relying on it.
   offline), non-root, with no configuration inside.
 - Documentation: usage, deployment, architecture, threat model, evaluation.
 
-[Unreleased]: https://github.com/jcjmenez/aliasgate/compare/v0.19.0...HEAD
+[Unreleased]: https://github.com/jcjmenez/aliasgate/compare/v0.20.0...HEAD
+[0.20.0]: https://github.com/jcjmenez/aliasgate/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/jcjmenez/aliasgate/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/jcjmenez/aliasgate/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/jcjmenez/aliasgate/compare/v0.16.0...v0.17.0
