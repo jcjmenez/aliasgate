@@ -98,7 +98,9 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    name outside the list (`pass`,
    `auth`, `credentials`, `githubToken`, `password1`, Spanish names), Ruby's `=>` and Go's `:=`,
    the values of a tool schema, `Bearer` credentials shorter than 16 characters without an
-   `Authorization` name, `Basic` credentials holding a control character or written in a charset other
+   `Authorization` name, credentials of letters only after an `Authorization` scheme word, in a
+   text or under a key (`Token AbCdEfGhIjKlMnOp`; slice 43 meant to replace them quoted or under
+   a key, [backlog](plan/backlog.md) §9), `Basic` credentials holding a control character or written in a charset other
    than UTF-8 and Windows-1252 (a password in Shift_JIS or GBK), a URL password with a space, a
    quote or an angle bracket inside it or one that starts with digits followed by `/`, `?` or `#`
    (read as a port: `postgres://app:2024#Spring@localhost/app`), a GitLab personal access token with
@@ -147,13 +149,15 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    placeholder beyond the tolerant pattern. The user then sees a placeholder. This is a visible
    failure, not a leak; it is counted in metrics.
 9. **Fields forwarded unchanged.** The gateway pseudonymises the request fields that carry
-   text for the model, message names, stop sequences and metadata included, the keys of the
+   text for the model, message names, stop sequences and OpenAI `metadata` included, the keys of the
    objects that hold data (tool-call arguments, tool inputs, input examples and metadata), the
    numbers of those objects, and the schema values of tool and output schemas (`title`,
    `$comment`, `enum`, `const`, `default`, `examples`, numbers included). Some fields are sent
    as they are ([usage](usage.md#fields-forwarded-unchanged)): tool and function names,
-   property names, ids, the keys of objects that are not data, and numbers outside the objects
-   that hold data. A value detected elsewhere in the request that also appears in one of them,
+   property names, ids, the keys of objects that are not data, numbers outside the objects
+   that hold data, the keys of an object inside a schema value (`examples: [{"<key>": …}]`), the
+   grammar of an OpenAI custom tool, and Anthropic `metadata` other than `user_id`. A value
+   detected elsewhere in the request that also appears in one of them,
    as a value, a key or a number, written plainly, with `+` for its spaces, with another hyphen
    or dash, with invisible characters inside it, in another form of its digits or letters, with
    JSON escapes, percent escapes or HTML character references, makes the leak audit reject the
@@ -171,7 +175,10 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    `search_result` block is forwarded whole, the citations of its inner text blocks included.
    The values of the request headers the gateway forwards (architecture §7) pass neither the
    engine nor the leak audit: a customer value an application puts in `x-client-request-id`,
-   `idempotency-key` or a header named in `upstreams.forward_headers` is sent as written.
+   `idempotency-key` or a header named in `upstreams.forward_headers` is sent as written. Neither
+   does the client's query string, which the gateway forwards
+   ([usage](usage.md#41-azure-openai)): a value in it is sent even when the request holds it
+   elsewhere.
 10. **A front proxy writing into a forwarded header.** The gateway tells request headers apart
     by name. The headers an authenticating proxy adds under its own names (the session cookie,
     the user's name, email and address, `X-Forwarded-Access-Token`) are not forwarded, but a

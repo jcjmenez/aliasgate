@@ -300,6 +300,39 @@ prototype forwards none. Still open after it:
 - npm (`npm_`), PyPI (`pypi-`), SendGrid (`SG.`) and other providers' prefixes, each verified
   against its vendor's page.
 
+**Found by the audit of 2026-12-12** (reproduced on v0.20.0 with synthetic values, through the
+rule detector, the engine or the gateway with a mocked upstream):
+
+- **A URL password repeated in a later text.** Three cases, default settings unless stated:
+  - A user that holds an `@` (`smtp://ana.vidal@example.org:<pw>@mail:587`,
+    `postgres://app@myserver:<pw>@localhost:5432/app`): `_URL_USER` excludes `@` from the user,
+    so the password is sent in the same text. With an email as the user, the email is replaced
+    and the password is not.
+  - A password that holds an unescaped `#`, `/` or `?` before a host with a dot
+    (`https://app:<pw>@db.example.com/api`): slice 42 replaces the password together with the
+    host as one secret, so the password alone is no entity and a later
+    `Auth failed for <pw>` sends it. Before a host without a dot (`localhost`) it is replaced.
+  - With `URL` enabled, a password or a `?api_key=` value inside a URL: `URL` absorbs the
+    secret, the absorbed span is not kept as an entity (slices 37, 38 and 43 keep theirs), and a
+    later text sends the value. With `URL` off it is replaced. A dictionary term or an ML name
+    first written only inside a URL may behave the same; not checked.
+- **A key read as written.** `detect_keyed` receives the key as the request writes it, so a key
+  with an invisible character (`s\u200bsn`, or a soft hyphen), in full-width letters
+  (`ｐａｓｓｗｏｒｄ`) or with a percent escape (`api%5Fkey`) names no SSN or secret, and the
+  value under it is sent. Texts are read in those forms since slices 29, 31 and 33.
+- **An XML element with attributes** (`<password type="string">…</password>`, common in SOAP
+  and .NET configuration): slice 43 reads only `<name>value</name>`.
+- **Credentials of letters only after an `Authorization` scheme word, in every form.**
+  `_secret_value` reads a value of letters only after the scheme as the scheme word alone, so
+  `Authorization: Token AbCdEfGhIjKlMnOpQrSt` in a text, `"Authorization": "Token …"` quoted,
+  and `{"Authorization": "Token …"}` in tool-call arguments are all sent (the last through the
+  gateway, HTTP 200), at any length. Slice 43 says that a quoted value counts as written
+  (decision 2) and that under a key a value of letters only counts, so the code and the slice
+  disagree in both places. Replaced anyway: a `Bearer` credential of 16
+  characters or more and a `Basic` one that decodes, by slice 42's rules. A number after the
+  scheme is replaced quoted or under a key, and sent unquoted in a text, as slice 43's rule for
+  unquoted values says (`Authorization: Token 123456789012`).
+
 ## 10. Request fields forwarded unchanged
 
 Slice 05 leaves some OpenAI request fields that can carry end-user data untouched, because
@@ -342,6 +375,26 @@ unescaped (`Ana "La Jefa" Ruiz`), so the client gets invalid JSON. Nothing leaks
 `restore_response` does not know the request's output format, so a fix changes that contract;
 the streamed path needs the same care.
 
+**Found by the audit of 2026-12-12** (reproduced through the gateway with a mocked upstream,
+HTTP 200 and the value in the forwarded body):
+
+- **Keys inside schema values.** Slice 22 makes the strings and numbers of `enum`, `const`,
+  `default` and `examples` label slots, but not the keys of an object inside them:
+  `"examples": [{"ana.vidal@example.org": "approved"}]` and the same under `default`, `const`
+  and `enum` were sent in 8 of 8 requests (OpenAI and Anthropic). When the value is also in a
+  message, the audit rejects the request (`500 leak_audit_failed`). Usage now lists these keys
+  as forwarded. Such keys are usually property names, which stay; a map-shaped example carries
+  data.
+- **The query string of the request.** The gateway forwards the client's own query string on
+  purpose ([usage §4.1](../usage.md)); neither the engine nor the leak audit reads it, and
+  residual risk 9 of the threat model now says so. A value in it (`?user=ana.vidal@example.org`)
+  is sent. Direction: name the parameters a route forwards (Azure's `api-version`) and reject
+  the others, or audit the decoded values against the request's mapping.
+- **The grammar of an OpenAI custom tool** (`tools[].custom.format.grammar.definition`): not a
+  slot, so a value that appears only there is sent (the audit rejects one detected elsewhere).
+- **Anthropic `metadata` other than `user_id`**: the dialect removes `user_id` and forwards the
+  rest unchanged, keys and values. The audit rejects a value detected elsewhere.
+
 ## 11. Operations
 
 OpenTelemetry tracing (attributes limited to counts and types), Helm chart, hot reload of
@@ -349,6 +402,33 @@ dictionaries, ONNX or quantised model for faster CPU inference, batching of infe
 concurrent requests. The ML detector runs one inference at a time per
 process; the windows of one text could also be batched into one `inference` call (measured in
 slice 09: 2.6 s for 3,000 words, one window after another).
+
+**Found by the audit of 2026-12-12** (measured on v0.20.0, macOS arm64; nothing leaks in any of
+these, each fails closed or only slows down):
+
+- **Runs of digits cost more than linear time.** `RuleDetector` on `"123 " * n` took 0.58 s
+  for 40 KB, 3.4 s for 160 KB and 31.7 s for 640 KB; 96% of it is in `phonenumbers`'
+  `PhoneNumberMatcher`. Detection runs in a worker thread but holds the GIL, so one request well
+  under `max_request_bytes` (10 MiB) slows every other one for minutes. Needs a bound that does
+  not skip a phone number, such as a cap on the length of a run handed to the matcher.
+- **Recursive walks.** 500 nested Anthropic `tool_result` blocks raise `RecursionError` in
+  `prepare_request` (`500 internal_error` instead of `400`); `restore_all_strings`, used on
+  error bodies and tool-call inputs of answers, is recursive too. The other walks are
+  iterative.
+- **`NaN` and `Infinity`** are accepted in a request and forwarded, which is not JSON
+  (RFC 8259).
+- **Upstream limits.** `timeout_seconds` (600) applies to connecting as well as reading, so a
+  dead host holds a request for ten minutes; there is no limit on the size of an answer or of
+  one line of a stream (`SSEParser`).
+- **Speed** (no behaviour change): the slice 39 loop makes 100 messages with an escape take
+  47 ms against 17.5 ms without (part of it is the second reading itself; profile first);
+  `DictionaryDetector` takes 36 ms per 10 KB with 5,000 varied terms (a regex trie would make
+  it linear in the text); parsing, `prepare_request`, `apply`, encoding and restoring run on
+  the event loop.
+- Read but not reproduced: the non-streamed `unresolved_placeholders` count includes the text
+  of `thinking` blocks, the streamed one does not; `aliasgate.eval` compares round trips on the
+  text as written, not decoded; the OpenAI stream error path drops `raw_fields`, and
+  `isinstance(index, int)` accepts `True`.
 
 ## 12. Adapters
 

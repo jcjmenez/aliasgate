@@ -1,5 +1,6 @@
 """The Claude Code subagents of .claude/agents load and keep the tools they promise."""
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +51,16 @@ def test_the_security_reviewer_runs_on_opus_and_cannot_change_anything() -> None
     assert _tools(data) == {"Read", "Grep", "Glob"}
     assert not _tools(data) & WRITING
     assert "isolation" not in data
+
+
+def test_the_security_reviewer_checks_every_invariant_of_the_threat_model() -> None:
+    model = (AGENTS.parents[1] / "docs" / "threat-model.md").read_text(encoding="utf-8")
+    section = model.split("## Security invariants\n", 1)[1].split("\n## ", 1)[0]
+    invariants = re.findall(r"^(\d+)\. ", section, flags=re.MULTILINE)
+    assert invariants == [str(number) for number in range(1, len(invariants) + 1)]
+    checklist = (AGENTS / "security-reviewer.md").read_text(encoding="utf-8")
+    missing = [n for n in invariants if not re.search(rf"invariants? (\d+, )*{n}\b", checklist)]
+    assert not missing, missing
 
 
 def test_the_mutation_tester_runs_on_sonnet_in_its_own_worktree() -> None:

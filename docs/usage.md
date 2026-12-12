@@ -485,7 +485,9 @@ The forms each rule recognises:
   an object key that names one, in tool-call arguments, tool inputs, input examples and metadata,
   the whole value is replaced (`{"client_secret": "…"}`). The name stays; after `Authorization`
   only the credentials after the scheme word are replaced (`Authorization: Token <token>`, also a
-  short `Bearer` one); a first word with a digit and no scheme before it is replaced too
+  short `Bearer` one), except credentials of letters only, which are sent in a text and under a
+  key alike unless the `Bearer` (16 characters or more) or `Basic` rule above finds them, and a
+  number unquoted in a text; a first word with a digit and no scheme before it is replaced too
   (`Authorization: <credential> user=app`). A connection string written in code or in Markdown
   is read too (`"…;PWD={Zq7v;Px3L}"`, `` `…;Pwd={…}` ``), but not a format field
   (`f"token: {token_name}"`); one whose variable holds a digit (`f"token={tok1}"`) is replaced.
@@ -861,7 +863,11 @@ These fields are forwarded as they are:
 - the `name` of a message with the `function` role, which names the function;
 - ids such as `tool_call_id`, `container` or `user_profile_id`;
 - under `strip_user_location: false`, the end user's location;
-- under `unsupported_content: pass`, image, audio and file parts.
+- under `unsupported_content: pass`, image, audio and file parts;
+- the grammar `definition` of an OpenAI custom tool, the keys of an object inside an `enum`,
+  `const`, `default` or `examples` value, and Anthropic `metadata` other than `user_id`;
+- the query string of the request (section 4.1). Unlike the fields above, the leak audit does
+  not read it, so a value detected elsewhere in the request and repeated there is sent too.
 
 End-user identifiers (`user`, `safety_identifier`, Anthropic `metadata.user_id`) are removed by
 default (`policy.strip_user_identifiers`). So is the end user's approximate location given to
@@ -881,8 +887,9 @@ neither an object nor null, or whose `id` is not a string, is rejected with
 them, and its audio transcript is restored. A `document` or `search_result` block keeps its
 `citations` switch; under `unsupported_content: pass` the whole block is forwarded unchanged.
 
-A detected value inside any forwarded field, in any key or in any number, makes the leak audit
-reject the request, with one exception: `model` is compared as a whole value, so `claude` inside
+A detected value inside any forwarded field of the body, in any key or in any number, makes the
+leak audit reject the request (the query string is not read, see above), with one exception:
+`model` is compared as a whole value, so `claude` inside
 `claude-sonnet-5-5` does not count (the model id is the same whatever the text says), while a
 `model` equal to a detected value does. A value detected only written with `+` for its spaces is
 not found written plainly there (section 9).

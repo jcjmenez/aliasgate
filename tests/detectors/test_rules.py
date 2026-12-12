@@ -395,7 +395,7 @@ def test_detect_is_deterministic() -> None:
         ("SECRET", "a://b:" * 20_000),
         ("SECRET", "a://:" * 25_000),
         ("SECRET", "a://b:" * 20_000 + "@h"),
-        ("SECRET", "p://u:p@" + "a@b.co " * 15_000),
+        ("SECRET", "p://u:p@" + "a@example.com " * 15_000),
         ("SECRET", "bearer " * 15_000),
         ("SECRET", "Bearer " + "." * 100_000),
         ("SECRET", ("bearer " + "a" * 15) * 5_000),

@@ -6,6 +6,7 @@ import py_compile
 import re
 from pathlib import Path
 
+import pytest
 import yaml
 from prometheus_client.parser import text_string_to_metric_families
 
@@ -115,10 +116,20 @@ def test_the_release_workflow_uses_trusted_publishing_and_no_stored_secret() -> 
     assert len(publish) == 1
     assert "with" not in publish[0]  # no password or token input
     assert jobs["ci"]["uses"] == "./.github/workflows/ci.yml"
+
+
+@pytest.mark.parametrize("workflow", ["ci.yml", "release.yml"])
+def test_every_action_is_pinned_and_no_checkout_keeps_the_token(workflow: str) -> None:
+    # The release workflow calls ci.yml, so a moved tag there would run in a release too.
+    jobs = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8"))[
+        "jobs"
+    ]
     for name, job in jobs.items():
         for step in job.get("steps", []):
             uses = step.get("uses", "")
             assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", uses) or not uses, (name, uses)
+            if uses.startswith("actions/checkout@"):
+                assert step["with"]["persist-credentials"] is False, name
 
 
 def _needs(job: dict[str, object]) -> set[str]:
@@ -168,3 +179,54 @@ def test_the_compose_example_mounts_the_example_configuration_read_only() -> Non
         assert (ROOT / "examples" / source).is_file()
         assert target.startswith("/etc/aliasgate/")
         assert mode == "ro"
+
+
+def _layers() -> dict[str, list[str]]:
+    """The modules of each layer in the table of architecture §1, without `aliasgate.` and `.*`."""
+    section = _section(ROOT / "docs" / "architecture.md", "1. Overview")
+    rows = re.findall(r"^\| (\w+) \| ([^|]+) \|", section, flags=re.MULTILINE)
+    return {
+        layer: [
+            name.removeprefix("aliasgate.").removesuffix(".*")
+            for name in re.findall(r"`([^`]+)`", modules)
+        ]
+        for layer, modules in rows
+        if layer != "Layer"
+    }
+
+
+def test_the_layer_table_names_every_module_once() -> None:
+    package = ROOT / "src" / "aliasgate"
+    modules = {path.stem for path in package.glob("*.py") if not path.stem.startswith("__")}
+    modules |= {path.name for path in package.iterdir() if (path / "__init__.py").is_file()}
+    listed = [name for names in _layers().values() for name in names]
+    assert sorted(listed) == sorted(modules)
+
+
+def _imports(path: Path) -> set[str]:
+    """The first part after `aliasgate.` of every aliasgate module `path` imports."""
+    found: set[str] = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        names: list[str] = []
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            assert node.level == 0, f"relative import in {path.name}"
+            assert node.module is not None
+            names = [node.module] + [f"{node.module}.{alias.name}" for alias in node.names]
+        found |= {name.split(".")[1] for name in names if name.startswith("aliasgate.")}
+    return found
+
+
+def test_the_core_imports_nothing_from_the_layers_above_it() -> None:
+    layers = _layers()
+    above = set().union(*(names for layer, names in layers.items() if layer != "Core"))
+    package = ROOT / "src" / "aliasgate"
+    for name in sorted(layers["Core"]):
+        paths = (
+            sorted((package / name).rglob("*.py"))
+            if (package / name).is_dir()
+            else [package / f"{name}.py"]
+        )
+        for path in paths:
+            assert not _imports(path) & above, path.relative_to(ROOT)
