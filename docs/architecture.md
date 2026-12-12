@@ -172,6 +172,38 @@ replaces it wherever it appears, a word or a default one included. The credentia
 (16 characters or more) and after `Basic` (base64 of `user:password`) are found with the word before
 them, and only the credentials are the span: a rule may take one group of its pattern as the value.
 
+A value is also a `SECRET` by the name it is written under (slice 43). A name names a secret
+(`names_secret`) when its words, split as a key's above and joined, end in `password`, `passwd`,
+`passphrase` or `secret`; in `key` after `api`, `access`, `secret`, `private`, `signing`,
+`encryption` or `master`; in `token` after `access`, `refresh`, `auth`, `api`, `bearer`,
+`session`, `id`, `oauth`, `bot` or `user`; or in `authorization`; or are `pwd` or `token`; and
+when it is written in capitals and ends in `_TOKEN`. So `DB_PASSWORD`, `client_secret`,
+`x-api-key`, `access_token` and `GITHUB_TOKEN` name one, and `max_tokens`, `unk_token` and
+`public_key` do not. In a text, the rules read a field: such a name, then `=` or `:`, then a value
+between quotes on one line (a backslash escapes, a doubled quote stands for itself), between the
+braces of an ODBC value (followed by `;`, a line break or the end; in code, followed by anything
+but a letter, a digit or `_`, when the braces hold no format field such as `{name!r}`, no
+whitespace, bracket or parenthesis, and a value that would count unquoted; for each closing
+brace only the values of the field that finds it and of the last opening brace before it are
+read, which keeps the scan linear), or unquoted up to whitespace or punctuation; a quote or a
+brace never closed is read as unquoted after it; and an XML element so named. An unquoted value counts only when it holds a digit or a symbol: letters,
+`_`, `-` and `.` alone, a number, or a name that is called or indexed read as code, data or prose
+(`token: str`, `token = self.get_token()`, `'token': 3291`). Through `detect_keyed`, a value whose
+key names a secret is one whole, whatever its shape. After an `Authorization` name only the
+credentials after the scheme word are the secret, so a `Bearer` credential there has no minimum
+length; a first word followed by nothing is the credential itself, and a first word that holds a
+digit is one too unless it is `SCRAM-SHA-1`, `SCRAM-SHA-256` or `AWS4-HMAC-SHA256`. In both, a
+placeholder (`${VAR}`, `<password>`, `***`, `hf_...`, `null`, one character repeated), a value
+that is itself the name of a secret (exactly `password` or `api key`, or written as a name, in
+words of letters joined by `_`, `-` or spaces or in capitals and digits joined by `_`:
+`my-secret`, `GITHUB_TOKEN`) or repeats its name (`{"password": "password"}`, which would
+otherwise fail the audit on a schema property of that name), and a path under `pwd` (the shell's
+working directory) are not secrets. One word that only ends in such a name
+(`mysecretpassword`, `ADMINPASSWORD`), and words with digits not written in capitals joined by
+`_` (`Summer2024-Secret`), are passwords. Any other value is a secret too, replaced wherever it
+appears, and a request that also holds it where nothing is replaced (`{"password": "user"}` with
+`"role": "user"`) fails the audit.
+
 Phone numbers are read with the matcher of `phonenumbers`, in the regions of `phone_regions`:
 grouped as the region writes them, or valid and written with an international prefix. A match
 starts at its first sign or digit: the rules leave out the space the matcher keeps after a slash
@@ -258,6 +290,18 @@ Input: all spans for one text. Output: a list of non-overlapping spans sorted by
    another type that a group cut by a higher layer absorbs. An `IBAN` group gets no such pass:
    the numbers that cut an IBAN are merged with it below, and an address or a key glued to it is
    absorbed by these passes.
+   After the resolution of step 3 (slice 43), the spans that a `SECRET` it accepts covers, other
+   than the secret's own value, and that their own resolution without the secret would accept,
+   are recorded as entities without an occurrence too. A value found by its name or its key is a
+   secret whole, so it wins over a name or an address inside it
+   (`{"secret": "Ana Ruiz has the vault code"}`); without that, the name would be neither
+   propagated, into a key the ML layer does not read for instance, nor audited. Before that
+   resolution, the `SECRET` spans of the rules that overlap one another become one, as the
+   numbers below do: a value found by its name that a URL password in it runs past
+   (`password=postgres://app:Zq7v;Px3L@db/app`) would otherwise lose the part of the shorter.
+   Every secret of the rules inside an accepted secret, such as those a merge took in, stays an
+   entity too, even where they overlap, so the URL password is still replaced wherever else it
+   appears.
    After that (`merge_overlaps`, slice 32), each group of rule spans (priority 60) of type
    `PHONE`, `CREDIT_CARD`, `IBAN`, `NATIONAL_ID` or `TAX_ID` that overlap one another becomes one
    span over the group, with the type, score, source and priority of its first span in the order
@@ -351,8 +395,9 @@ labels, identifiers or tool names.
 key of the object member that holds a value of tool-call arguments, a tool input, input examples
 or metadata. For a text with a key, every detector that implements `KeyedDetector` (§3.1) runs
 `detect_keyed(text, key)` on both forms of the text (§4.6), and every other detector runs
-`detect`; so the rules find a bare SSN in a value whose key names an SSN (§3.2), and propagation
-replaces it wherever else the request holds it. An index outside the texts raises `ValueError`,
+`detect`; so the rules find a bare SSN in a value whose key names an SSN, and a secret in a value
+whose key names a secret (§3.2), and propagation replaces them wherever else the request holds
+them. An index outside the texts raises `ValueError`,
 whose message holds no text. With no keys, the output is the one the engine gave before keys
 existed. The evaluation harness, `aliasgate demo` and `aliasgate check` pass no keys.
 
@@ -1195,4 +1240,5 @@ base URLs may carry a base path (§7).
 | The upstream client keeps no cookies (slice 40) | httpx's cookie persistence, the default of a client | One client serves every user, so a cookie a provider set on one user's answer (a CDN cookie) went with every later request, and the provider could link users with separate keys. |
 | Forward only the request headers on an allow list, plus the names the configuration adds (slice 40) | Forwarding every header but the hop-by-hop ones; a list of headers to block | The gateway runs behind an authenticating proxy, which adds the user's cookie, email, name, address and access token to every request: all 18 such headers tried reached both providers. A block list leaks the headers of every proxy nobody listed. |
 | A URL's password is a `SECRET` up to the last `@` of its run, and the `EMAIL` it forms with the host is dropped (slice 42) | A URL parser's userinfo, which ends at the first `/`, `?` or `#`; the email rule alone | People paste a failing connection URL to ask why it fails, often with a `#` or `/` written unescaped in the password, which a parser would cut. The email rule missed every host without a dot (`localhost`, a container's name) and took the host with the password. |
+| A value is a `SECRET` by the name of its field in a text or by its key: the names of passwords, secrets, the listed keys and tokens, `pwd`, `Authorization` and capitals ending in `_TOKEN`; an unquoted value only with a digit or a symbol; never a placeholder or the exact name of a secret; the values a secret covers stay entities (slice 43) | Every value after a name; any `*_key` or `*token`; `pass`, `auth`, `credentials` and Spanish names; a value that names a secret is one too | The reproduction forwarded 120 of 120 named and 714 of 714 keyed requests, the prototype none. In code, an unquoted value after `password:` or `token =` is a type, a docstring or a variable: 354 spans in third-party code, 21 with the filter, and propagation would replace `str` or `The` everywhere. Any `*_key` added 59 spans and any `*token` 101, the special tokens of tokenizers (`unk_token="[UNK]"`). A tool whose schema names a property `password` would fail the audit whenever a call sent the word as the value. |
 | A base path in `base_url`, followed by the request path unchanged | Rewriting paths per route, or one upstream URL per endpoint | One prefix covers the known case (Azure OpenAI's `/openai`), and `{base_url}{path}` can be checked at start-up. Per-route rewriting would be a second routing table to get wrong. |

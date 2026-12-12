@@ -269,7 +269,34 @@ prototype forwards none. Still open after it:
   `client_secret` in tool-call arguments, tool inputs, input examples and metadata: a scratchpad
   candidate with the probe's settings forwarded 128 of 128 requests, on `main` and on slice 42.
   It needs detection by key, as slice 35 does for SSNs, and its own measure of false positives.
-- `Bearer` credentials shorter than 16 characters (RFC 6750's own example has 15).
+  **Cut into [slice 43](slice-43-named-secrets.md)** (2026-12-11). The leak probe's
+  `secret-named-in-text` candidate (15 forms in text and object places) forwarded 120 of 120
+  requests, with or without the ML layer, and `secret-under-a-key` (6 values under 17 keys)
+  714 of 714 (357 with the ML layer). Slice 43 finds the value after a name of a secret in a text
+  and under such a key, skipping unquoted values that read as code: the prototype forwards none,
+  and adds 35 spans in 229 million characters of third-party code. It also finds a short
+  `Bearer` credential after an `Authorization` name. Still open after it:
+  - an unquoted value of letters only (`DB_PASSWORD=postgres`) or a number after a name of a
+    secret, a value after a space (`--password value`, `the password is …`), and a YAML or INI
+    passphrase without quotes;
+  - names outside slice 43's list: `pass`, `auth`, `credentials`, other `*_key` and `*token`
+    names (`githubToken`), and Spanish names (`contraseña`, `clave`);
+  - a value that is itself the name of a secret (`password: password`, `token: GITHUB_TOKEN`);
+  - a span of the ML layer that a secret found in a text cuts at its end rather than covers;
+  - a braced value of a field between the one that finds a closing brace and the last opening
+    brace before it, when both of those are rejected (`token={... password={Zq7v pwd={/}`), or
+    when a `{` that opens no field stands between it and the `}`
+    (`token={*** password={Zq7v{Px3L};`);
+  - a passphrase of letter words that ends in a secret's word (`violet harbor secret`) and a
+    password in capitals joined by `_` (`ACME_2024_PASSWORD`), which decision 11 reads as names;
+  - names the security review listed: Django's `password1` and `password2`, `API_KEY_2`,
+    `secret_key_base`, `MYSQL_PWD`, and plural keys holding lists (`{"passwords": [...]}`);
+  - the part of an unquoted value after a `&`, a `,` or a bracket, and `$NAME` under a key, which
+    is read as a shell variable although JSON data is never expanded;
+  - Ruby's `=>` and Go's `:=`;
+  - the `default`, `examples`, `enum` and `const` of a tool schema property named like a secret.
+- `Bearer` credentials shorter than 16 characters (RFC 6750's own example has 15) without an
+  `Authorization` name before them.
 - npm (`npm_`), PyPI (`pypi-`), SendGrid (`SG.`) and other providers' prefixes, each verified
   against its vendor's page.
 

@@ -3416,3 +3416,60 @@ def test_only_the_spans_inside_an_absorbed_group_and_not_kept_yet_are_returned()
     assert after == [Span(0, 35, EMAIL, 1.0, "rules", PRIORITY_RULE), lone]
     assert _replaced_inside(before, after, [email, card], set()) == [email]
     assert _replaced_inside(before, after, [email, card], {email}) == []
+
+
+# A value inside a secret found by its name stays an entity (slice 43, security review) -------
+
+
+def test_a_name_inside_a_value_under_a_secret_key_is_still_replaced_in_a_key() -> None:
+    # A tool input {"secret": "Ana Ruiz has the vault code", "approvals": {"Ana Ruiz": true}}:
+    # the secret covers the name, which a contextual detector finds there and nowhere else.
+    engine = Pseudonymizer([RuleDetector()], contextual=[_contextual()])
+    texts = ["Ana Ruiz has the vault code", "Ana Ruiz"]
+    batch = engine.pseudonymize(texts, labels={1}, keys={0: "secret"})
+    assert batch.texts == ("[SECRET_1]", "[PERSON_1]")
+    assert _restored(batch) == texts
+
+
+def test_an_address_inside_a_value_under_a_secret_key_is_audited() -> None:
+    batch = _rules_engine().pseudonymize(["reset for ana@example.org"], keys={0: "secret"})
+    assert batch.texts == ("[SECRET_1]",)
+    audit = audit_outbound({"user": "ana@example.org"}, batch.mapping, min_length=3)
+    assert audit.leaked_types == ("EMAIL",)
+
+
+def test_a_value_with_the_bounds_of_the_secret_is_one_entity() -> None:
+    # The address and the secret have the same bounds: one wins, and the other is not kept.
+    batch = _rules_engine().pseudonymize(["ana@example.org"], keys={0: "password"})
+    assert batch.texts == ("[EMAIL_1]",)
+    assert [entity.entity_type for entity in batch.mapping.entities()] == ["EMAIL"]
+
+
+def test_two_secrets_that_overlap_are_replaced_as_one() -> None:
+    # A value found by its name ends at `;`, and the URL password in it runs past it: both are
+    # replaced (found by the second security review).
+    text = "password=postgres://app:Zq7v;Px3L@db/app"
+    batch = _rules_engine().pseudonymize([text])
+    assert batch.texts == ("password=[SECRET_1]@db/app",)
+    assert _restored(batch) == [text]
+
+
+def test_the_values_inside_a_secret_are_resolved_before_they_stay_entities() -> None:
+    # Two overlapping values inside a secret: only the one their resolution accepts stays.
+    inner = WordListDetector({"Ana Example": "PERSON", "Example Corp": "ORG"}, name="inner")
+    engine = Pseudonymizer([RuleDetector(), inner])
+    batch = engine.pseudonymize(["Ana Example Corp"], keys={0: "password"})
+    assert batch.texts == ("[SECRET_1]",)
+    # The longer value, `Example Corp`, wins their resolution.
+    assert sorted(entity.entity_type for entity in batch.mapping.entities()) == ["ORG", "SECRET"]
+
+
+def test_every_secret_inside_a_merged_secret_stays_an_entity() -> None:
+    # The URL password that the value found by its name cuts is replaced elsewhere too (found by
+    # the third security review).
+    texts = ["password=postgres://app:Zq7v;Px3L@db/app", "psql also rejects Zq7v;Px3L"]
+    batch = _rules_engine().pseudonymize(texts)
+    assert batch.texts[0] == "password=[SECRET_1]@db/app"
+    assert re.fullmatch(r"psql also rejects \[SECRET_\d\]", batch.texts[1])
+    audit = audit_outbound({"x": "Zq7v;Px3L"}, batch.mapping, min_length=3)
+    assert audit.leaked_types == ("SECRET",)

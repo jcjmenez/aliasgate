@@ -85,11 +85,20 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    hyphens is found in a text that names an SSN keyword and as the value of an object key that
    names one (`{"ssn": "078051120"}` in tool-call arguments); still sent as written is one
    anywhere else, such as under a key that names no SSN or in the examples of a tool schema.
-   Keys and tokens are found by their prefix, a URL's password by its place in the URL, and `Bearer`
-   and `Basic` credentials after the word (slice 42); still sent as written are a password or a key
-   under a key that names it (`Password=…;` in a connection string, `DB_PASSWORD=…`, `"password":
-   "…"`, `Authorization: Token …`, an OAuth answer's `access_token`), `Bearer` credentials shorter
-   than 16 characters, `Basic` credentials holding a control character or written in a charset other
+   Keys and tokens are found by their prefix, a URL's password by its place in the URL, `Bearer`
+   and `Basic` credentials after the word (slice 42), and a password, a key or a token by the name
+   it is written under, in a text (`Password=…;`, `DB_PASSWORD=…`, `"password": "…"`,
+   `Authorization: Token …`) or as the value of an object key (slice 43); still sent as written are
+   an unquoted value of letters only (`DB_PASSWORD=postgres`) or a number after such a name, a
+   value after a space (`--password value`, `the password is …`) or a YAML or INI passphrase
+   without quotes, the part of an unquoted value after a `&`, a `,` or a bracket, a value that is
+   itself the name of a secret (`password: password`, `token: GITHUB_TOKEN`, `secret: my-secret`,
+   so also a passphrase of letter words that ends in one, `violet harbor secret`, and capitals
+   joined by `_`, `ACME_2024_PASSWORD`; `Summer2024-Secret` and `ADMINPASSWORD` are replaced), a
+   name outside the list (`pass`,
+   `auth`, `credentials`, `githubToken`, `password1`, Spanish names), Ruby's `=>` and Go's `:=`,
+   the values of a tool schema, `Bearer` credentials shorter than 16 characters without an
+   `Authorization` name, `Basic` credentials holding a control character or written in a charset other
    than UTF-8 and Windows-1252 (a password in Shift_JIS or GBK), a URL password with a space, a
    quote or an angle bracket inside it or one that starts with digits followed by `/`, `?` or `#`
    (read as a port: `postgres://app:2024#Spring@localhost/app`), a GitLab personal access token with

@@ -123,8 +123,8 @@ class Pseudonymizer:
     that overlap it, of any detector; a secret, an email or an IBAN absorbs a span of a higher
     layer that cuts it, and a secret or an email also a span of its layer of another type that
     cuts it or that it cuts; an absorbed span of a higher layer or a value of the rules of another
-    type, and an absorbed span the resolution would have replaced otherwise, stays an entity
-    without an occurrence; and rule spans of numbers
+    type, an absorbed span the resolution would have replaced otherwise, and a span inside a
+    secret that wins over it, stays an entity without an occurrence; and rule spans of numbers
     that overlap become one span, before overlaps are resolved (architecture §3.3). Every
     text is read as written and with its JSON escapes, percent escapes and HTML character
     references decoded; a value found in either form is replaced in the text as written and gets
@@ -357,8 +357,16 @@ class Pseudonymizer:
             glued = after
         if removed:
             inside.extend(_replaced_inside(absorbed, glued, removed, set(inside)))
+        # Two secrets of the rules that overlap, a value found by its name and a URL password in
+        # it, become one, or the part of the one that loses would be sent (slice 43).
+        resolved = resolve_overlaps(
+            merge_overlaps(merge_overlaps(glued, _rule_number), _rule_secret)
+        )
+        # A secret that covers other values wins over them, which would then be neither
+        # propagated nor audited: they stay entities (slice 43).
+        inside.extend(_inside_secrets(glued, resolved, set(inside)))
         inside.sort(key=lambda span: (span.start, span.end))
-        return resolve_overlaps(merge_overlaps(glued, _rule_number)), inside
+        return resolved, inside
 
     def _run(
         self,
@@ -471,6 +479,10 @@ def _rule_number(span: Span) -> bool:
     return span.priority == PRIORITY_RULE and span.entity_type in _RULE_NUMBERS
 
 
+def _rule_secret(span: Span) -> bool:
+    return span.priority == PRIORITY_RULE and span.entity_type == SECRET
+
+
 def _removed(before: Sequence[Span], after: Sequence[Span]) -> list[Span]:
     """The spans of `before` that an absorption pass left out of `after`."""
     remaining = set(after)
@@ -509,6 +521,32 @@ def _replaced_inside(
         for span in resolve_overlaps(merge_overlaps(before, _rule_number))
         if span not in kept and in_a_group(span)
     ]
+
+
+def _inside_secrets(
+    spans: Sequence[Span], resolved: Sequence[Span], kept: Collection[Span]
+) -> list[Span]:
+    """The spans inside a secret of `resolved`, other than the secret's own value, that stay
+    entities, but those in `kept`: every secret of the rules there, and the other spans that their
+    resolution without the secret accepts. In O(n log n): the spans of `resolved` do not overlap
+    one another and are sorted."""
+    secrets = [span for span in resolved if span.entity_type == SECRET]
+    starts = [secret.start for secret in secrets]
+
+    def inside(span: Span) -> bool:
+        index = bisect_right(starts, span.start) - 1
+        if index < 0:
+            return False
+        secret = secrets[index]
+        return span.end <= secret.end and (span.start, span.end) != (secret.start, secret.end)
+
+    covered = [span for span in spans if span.entity_type != LITERAL and inside(span)]
+    # The secrets of the rules that the merge took in stay entities each, even when they overlap:
+    # a URL password the value found by its name cuts would otherwise not be one.
+    parts = [span for span in covered if _rule_secret(span)]
+    others = [span for span in covered if not _rule_secret(span)]
+    accepted = parts + resolve_overlaps(merge_overlaps(others, _rule_number))
+    return [span for span in accepted if span not in kept]
 
 
 def _overlap(a: Span, b: Span) -> bool:
