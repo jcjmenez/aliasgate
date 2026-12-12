@@ -2164,6 +2164,7 @@ def test_one_character_repeated_in_mixed_case_is_a_secret_under_a_key() -> None:
         ("GITHUB_TOKEN", "token"),
         ("S3_SECRET", "password"),
         ("X-Xet-Access-Token", "token"),
+        ("a secret", "password"),
     ],
 )
 def test_a_value_that_names_a_secret_is_not_one_under_a_key(value: str, key: str) -> None:

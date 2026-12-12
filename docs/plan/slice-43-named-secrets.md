@@ -246,6 +246,13 @@ variable in braces before `;` (`f"PWD={db_pass};"`) are replaced, which replaces
 sends nothing; a braced value between the first and the last of one closing brace is not read
 when both are rejected (backlog §9).
 
+## Fourth security review (2026-12-12)
+
+On `923f083`: no blocker, no concern. Three documentation nits, fixed: the brace rule's place in
+architecture §3.2, the forms decision 11 still reads as names (`violet harbor secret`,
+`ACME_2024_PASSWORD`) in the threat model and the backlog, and the hidden-field case of the
+shared-brace rule in the backlog.
+
 ## Found by the stress run and the mutation check (2026-12-12)
 
 - **verify.py at 20,000 examples** (on `bb364dd`): the one-character-repeated placeholder ignored
@@ -268,6 +275,8 @@ when both are rejected (backlog §9).
   check of `_rule_secret` is equivalent in the pipeline: a secret of another layer that overlaps
   one of the rules is already absorbed by slice 37's pass. The `isupper` check went with
   decision 11.
+- **Mutation by hand** (on `923f083`, `tools/mutants.py` in a scratch worktree): 5 of 6 killed;
+  the space in `_SEPARATED_NAME` survived and got the case `a secret`.
 
 ## Found while specifying (2026-12-11, synthetic data)
 

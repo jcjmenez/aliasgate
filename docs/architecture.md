@@ -183,9 +183,10 @@ when it is written in capitals and ends in `_TOKEN`. So `DB_PASSWORD`, `client_s
 between quotes on one line (a backslash escapes, a doubled quote stands for itself), between the
 braces of an ODBC value (followed by `;`, a line break or the end; in code, followed by anything
 but a letter, a digit or `_`, when the braces hold no format field such as `{name!r}`, no
-whitespace, bracket or parenthesis, and a value that would count unquoted), or unquoted up to
-whitespace or punctuation; a quote or a brace never closed is read as unquoted after it; and an
-XML element so named. An unquoted value counts only when it holds a digit or a symbol: letters,
+whitespace, bracket or parenthesis, and a value that would count unquoted; for each closing
+brace only the values of the field that finds it and of the last opening brace before it are
+read, which keeps the scan linear), or unquoted up to whitespace or punctuation; a quote or a
+brace never closed is read as unquoted after it; and an XML element so named. An unquoted value counts only when it holds a digit or a symbol: letters,
 `_`, `-` and `.` alone, a number, or a name that is called or indexed read as code, data or prose
 (`token: str`, `token = self.get_token()`, `'token': 3291`). Through `detect_keyed`, a value whose
 key names a secret is one whole, whatever its shape. After an `Authorization` name only the
@@ -197,10 +198,9 @@ that is itself the name of a secret (exactly `password` or `api key`, or written
 words of letters joined by `_`, `-` or spaces or in capitals and digits joined by `_`:
 `my-secret`, `GITHUB_TOKEN`) or repeats its name (`{"password": "password"}`, which would
 otherwise fail the audit on a schema property of that name), and a path under `pwd` (the shell's
-working directory) are not secrets; one word that only ends in such a name
-(`mysecretpassword`, `ADMINPASSWORD`), or words with digits (`Summer2024-Secret`), is a
-password. For each closing brace, only the braced value of the field that finds it and that of
-the last opening brace before it are read, which keeps the scan linear. Any other word is a secret, replaced wherever it
+working directory) are not secrets. One word that only ends in such a name
+(`mysecretpassword`, `ADMINPASSWORD`), and words with digits not written in capitals joined by
+`_` (`Summer2024-Secret`), are passwords. Any other value is a secret too, replaced wherever it
 appears, and a request that also holds it where nothing is replaced (`{"password": "user"}` with
 `"role": "user"`) fails the audit.
 
@@ -299,8 +299,9 @@ Input: all spans for one text. Output: a list of non-overlapping spans sorted by
    resolution, the `SECRET` spans of the rules that overlap one another become one, as the
    numbers below do: a value found by its name that a URL password in it runs past
    (`password=postgres://app:Zq7v;Px3L@db/app`) would otherwise lose the part of the shorter.
-   Every secret of the rules such a merge took in stays an entity too, even where they overlap,
-   so the URL password is still replaced wherever else it appears.
+   Every secret of the rules inside an accepted secret, such as those a merge took in, stays an
+   entity too, even where they overlap, so the URL password is still replaced wherever else it
+   appears.
    After that (`merge_overlaps`, slice 32), each group of rule spans (priority 60) of type
    `PHONE`, `CREDIT_CARD`, `IBAN`, `NATIONAL_ID` or `TAX_ID` that overlap one another becomes one
    span over the group, with the type, score, source and priority of its first span in the order
