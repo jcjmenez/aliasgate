@@ -221,6 +221,25 @@ the SMB case of the engine's list test, and the CJK, full-width and SMB cases of
 on the branch after the second review (8614282, the SMB control), and 0 of 112 and 0 of 64 on the
 branch, with `URL` enabled too.
 
+## Found by the fourth security review (2026-12-13, synthetic data)
+
+Both fixes follow the decisions above, so they need no new one.
+
+- **Concern, fixed: decision 10 was quadratic.** The set of spans to leave out was built again
+  for each secret, so a pasted environment file of 15,000 `pwd=…;` lines took seconds, and a
+  megabyte of them minutes. The set is now built once.
+  `test_many_secrets_found_by_their_name_are_resolved_in_linear_time` (60,000 secrets) takes
+  1.3 s, and 37 s with the quadratic version.
+- **Concern, fixed: a placeholder already in a value became an entity.** A client that keeps
+  placeholders in its history (usage §7) sends `postgres://app:[SECRET_1]@db.example.com/app`
+  back. The URL password `[SECRET_1]` loses to the literal, decision 10 recorded it as a secret
+  of its own, and the audit then found `[SECRET_1]`, the placeholder of the request's real
+  secret: every later turn failed with `500 leak_audit_failed`. The same happened through the
+  absorption passes (a quoted `password="postgres://app:[SECRET_1]@db/app"`) and, with `URL`
+  enabled, through the URL pass. None of the paths this slice adds now keeps a span that
+  overlaps a literal. `test_a_placeholder_already_in_a_value_is_no_entity_and_passes_the_audit`
+  covers the three.
+
 ## Found while specifying (2026-12-13, synthetic data)
 
 **Engine.** On `main`, with the default rules (`RuleDetector` and `Pseudonymizer`, a batch of two
@@ -350,6 +369,7 @@ In `_detect`:
   an occurrence, when they are not literals and are of a higher layer than the rules or values
   of the rules of another type than `URL`;
 - every secret of the rules that the resolution leaves out is recorded in `inside` (decision 10);
+- none of these paths records a span that overlaps a literal (fourth security review);
 - in the passes that absorb into a `SECRET`, an `EMAIL` and an `IBAN` group (slices 37 and 38),
   a secret of the rules that a pass removes, because the group it joins is longer, is recorded
   in `inside` too.
@@ -493,6 +513,7 @@ the text back.
   non-word character; the list-separator check removed;
 - after the third security review: the secrets the resolution leaves out not recorded; the plain
   user class narrowed back to `;`, `,` and `|` as the only list characters;
+- after the fourth security review: the literal check removed from each new path;
 - in the engine, the spans a URL absorbs not recorded; the literal check removed; the layer check
   removed; the rule value check removed; the secret check removed from each absorption pass.
 

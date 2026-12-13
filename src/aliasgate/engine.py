@@ -333,6 +333,16 @@ class Pseudonymizer:
             and self._keep(span, text)
         )
         detected = list(kept)
+        # A placeholder already in the text is a literal: no value that holds it is kept as an
+        # entity below (slice 44), or the audit would find it as the placeholder it is.
+        literals = _literal_bounds(detected)
+
+        def free(span: Span) -> bool:
+            return not literals.overlaps(span.start, span.end)
+
+        def secret(span: Span) -> bool:
+            return _rule_secret(span) and free(span)
+
         absorbed = absorb_overlaps(detected, URL)
         # The values a URL absorbs stay entities, so that they are replaced where they are written
         # again and audited (slice 44); a literal is part of the URL's surface, and an ML span
@@ -341,6 +351,7 @@ class Pseudonymizer:
             span
             for span in _removed(detected, absorbed)
             if span.entity_type != LITERAL
+            and free(span)
             and (span.priority > PRIORITY_RULE or _other_rule_value(span, URL))
         ]
         # A value that holds words, cut by a span of a higher layer (a dictionary term), would be
@@ -353,9 +364,7 @@ class Pseudonymizer:
             inside.extend(
                 span
                 for span in _removed(absorbed, after)
-                if span.priority > PRIORITY_RULE
-                or _other_rule_value(span, kind)
-                or _rule_secret(span)
+                if span.priority > PRIORITY_RULE or _other_rule_value(span, kind) or secret(span)
             )
             absorbed = after
         # An email or a secret also absorbs a value of its layer of another type that cuts it or
@@ -368,9 +377,7 @@ class Pseudonymizer:
             after = absorb_overlaps(glued, kind, only_when_cut=True, same_layer=True)
             gone = _removed(glued, after)
             removed.extend(gone)
-            inside.extend(
-                span for span in gone if _other_rule_value(span, kind) or _rule_secret(span)
-            )
+            inside.extend(span for span in gone if _other_rule_value(span, kind) or secret(span))
             glued = after
         if removed:
             inside.extend(_replaced_inside(absorbed, glued, removed, set(inside)))
@@ -385,9 +392,8 @@ class Pseudonymizer:
         # A secret of the rules is found by its context, which a text that writes it again may
         # lack: one that the resolution leaves out, inside an address that wins over it for
         # instance, stays an entity too (slice 44).
-        accepted = set(resolved)
-        known = set(inside)
-        inside.extend(span for span in glued if _rule_secret(span) and span not in accepted | known)
+        excluded = set(resolved) | set(inside)
+        inside.extend(span for span in glued if secret(span) and span not in excluded)
         inside.sort(key=lambda span: (span.start, span.end))
         return resolved, inside
 
@@ -544,6 +550,21 @@ def _replaced_inside(
         for span in resolve_overlaps(merge_overlaps(before, _rule_number))
         if span not in kept and in_a_group(span)
     ]
+
+
+def _literal_bounds(spans: Iterable[Span]) -> "_Bounds":
+    """The literals among `spans`, merged where they overlap, to tell whether a range overlaps
+    one."""
+    merged: list[Span] = []
+    for span in sorted(
+        (span for span in spans if span.entity_type == LITERAL),
+        key=lambda span: (span.start, span.end),
+    ):
+        if merged and span.start < merged[-1].end:
+            merged[-1] = dataclasses.replace(merged[-1], end=max(merged[-1].end, span.end))
+        else:
+            merged.append(span)
+    return _Bounds(merged)
 
 
 def _inside_secrets(

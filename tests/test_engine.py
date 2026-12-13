@@ -822,6 +822,43 @@ def test_a_secret_of_the_rules_that_a_winning_span_covers_stays_an_entity() -> N
     assert _restored(batch) == [text, "Zq7vPx3Lm9Kd again"]
 
 
+@pytest.mark.parametrize(
+    ("text", "engine"),
+    [
+        ('{"dsn": "postgres://app:[SECRET_1]@db.example.com/app"}', None),
+        ('password="postgres://app:[SECRET_1]@db/app"', None),
+        ("See https://app:[SECRET_1]@db.example.com/api", "url"),
+        # An escape elsewhere gives a decoded form, which finds the literal a second time.
+        ("postgres://app:[SECRET_1]@db.example.com/app caf" + chr(92) + "u00e9", None),
+    ],
+    ids=["url-password", "named-secret-holding-a-url", "url-enabled", "with-an-escape"],
+)
+def test_a_placeholder_already_in_a_value_is_no_entity_and_passes_the_audit(
+    text: str, engine: str | None
+) -> None:
+    # A client that keeps placeholders in its history (usage §7) sends them back: the value
+    # that holds one is no entity of its own, or the audit would find the placeholder.
+    pseudonymizer = _with_url() if engine == "url" else Pseudonymizer([RuleDetector()])
+    batch = pseudonymizer.pseudonymize(["DB password=" + _URL_PASSWORD, text])
+    assert all(
+        entity.entity_type == "LITERAL"
+        for entity in batch.mapping.entities()
+        if entity.surface == "[SECRET_1]"
+    )
+    audit = audit_outbound({"texts": list(batch.texts)}, batch.mapping, min_length=3)
+    assert audit.leaked_entities == 0
+
+
+def test_many_secrets_found_by_their_name_are_resolved_in_linear_time() -> None:
+    # Building the set of kept spans once per secret, as a first version did, takes seconds here
+    # and minutes at a megabyte.
+    engine = Pseudonymizer([RuleDetector()])
+    started = time.perf_counter()
+    batch = engine.pseudonymize(["pwd=a1;" * 60_000])
+    assert time.perf_counter() - started < 15.0
+    assert batch.texts[0].count("[SECRET_1]") == 60_000
+
+
 def test_with_url_enabled_an_ml_span_inside_a_url_is_no_entity() -> None:
     engine = Pseudonymizer(
         [
