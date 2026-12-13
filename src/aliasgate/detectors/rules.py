@@ -487,11 +487,14 @@ def _accepted_length(rule: _Rule, candidate: str) -> int | None:
 
 # A URL up to the colon after its user, which may be empty: a password may follow (slice 42). The
 # user may hold an @ (`ana.vidal@example.org`, `app@myserver`), as Python's `urllib.parse` reads it,
-# when what follows each @ has the characters of a host (slice 44): a user that runs past a `;` or
-# a `,` would take the scheme of the next URL of a list for its colon.
+# when what follows each @ has the characters of a host (slice 44). A colon followed by `//` is the
+# scheme of the next URL of a list, never the user's (slice 44).
 _URL_USER: Final = re.compile(
-    r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[^\s:/?#@\"'<>]*(@[\w.%+-]*)*:"
+    r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://([^\s:/?#@\"'<>]*)(?:@[\w.%+-]*)*:(?!//)"
 )
+# The characters that separate the items of a list: a user that holds one may have run from one
+# item into the next (`https://www.example.org;email:ana.vidal@…`).
+_LIST_SEPARATORS: Final = frozenset(";,|")
 # Where the run of characters that holds a URL ends, if not at the end of the text.
 _URL_RUN_END: Final = re.compile(r"[\s\"'<>]")
 # A port and the path after it, which follow the colon after a host in place of a password.
@@ -500,13 +503,15 @@ _PORT_AND_PATH: Final = re.compile(r"\d+[/?#]")
 _URL_DELIMITERS: Final = frozenset("@/?#")
 # The characters that end a URL's authority, where a URL parser stops reading its userinfo.
 _AUTHORITY_END: Final = re.compile(r"[/?#]")
-# Digits, then a character that is neither a letter nor a digit: a port, and what follows it in a
-# list (`:587,ana.vidal@…`), rather than a password.
-_PORT_LIKE: Final = re.compile(r"\d+[^\w]")
+# Digits, then a character that no email address's local part holds: a port, and what follows it
+# in a list (`:587,ana.vidal@…`), rather than a password. An address that starts after it is no
+# part of the password.
+_PORT_LIKE: Final = re.compile(rf"\d+[^\w.%+'{_MARKS}-]")
 
 
-def _scan_url_passwords(text: str) -> Iterator[tuple[int, int]]:
-    """Yield the password of each URL that holds one, in each reading a reader may take.
+def _scan_url_passwords(text: str) -> Iterator[tuple[int, int, bool]]:
+    """Yield the password of each URL that holds one, in each reading a reader may take, and
+    whether the user holds the separator of a list, so that the reading may be no password.
 
     The password starts after the colon that follows the user. It runs to the last @ of the
     run of characters without a space, a quote or an angle bracket, so that a password keeps a
@@ -536,7 +541,8 @@ def _scan_url_passwords(text: str) -> Iterator[tuple[int, int]]:
         parsed = _parsed_password_end(text, start, last_at + 1 if later is None else later.start())
         if parsed > start:
             ends.add(parsed)
-        yield from ((start, end) for end in sorted(ends))
+        listed = not _LIST_SEPARATORS.isdisjoint(match.group(1))
+        yield from ((start, end, listed) for end in sorted(ends))
         position = start if later is not None else last_at + 1
 
 
@@ -938,15 +944,19 @@ class RuleDetector:
             )
         ]
         if self._secrets:
-            passwords = list(_scan_url_passwords(text))
+            scanned = list(_scan_url_passwords(text))
+            passwords = [(start, end) for start, end, _ in scanned]
             # The password and the host after it have the shape of an email address, which
             # would take the host with the password (slice 42). A password that holds an @, a /,
             # a ? or a # may have run past the URL's host to a later @, an address's: that
-            # address is kept, and the engine replaces it with the password as one value.
+            # address is kept, and the engine replaces it with the password as one value; so is
+            # one after a port and a separator, or after a user that holds a list's separator
+            # (slice 44).
             ends = {
                 end
-                for start, end in passwords
-                if _URL_DELIMITERS.isdisjoint(text[start:end])
+                for start, end, listed in scanned
+                if not listed
+                and _URL_DELIMITERS.isdisjoint(text[start:end])
                 and _PORT_LIKE.match(text, start, end) is None
             }
             spans = [

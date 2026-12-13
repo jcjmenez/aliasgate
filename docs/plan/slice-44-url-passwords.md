@@ -133,6 +133,60 @@ pydantic's docstring example `https://foo.com:123,foo:bar@bar.com/path` keeps th
 repeated before an `@`, `a://b:x@` repeated, `a://b:/` and a run of `x@`, and `a://b:x@;a://c:`
 repeated: 14 to 43 ms each, four times as long for four times the text.
 
+## Decisions taken with the maintainer after the second security review (2026-12-13)
+
+7. **"Starts like a port" means digits and a character no address's local part holds.** Decision 5
+   read `-`, `.`, `+` and `%` as separators too. Those are part of an email's local part, so in
+   `postgres://app:2024-Spring@db.example.com/app` the kept email covered the whole password, won
+   the resolution, and the password was no entity: written again it was sent, where `main`
+   replaced it. Now the character after the digits must be one an address's local part cannot
+   hold (`,`, `;`, `|`, `!`, …). Rejected: having the engine keep a secret that a winning email
+   covers, which changes the mapping of more texts.
+8. **A colon followed by `//` is never the user's.** The part of a user after its `@` holds letters
+   of any script, `_`, `.`, `+` and `-`, so a URL joined to the next one without a space
+   (`…@h1.example.org和amqp://…`, `…example.org_amqp://…`) still ran into its scheme; so did a list
+   item without a user (`redis://cache1.example.org;redis://app:<pw>@…`, on `main` too). That colon
+   is always a later scheme's. The cost: a password that starts with `//` is no URL password; it is
+   still replaced in its text with the host when the host has a dot. Rejected: host characters in
+   ASCII only, which leaves `_`, `.`, `+` and `-` joins.
+9. **The email is kept after a user that holds `;`, `,` or `|`.** Such a user may have run from one
+   item of a list into the next: in `https://www.example.org;email:ana.vidal@vidal.example.org`, on
+   `main` too, `ana.vidal` was read as a password, the email was dropped, and the domain was sent.
+   Now the email is kept and merged. Rejected: documenting it.
+
+## Found by the second security review (2026-12-13, synthetic data)
+
+- **Concern, fixed by decision 7: a password of digits and an address character** (regression of
+  decision 5). Above.
+- **Concern, fixed by decision 8: joins without a space** (regression of decision 1 for `_`, `.`,
+  `+`, `-` and letters of other scripts) and **a list item without a user** (on `main` too). Above.
+- **Concern, fixed by decision 9: an address after a list item's name** (on `main` too). Above.
+
+Tests: `test_a_user_never_takes_the_scheme_of_the_next_url_for_its_colon`,
+`test_a_url_of_a_list_without_a_user_does_not_take_the_next_url`,
+`test_a_password_that_starts_with_digits_and_an_address_character_drops_the_email`,
+`test_an_address_after_a_user_with_a_list_separator_is_kept`,
+`test_a_password_that_starts_with_two_slashes_is_not_a_url_password` (decision 8's cost), three
+more cases in the engine's list test, and the address test of the engine with a list item. The
+probe candidate gains the forms `list-without-a-user` and `address-after-a-list-separator`, and
+the controls `digits-and-a-hyphen-control` and `joined-list-control`.
+
+**Leak probe after the second review.** `url-password-repeated` has 13 forms and 7 controls:
+
+| Tree | Leaked | Controls leaked |
+|---|---|---|
+| `main`, rules | 104 of 104 | 0 of 56 |
+| `main`, rules with `URL` | 96 of 104 | 16 of 56 |
+| the branch after the first review (81c2720), rules | 16 of 104 | 16 of 56 |
+| the branch, rules | 0 of 104 | 0 of 56 |
+| the branch, rules with `URL` | 0 of 104 | 0 of 56 |
+
+With `URL` enabled, `main` replaces `https://www.example.org;email:ana.vidal@vidal.example.org`
+whole as a URL, hence 96.
+
+**False positives after the second review.** The same corpus: in third-party code the one new
+span is still pydantic's `bar@bar.com` (decision 5); nothing else changed there.
+
 ## Found while specifying (2026-12-13, synthetic data)
 
 **Engine.** On `main`, with the default rules (`RuleDetector` and `Pseudonymizer`, a batch of two
@@ -239,7 +293,8 @@ None.
 
 - `_URL_USER`: the user is a run of characters but whitespace, `:`, `/`, `?`, `#`, `@`, quotes
   and angle brackets, then any number of `@` each followed by letters, digits, `.`, `_`, `%`, `+`
-  and `-` (decision 4). It still ends at the first colon after `://`.
+  and `-` (decision 4). It still ends at the first colon after `://`, which is not followed by
+  `//` (decision 8).
 - `_scan_url_passwords(text)` yields, for the first URL of a run, the text from the colon to the
   run's last `@`, as today, and for every URL of the run the text from the colon to where a URL
   parser ends the password (`_parsed_password_end`), before the next URL of the run: the last `@`
@@ -249,7 +304,8 @@ None.
   are found once per run, and the other searches stop at the next URL of the run.
 - The email the password forms with the host is dropped as today: an `EMAIL` span whose `@` ends
   a yielded password that holds none of `@`, `/`, `?` and `#`, unless that password starts with
-  digits and a character other than a letter or a digit (decision 5).
+  digits and a character no address's local part holds (decisions 5 and 7), or its user holds a
+  `;`, a `,` or a `|` (decision 9).
 - `RuleDetector.detect` returns every span of the enabled rules, those inside a URL included.
   The class docstring loses the exception for URLs.
 
@@ -398,14 +454,16 @@ the text back.
   of a later URL of the run removed (the scan goes on after the run's last `@`); the reading to
   the run's last `@` yielded for every URL; the first-`@` fallback removed; the port-like check
   of the email removed;
+- after the second security review: `(?!//)` removed; the port-like class widened to any
+  non-word character; the list-separator check removed;
 - in the engine, the spans a URL absorbs not recorded; the literal check removed; the layer check
   removed; the rule value check removed; the secret check removed from each absorption pass.
 
 ## Acceptance checklist
 
-- [ ] `leak_probe.py url-password-repeated` gives 88 of 88 on `main` and 0 on the branch, controls
-      0; with `URL` enabled (the scratch runner) 88 of 88 and 16 of 40 controls on `main`, 0 on
-      the branch.
+- [ ] `leak_probe.py url-password-repeated` gives 104 of 104 on `main` and 0 on the branch,
+      controls 0; with `URL` enabled (the scratch runner) 96 of 104 and 16 of 56 controls on
+      `main`, 0 on the branch.
 - [ ] Every other candidate's counts and the six evaluation reports are identical to `main`'s.
 - [ ] Only the expectations listed under "Changed by this slice" change.
 - [ ] The adversarial inputs run in linear time.

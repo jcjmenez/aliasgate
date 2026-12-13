@@ -867,6 +867,19 @@ def _candidates() -> tuple[Candidate, ...]:
                     "SMTP=smtp://relay:587,ana.vidal@vidal.example.org",
                     ("vidal.example.org",),
                 ),
+                # Found by the second security review of slice 44.
+                Form(
+                    "list-without-a-user",
+                    _again(
+                        "redis://cache1.example.org;redis://app:" + _PASSWORD + "@h2", _PASSWORD
+                    ),
+                    _PW,
+                ),
+                Form(
+                    "address-after-a-list-separator",
+                    "See https://www.example.org;email:ana.vidal@vidal.example.org",
+                    ("vidal.example.org",),
+                ),
                 Form(
                     "url-control",
                     _again(_url("postgres", _PASSWORD, "db.example.com/app"), _PASSWORD),
@@ -890,6 +903,18 @@ def _candidates() -> tuple[Candidate, ...]:
                     _again(
                         "amqp://guest@h1.example.org:5672;" + _AMQP + _PASSWORD + "@h2", _PASSWORD
                     ),
+                    _PW,
+                    control=True,
+                ),
+                Form(
+                    "digits-and-a-hyphen-control",
+                    _again(_url("postgres", "2024-Spring", "db.example.com/app"), "2024-Spring"),
+                    ("2024spring",),
+                    control=True,
+                ),
+                Form(
+                    "joined-list-control",
+                    _again("amqp://guest@h1.example.org_" + _AMQP + _PASSWORD + "@h2", _PASSWORD),
                     _PW,
                     control=True,
                 ),

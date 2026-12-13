@@ -466,7 +466,8 @@ The forms each rule recognises:
   a `?` or a `#`: then a host with a dot, and an address the URL holds after its host, are replaced
   with the password as one value, and the password alone is replaced where it is written again
   (`Authentication failed for password …`). After a port, an address that follows a `,`, a `;` or
-  another separator (`smtp://relay:587,ana.vidal@example.org`) is replaced whole. A password is a secret even when it is a word or a default
+  another separator (`smtp://relay:587,ana.vidal@example.org`) is replaced whole, and so is one
+  after an item of a list (`https://www.example.org;email:ana.vidal@example.org`). A password is a secret even when it is a word or a default
   (`postgres`, `password`): like any detected value it is replaced wherever it appears in the
   request, and a request that also holds it where the gateway does not replace values, such as a
   schema property named `password`, fails with `500 leak_audit_failed`. Still sent as written: a

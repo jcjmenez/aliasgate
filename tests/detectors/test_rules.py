@@ -408,6 +408,9 @@ def test_detect_is_deterministic() -> None:
         ("SECRET", "a://b:x@" * 12_000),
         ("SECRET", "a://b:/" + "x@" * 50_000),
         ("SECRET", "a://b:x@;a://c:" * 7_000 + "y@h"),
+        ("SECRET", "a://b://" * 12_000 + "@h"),
+        ("SECRET", "a://b;c:" * 12_000 + "@h"),
+        ("SECRET", "a://" + "b;" * 50_000 + ":x@h"),
         ("SECRET", "p://u:p@" + "a@example.com " * 15_000),
         ("SECRET", "bearer " * 15_000),
         ("SECRET", "Bearer " + "." * 100_000),
@@ -2017,6 +2020,50 @@ def test_a_password_with_a_delimiter_before_a_later_at_is_read_to_its_first_at(
 ) -> None:
     text = "URL=" + _url("https", "app", password, rest)
     assert password in _found(DETECTOR, text, "SECRET")
+
+
+@pytest.mark.parametrize(
+    "joint",
+    [chr(0x548C), "_", ".", "+", "-", ";", ","],
+    ids=["cjk", "underscore", "dot", "plus", "hyphen", "semicolon", "comma"],
+)
+def test_a_user_never_takes_the_scheme_of_the_next_url_for_its_colon(joint: str) -> None:
+    text = "amqp://guest@h1.example.org" + joint + "amqp://app:" + _PASSWORD + "@h2.example.org"
+    assert _found(DETECTOR, text, "SECRET") == [_PASSWORD]
+
+
+def test_a_url_of_a_list_without_a_user_does_not_take_the_next_url() -> None:
+    text = "redis://cache1.example.org;redis://app:" + _PASSWORD + "@cache2.example.org"
+    assert _found(DETECTOR, text, "SECRET") == [_PASSWORD]
+
+
+@pytest.mark.parametrize("password", ["2024-Spring", "2024.Spring", "1+Secret", "2024_Spring"])
+def test_a_password_that_starts_with_digits_and_an_address_character_drops_the_email(
+    password: str,
+) -> None:
+    text = _url("postgres", "app", password, "db.example.com/app")
+    assert _found(DETECTOR, text) == [password]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://www.example.org;email:ana.vidal@vidal.example.org",
+        "amqp://h1.example.org;mailto:ana.vidal@vidal.example.org",
+        "x://a,b:ana.vidal@vidal.example.org",
+        "x://a|b:ana.vidal@vidal.example.org",
+    ],
+    ids=["semicolon", "mailto", "comma", "bar"],
+)
+def test_an_address_after_a_user_with_a_list_separator_is_kept(text: str) -> None:
+    assert "ana.vidal@vidal.example.org" in _found(DETECTOR, text, "EMAIL")
+
+
+def test_a_password_that_starts_with_two_slashes_is_not_a_url_password() -> None:
+    # Decision 8: a colon followed by `//` is a scheme's. Such a password is still replaced in its
+    # text as part of the address its host forms.
+    text = "postgres://app://" + _PASSWORD + "@db.example.com/app"
+    assert _found(DETECTOR, text) == [_PASSWORD + "@db.example.com"]
 
 
 @pytest.mark.parametrize(

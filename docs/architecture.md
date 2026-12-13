@@ -161,7 +161,8 @@ which ends at whitespace, a quote or an angle bracket (slice 42). The user runs 
 after `://` and may hold an `@` (`smtp://ana.vidal@example.org:…`, Azure's `app@myserver`), as
 Python's `urllib.parse` reads it, when what follows each `@` has only the characters of a host
 (letters, digits, `.`, `_`, `%`, `+`, `-`), so that it never runs into the next item of a list
-(`amqp://guest@h1.example.org;amqp://…`) (slice 44). A `#`, `&`, `/` or `@` written
+(`amqp://guest@h1.example.org;amqp://…`); and a colon followed by `//` is the scheme of the next URL
+of a list, never the user's (slice 44). A `#`, `&`, `/` or `@` written
 unescaped stays inside it; a URL with another `@` after its host has everything up to that `@`
 replaced, once per run. Every URL of the run, a later one included (`amqp://app:<pw1>@h1;amqp://
 app:<pw2>@h2`), also gives the password as a URL parser reads it, which ends before the next URL
@@ -173,10 +174,11 @@ The scan finds a run's end and its last `@` once per run, and its other searches
 URL of the run, so it is linear. A password and the host
 after it have the shape of an email address, and that `@` is no mailbox's: when `SECRET` is enabled,
 the rules drop an `EMAIL` span whose `@` ends a URL password that holds none of `@`, `/`, `?` and
-`#`, and that does not start with digits and a character other than a letter or a digit, so the
-host stays. Such a start may be a port and what follows it in a list
-(`smtp://relay:587,ana.vidal@vidal.example.org`): the email is kept and merged as below (slice
-44). A password that holds one of them may have run past the URL's host to a
+`#`, that does not start with digits and a character no address's local part holds, and whose
+user holds no `;`, `,` or `|`, so the host stays. Such a start may be a port and what follows it in
+a list (`smtp://relay:587,ana.vidal@vidal.example.org`), and such a user may have run from one item
+of a list into the next (`https://www.example.org;email:ana.vidal@vidal.example.org`): the email
+is kept and merged as below (slice 44). A password that holds one of them may have run past the URL's host to a
 later `@`, which may be an address's (`…@db/app,owner=ana.vidal@example.org`): the email is kept,
 and the engine merges it with the password (§3.3, slice 38), so a host with a dot goes with such a
 password even when no address follows. With `SECRET` disabled the email is reported as before, and

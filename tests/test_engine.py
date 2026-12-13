@@ -772,12 +772,21 @@ _OTHER_PASSWORD = "Xr4w" + "Nq8T" + "b2Hs"
             _OTHER_PASSWORD,
         ),
         ("https://app:Zq7vPx3L#m9Kd@db.example.com/i?to=ana.vidal@example.org", "Zq7vPx3L#m9Kd"),
+        (
+            "amqp://guest@h1.example.org" + chr(0x548C) + "amqp://app:" + _URL_PASSWORD + "@h2",
+            _URL_PASSWORD,
+        ),
+        ("redis://cache1.example.org;redis://app:" + _URL_PASSWORD + "@cache2", _URL_PASSWORD),
+        ("postgres://app:2024-Spring@db.example.com/app", "2024-Spring"),
     ],
     ids=[
         "user-with-an-at-then-url",
         "port-then-url",
         "second-password",
         "delimiter-and-a-later-at",
+        "joined-without-a-space",
+        "list-without-a-user",
+        "digits-and-a-hyphen",
     ],
 )
 def test_a_password_of_a_url_list_or_with_a_later_at_is_replaced_where_it_is_written_again(
@@ -787,12 +796,18 @@ def test_a_password_of_a_url_list_or_with_a_later_at_is_replaced_where_it_is_wri
     assert texts[1] != _AGAIN.format(password)
 
 
-def test_an_address_after_a_port_and_a_separator_is_replaced_whole() -> None:
-    batch = Pseudonymizer([RuleDetector()]).pseudonymize(
-        ["smtp://relay@example.org:587,ana.vidal@vidal.example.org"]
-    )
+@pytest.mark.parametrize(
+    "text",
+    [
+        "smtp://relay@example.org:587,ana.vidal@vidal.example.org",
+        "https://www.example.org;email:ana.vidal@vidal.example.org",
+    ],
+    ids=["after-a-port", "after-a-list-separator"],
+)
+def test_an_address_after_a_port_or_a_list_separator_is_replaced_whole(text: str) -> None:
+    batch = Pseudonymizer([RuleDetector()]).pseudonymize([text])
     assert "vidal.example.org" not in batch.texts[0]
-    assert _restored(batch) == ["smtp://relay@example.org:587,ana.vidal@vidal.example.org"]
+    assert _restored(batch) == [text]
 
 
 def test_with_url_enabled_an_ml_span_inside_a_url_is_no_entity() -> None:

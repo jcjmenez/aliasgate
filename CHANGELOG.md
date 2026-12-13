@@ -17,8 +17,9 @@ change the configuration or the command line.
   second URL of a list written without spaces (`amqp://app:<a>@h1;amqp://app:<b>@h2`). It is
   now replaced in each.
 - An email address written after a URL's port and a separator
-  (`smtp://relay:587,ana.vidal@vidal.example.org`) had its domain sent to the provider. It is now
-  replaced whole.
+  (`smtp://relay:587,ana.vidal@vidal.example.org`), or after the item of a list
+  (`https://www.example.org;email:ana.vidal@vidal.example.org`), had its domain sent to the
+  provider. It is now replaced whole.
 - With the `URL` rule enabled, the values inside a URL (a password, a `?api_key=` value, the SSN
   of `?ssn=`) were replaced with the URL but reached the provider when written again elsewhere
   in the request. They are now replaced there too, and the leak audit searches for them.
