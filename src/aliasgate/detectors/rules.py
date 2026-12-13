@@ -503,6 +503,9 @@ _URL_RUN_END: Final = re.compile(r"[\s\"'<>]")
 _PORT_AND_PATH: Final = re.compile(r"\d+[/?#]")
 # The characters that end a URL's authority or its userinfo (RFC 3986).
 _URL_DELIMITERS: Final = frozenset("@/?#")
+# What a host holds: what follows the @ that ends a password, up to a later @, when nothing
+# else follows it.
+_HOST_CHARACTERS: Final = re.compile(r"[\w.%-]*")
 # The characters that end a URL's authority, where a URL parser stops reading its userinfo.
 _AUTHORITY_END: Final = re.compile(r"[/?#]")
 # Digits, then a character that no email address's local part holds: a port, and what follows it
@@ -551,10 +554,16 @@ def _scan_url_passwords(text: str) -> Iterator[tuple[int, int, bool]]:
 
 def _parsed_password_end(text: str, start: int, limit: int) -> int:
     """Where a URL parser ends the password that starts at `start`, before `limit`: at the last @
-    before the first /, ? or #, or, when no @ lies before it, at the first @ after it; -1 when
-    there is no such @."""
+    before the first /, ? or #, or, when no @ lies before it, at the first @ after it. Without a
+    /, a ? or a #, at the first @ that a host and another character follow before the next @
+    (`<pw>@db.example.com,ana.vidal@…`), or else at the last @. -1 when there is no such @."""
     cut = _AUTHORITY_END.search(text, start, limit)
     if cut is None:
+        at = text.find("@", start, limit)
+        while at >= 0 and (following := text.find("@", at + 1, limit)) >= 0:
+            if _HOST_CHARACTERS.fullmatch(text, at + 1, following) is None:
+                return at
+            at = following
         return text.rfind("@", start, limit)
     parsed = text.rfind("@", start, cut.start())
     return parsed if parsed > start else text.find("@", cut.start(), limit)

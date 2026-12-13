@@ -880,6 +880,15 @@ def _candidates() -> tuple[Candidate, ...]:
                     "See https://www.example.org;email:ana.vidal@vidal.example.org",
                     ("vidal.example.org",),
                 ),
+                # Found by the fifth security review of slice 44.
+                Form(
+                    "address-after-the-host",
+                    _again(
+                        _url("postgres", _PASSWORD, "db.example.com,ana.vidal@example.org"),
+                        _PASSWORD,
+                    ),
+                    _PW,
+                ),
                 # Found by the third security review of slice 44.
                 Form(
                     "address-after-a-word-of-another-script",

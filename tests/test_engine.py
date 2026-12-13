@@ -779,6 +779,10 @@ _OTHER_PASSWORD = "Xr4w" + "Nq8T" + "b2Hs"
         ("redis://cache1.example.org;redis://app:" + _URL_PASSWORD + "@cache2", _URL_PASSWORD),
         ("postgres://app:2024-Spring@db.example.com/app", "2024-Spring"),
         ("smb://CORP;ana:" + _URL_PASSWORD + "@fs.example.org/share", _URL_PASSWORD),
+        (
+            "postgres://app:" + _URL_PASSWORD + "@db.example.com,ana.vidal@example.org",
+            _URL_PASSWORD,
+        ),
     ],
     ids=[
         "user-with-an-at-then-url",
@@ -789,6 +793,7 @@ _OTHER_PASSWORD = "Xr4w" + "Nq8T" + "b2Hs"
         "list-without-a-user",
         "digits-and-a-hyphen",
         "smb-domain-and-user",
+        "address-after-the-host",
     ],
 )
 def test_a_password_of_a_url_list_or_with_a_later_at_is_replaced_where_it_is_written_again(

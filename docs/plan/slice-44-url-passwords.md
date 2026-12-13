@@ -240,6 +240,36 @@ Both fixes follow the decisions above, so they need no new one.
   overlaps a literal. `test_a_placeholder_already_in_a_value_is_no_entity_and_passes_the_audit`
   covers the three.
 
+## Decision taken with the maintainer after the fifth security review (2026-12-13)
+
+12. **Without a `/`, `?` or `#`, the parser reading ends where a host and something else follow.**
+    In a CSV row, `postgres://app:<pw>@db.example.com,ana.vidal@example.org` (on `main` too), both
+    readings ended at the address's `@`, so the password alone was no entity and was sent when
+    written again; usage claimed it was replaced. With no `/`, `?` or `#` before the run's last
+    `@`, the parser reading now ends at the first `@` after which a host (letters, digits, `.`,
+    `_`, `%`, `-`) and another character follow before the next `@`. A password with an `@` inside
+    and only a host after it (`Zq7v@Px3L@db.example.com`) keeps its one reading. Rejected:
+    documenting it.
+
+## Found by the fifth security review (2026-12-13, synthetic data)
+
+- Both round-4 fixes hold and the delta opens nothing.
+- **Concern, fixed by decision 12:** above.
+- **Nit, accepted:** a URL password with a gateway placeholder inside it
+  (`postgres://app:Zq7v[SECRET_1]Px3L@db.example.com/app`) is replaced whole in its text, but
+  written again it goes out as `Zq7v[LITERAL_1]Px3L`: propagation cannot claim a range that
+  overlaps the literal. The same on `main`. Only a model editing an unrestored tool argument
+  writes such a value, and then the characters around the placeholder are the model's.
+- **Found by the stress run (20,000 examples):** `test_url_password_after_any_user_with_an_at_is_one_secret`
+  failed with the password `//`, decision 8's approved cost. Both URL password properties now leave
+  out passwords that start with `//` (see "Changed by this slice").
+
+Tests: `test_a_password_before_a_host_and_another_item_is_read_to_its_own_at`,
+`test_a_password_with_an_at_before_a_host_alone_has_one_reading`, and the engine's list test with
+an address after the host. The probe candidate gains `address-after-the-host`: 120 of 120 on `main`
+(104 of 120 and 16 of 64 controls with `URL` enabled), 8 of 120 on 2ec2d6d, and 0 of 120 and 0 of
+64 on the branch, with `URL` enabled too.
+
 ## Found while specifying (2026-12-13, synthetic data)
 
 **Engine.** On `main`, with the default rules (`RuleDetector` and `Pseudonymizer`, a batch of two
@@ -446,6 +476,11 @@ Approved by the maintainer on 2026-12-13 (decision 3, "every value inside a URL"
 - `tests/test_engine.py::test_a_detected_url_keeps_its_encodings_and_restores_byte_for_byte`:
   the mapping also holds `ana.lopez@example.org` (`EMAIL`), decoded from `%40`.
 
+Approved by the maintainer on 2026-12-13 (decision 8, "a colon followed by `//` is never the
+user's", whose cost is a password that starts with `//`):
+- `tests/detectors/test_rules.py::test_url_password_of_any_characters_is_one_secret` (slice 42)
+  leaves out passwords that start with `//`.
+
 Approved by the maintainer on 2026-12-13 (decision 2, "the parser's reading"):
 - `tests/detectors/test_rules.py::test_url_password_runs_to_the_last_at_of_its_run_and_keeps_the_address_there`:
   the secrets are the password and the text up to the address's `@`, in that order.
@@ -514,13 +549,15 @@ the text back.
 - after the third security review: the secrets the resolution leaves out not recorded; the plain
   user class narrowed back to `;`, `,` and `|` as the only list characters;
 - after the fourth security review: the literal check removed from each new path;
+- after the fifth security review: the host-then-other reading removed (`rfind` only without a
+  cut); `_HOST_CHARACTERS` accepting any character;
 - in the engine, the spans a URL absorbs not recorded; the literal check removed; the layer check
   removed; the rule value check removed; the secret check removed from each absorption pass.
 
 ## Acceptance checklist
 
-- [ ] `leak_probe.py url-password-repeated` gives 112 of 112 on `main` and 0 on the branch,
-      controls 0; with `URL` enabled (the scratch runner) 96 of 112 and 16 of 64 controls on
+- [ ] `leak_probe.py url-password-repeated` gives 120 of 120 on `main` and 0 on the branch,
+      controls 0; with `URL` enabled (the scratch runner) 104 of 120 and 16 of 64 controls on
       `main`, 0 on the branch.
 - [ ] Every other candidate's counts and the six evaluation reports are identical to `main`'s.
 - [ ] Only the expectations listed under "Changed by this slice" change.

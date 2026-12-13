@@ -2062,6 +2062,26 @@ def test_an_address_after_a_user_with_a_list_separator_is_kept(text: str) -> Non
     assert "ana.vidal@vidal.example.org" in _found(DETECTOR, text, "EMAIL")
 
 
+@pytest.mark.parametrize(
+    "rest",
+    [
+        "db.example.com,ana.vidal@example.org",
+        "mail.example.org;ana.vidal@example.org",
+        "db.example.com:5432,ana.vidal@example.org",
+    ],
+    ids=["comma", "semicolon", "port-then-comma"],
+)
+def test_a_password_before_a_host_and_another_item_is_read_to_its_own_at(rest: str) -> None:
+    text = _url("postgres", "app", _PASSWORD, rest)
+    assert _PASSWORD in _found(DETECTOR, text, "SECRET")
+
+
+@pytest.mark.parametrize("password", ["Zq7v" + "@Px3L", "Zq7v" + "@Px3L@m9Kd"])
+def test_a_password_with_an_at_before_a_host_alone_has_one_reading(password: str) -> None:
+    text = _url("postgres", "app", password, "db.example.com")
+    assert _found(DETECTOR, text, "SECRET") == [password]
+
+
 def test_a_password_that_starts_with_two_slashes_is_not_a_url_password() -> None:
     # Decision 8: a colon followed by `//` is a scheme's. Such a password is still replaced in its
     # text as part of the address its host forms.
@@ -2093,6 +2113,9 @@ _URL_PASSWORD_CHARACTERS = st.characters(
 )
 def test_url_password_of_any_characters_is_one_secret(password: str, user: str, host: str) -> None:
     assume(re.match(r"\d+[/?#]", password) is None)
+    # Since slice 44 (decision 8, approved by the maintainer) a colon followed by `//` is the
+    # scheme of the next URL of a list, so a password that starts with `//` is no URL password.
+    assume(not password.startswith("//"))
     prefix = f"Use postgres://{user}:"
     text = f"{prefix}{password}@{host} now"
     assert _only_secret(text, len(prefix), len(prefix) + len(password))
@@ -2107,6 +2130,7 @@ def test_url_password_after_any_user_with_an_at_is_one_secret(
     password: str, user: str, host: str
 ) -> None:
     assume(re.match(r"\d+[/?#]", password) is None)
+    assume(not password.startswith("//"))  # decision 8
     prefix = f"Use smtp://{user}:"
     text = f"{prefix}{password}@{host} now"
     assert _only_secret(text, len(prefix), len(prefix) + len(password))

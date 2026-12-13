@@ -167,7 +167,9 @@ unescaped stays inside it; a URL with another `@` after its host has everything 
 replaced, once per run. Every URL of the run, a later one included (`amqp://app:<pw1>@h1;amqp://
 app:<pw2>@h2`), also gives the password as a URL parser reads it, which ends before the next URL
 of the run: at the last `@` before the first `/`, `?` or `#`, or, when no `@` lies before that, at
-the first `@` after it (slice 44). The engine merges these readings with the longer one (§3.3), and
+the first `@` after it; without a `/`, `?` or `#`, at the first `@` that a host and another
+character follow before the next `@` (`<pw>@db.example.com,ana.vidal@example.org`), or else at the
+last `@` (slice 44). The engine merges these readings with the longer one (§3.3), and
 each stays an entity, so a password is replaced where it is written again; digits followed by `/`,
 `?` or `#` after the colon are a port and a path, not a password.
 The scan finds a run's end and its last `@` once per run, and its other searches stop at the next
