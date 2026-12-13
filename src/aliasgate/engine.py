@@ -124,8 +124,9 @@ class Pseudonymizer:
     layer that cuts it, and a secret or an email also a span of its layer of another type that
     cuts it or that it cuts; an absorbed span of a higher layer (a literal a URL absorbs
     excepted) or a value of the rules of another type, a secret of the rules that a group longer
-    than it absorbs, an absorbed span the resolution would have replaced otherwise, and a span
-    inside a secret that wins over it, stays an entity without an occurrence; and rule spans of
+    than it absorbs or that the resolution leaves out, an absorbed span the resolution would have
+    replaced otherwise, and a span inside a secret that wins over it, stays an entity without an
+    occurrence; and rule spans of
     numbers that overlap become one span, before overlaps are resolved (architecture §3.3). Every
     text is read as written and with its JSON escapes, percent escapes and HTML character
     references decoded; a value found in either form is replaced in the text as written and gets
@@ -381,6 +382,12 @@ class Pseudonymizer:
         # A secret that covers other values wins over them, which would then be neither
         # propagated nor audited: they stay entities (slice 43).
         inside.extend(_inside_secrets(glued, resolved, set(inside)))
+        # A secret of the rules is found by its context, which a text that writes it again may
+        # lack: one that the resolution leaves out, inside an address that wins over it for
+        # instance, stays an entity too (slice 44).
+        accepted = set(resolved)
+        known = set(inside)
+        inside.extend(span for span in glued if _rule_secret(span) and span not in accepted | known)
         inside.sort(key=lambda span: (span.start, span.end))
         return resolved, inside
 

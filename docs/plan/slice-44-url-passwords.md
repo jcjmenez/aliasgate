@@ -187,6 +187,40 @@ whole as a URL, hence 96.
 **False positives after the second review.** The same corpus: in third-party code the one new
 span is still pydantic's `bar@bar.com` (decision 5); nothing else changed there.
 
+## Decisions taken with the maintainer after the third security review (2026-12-13)
+
+10. **A secret of the rules that the resolution leaves out stays an entity.** Decision 9 opened a
+    regression: a `;` is also standard in a user (SMB's `smb://DOMAIN;user:password@server`), so in
+    `smb://CORP;ana:<pw>@fs.example.org/share` the kept email covered the password, won the
+    resolution, and the password was no entity; `main` replaced it where it was written again. The
+    engine now records every secret of the rules that the resolution leaves out as an entity
+    without an occurrence, as slice 43 does for the values a secret covers. This closes any case
+    where a kept email covers a URL password, so keeping the email costs utility only (the host
+    goes with the password), never a leak. No existing test changes. Rejected: a narrower list
+    rule only, which still left `smb://corp.example.org;ana:…`.
+11. **A user that holds a character a URL's user does not hold is a list's.** The review found
+    the address case still open after a word of another script or full-width punctuation written
+    without a space (`…www.example.org` + CJK + `:ana.vidal@vidal.example.org`), on `main` too.
+    The email is now kept after a user that holds anything but ASCII letters, digits and
+    `._~%!$&'()*+=-` (what a URL's user holds unescaped, but `;` and `,`). The cost: SMB's
+    `DOMAIN;user` before a host with a dot sends `[EMAIL_1]` where the host stood; the password is
+    still an entity (decision 10). Rejected: `;`, `,` and `|` only, with the rest documented.
+
+## Found by the third security review (2026-12-13, synthetic data)
+
+- **Concern, fixed by decision 10: SMB's `DOMAIN;user`** (regression of decision 9). Above.
+- **Concern, fixed by decision 11: other separators** (on `main` too). Above.
+
+Tests: `test_a_secret_of_the_rules_that_a_winning_span_covers_stays_an_entity` (engine),
+the SMB case of the engine's list test, and the CJK, full-width and SMB cases of
+`test_an_address_after_a_user_with_a_list_separator_is_kept`. The probe candidate gains the form
+`address-after-a-word-of-another-script` and the control `smb-domain-control`.
+
+**Leak probe after the third review.** `url-password-repeated` has 14 forms and 8 controls: 112 of
+112 on `main` (with `URL` enabled 96 of 112 and 16 of 64 controls), 8 of 112 and 8 of 64 controls
+on the branch after the second review (8614282, the SMB control), and 0 of 112 and 0 of 64 on the
+branch, with `URL` enabled too.
+
 ## Found while specifying (2026-12-13, synthetic data)
 
 **Engine.** On `main`, with the default rules (`RuleDetector` and `Pseudonymizer`, a batch of two
@@ -305,7 +339,7 @@ None.
 - The email the password forms with the host is dropped as today: an `EMAIL` span whose `@` ends
   a yielded password that holds none of `@`, `/`, `?` and `#`, unless that password starts with
   digits and a character no address's local part holds (decisions 5 and 7), or its user holds a
-  `;`, a `,` or a `|` (decision 9).
+  character other than ASCII letters, digits and `._~%!$&'()*+=-` (decisions 9 and 11).
 - `RuleDetector.detect` returns every span of the enabled rules, those inside a URL included.
   The class docstring loses the exception for URLs.
 
@@ -315,6 +349,7 @@ In `_detect`:
 - the spans that `absorb_overlaps(…, URL)` removes are recorded in `inside`, as entities without
   an occurrence, when they are not literals and are of a higher layer than the rules or values
   of the rules of another type than `URL`;
+- every secret of the rules that the resolution leaves out is recorded in `inside` (decision 10);
 - in the passes that absorb into a `SECRET`, an `EMAIL` and an `IBAN` group (slices 37 and 38),
   a secret of the rules that a pass removes, because the group it joins is longer, is recorded
   in `inside` too.
@@ -456,13 +491,15 @@ the text back.
   of the email removed;
 - after the second security review: `(?!//)` removed; the port-like class widened to any
   non-word character; the list-separator check removed;
+- after the third security review: the secrets the resolution leaves out not recorded; the plain
+  user class narrowed back to `;`, `,` and `|` as the only list characters;
 - in the engine, the spans a URL absorbs not recorded; the literal check removed; the layer check
   removed; the rule value check removed; the secret check removed from each absorption pass.
 
 ## Acceptance checklist
 
-- [ ] `leak_probe.py url-password-repeated` gives 104 of 104 on `main` and 0 on the branch,
-      controls 0; with `URL` enabled (the scratch runner) 96 of 104 and 16 of 56 controls on
+- [ ] `leak_probe.py url-password-repeated` gives 112 of 112 on `main` and 0 on the branch,
+      controls 0; with `URL` enabled (the scratch runner) 96 of 112 and 16 of 64 controls on
       `main`, 0 on the branch.
 - [ ] Every other candidate's counts and the six evaluation reports are identical to `main`'s.
 - [ ] Only the expectations listed under "Changed by this slice" change.

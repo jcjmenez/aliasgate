@@ -2052,8 +2052,11 @@ def test_a_password_that_starts_with_digits_and_an_address_character_drops_the_e
         "amqp://h1.example.org;mailto:ana.vidal@vidal.example.org",
         "x://a,b:ana.vidal@vidal.example.org",
         "x://a|b:ana.vidal@vidal.example.org",
+        "https://www.example.org" + chr(0x90AE) + chr(0x7BB1) + ":ana.vidal@vidal.example.org",
+        "https://www.example.org" + chr(0xFF0C) + "email:ana.vidal@vidal.example.org",
+        "smb://CORP;ana:ana.vidal@vidal.example.org/share",
     ],
-    ids=["semicolon", "mailto", "comma", "bar"],
+    ids=["semicolon", "mailto", "comma", "bar", "cjk", "full-width-comma", "smb-domain"],
 )
 def test_an_address_after_a_user_with_a_list_separator_is_kept(text: str) -> None:
     assert "ana.vidal@vidal.example.org" in _found(DETECTOR, text, "EMAIL")

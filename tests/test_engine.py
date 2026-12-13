@@ -778,6 +778,7 @@ _OTHER_PASSWORD = "Xr4w" + "Nq8T" + "b2Hs"
         ),
         ("redis://cache1.example.org;redis://app:" + _URL_PASSWORD + "@cache2", _URL_PASSWORD),
         ("postgres://app:2024-Spring@db.example.com/app", "2024-Spring"),
+        ("smb://CORP;ana:" + _URL_PASSWORD + "@fs.example.org/share", _URL_PASSWORD),
     ],
     ids=[
         "user-with-an-at-then-url",
@@ -787,6 +788,7 @@ _OTHER_PASSWORD = "Xr4w" + "Nq8T" + "b2Hs"
         "joined-without-a-space",
         "list-without-a-user",
         "digits-and-a-hyphen",
+        "smb-domain-and-user",
     ],
 )
 def test_a_password_of_a_url_list_or_with_a_later_at_is_replaced_where_it_is_written_again(
@@ -808,6 +810,16 @@ def test_an_address_after_a_port_or_a_list_separator_is_replaced_whole(text: str
     batch = Pseudonymizer([RuleDetector()]).pseudonymize([text])
     assert "vidal.example.org" not in batch.texts[0]
     assert _restored(batch) == [text]
+
+
+def test_a_secret_of_the_rules_that_a_winning_span_covers_stays_an_entity() -> None:
+    text = "password=Zq7vPx3Lm9Kd@db.example.com and the rest"
+    secret = Span(9, 21, "SECRET", 0.9, "rules", PRIORITY_RULE)
+    address = Span(9, 36, EMAIL, 1.0, "rules", PRIORITY_RULE)
+    engine = Pseudonymizer([_SpansOf({text: [secret, address]})])
+    batch = engine.pseudonymize([text, "Zq7vPx3Lm9Kd again"])
+    assert batch.texts == ("password=[EMAIL_1] and the rest", "[SECRET_1] again")
+    assert _restored(batch) == [text, "Zq7vPx3Lm9Kd again"]
 
 
 def test_with_url_enabled_an_ml_span_inside_a_url_is_no_entity() -> None:

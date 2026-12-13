@@ -492,9 +492,11 @@ def _accepted_length(rule: _Rule, candidate: str) -> int | None:
 _URL_USER: Final = re.compile(
     r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://([^\s:/?#@\"'<>]*)(?:@[\w.%+-]*)*:(?!//)"
 )
-# The characters that separate the items of a list: a user that holds one may have run from one
-# item into the next (`https://www.example.org;email:ana.vidal@…`).
-_LIST_SEPARATORS: Final = frozenset(";,|")
+# What a URL's user holds unescaped, but `;` and `,`, which also separate the items of a list: a
+# user that holds anything else may have run from one item of a list, or of a text without spaces,
+# into the next (`https://www.example.org;email:ana.vidal@…`, or a word of another script)
+# (slice 44).
+_PLAIN_USER: Final = re.compile(r"[A-Za-z0-9._~%!$&'()*+=-]*")
 # Where the run of characters that holds a URL ends, if not at the end of the text.
 _URL_RUN_END: Final = re.compile(r"[\s\"'<>]")
 # A port and the path after it, which follow the colon after a host in place of a password.
@@ -511,7 +513,8 @@ _PORT_LIKE: Final = re.compile(rf"\d+[^\w.%+'{_MARKS}-]")
 
 def _scan_url_passwords(text: str) -> Iterator[tuple[int, int, bool]]:
     """Yield the password of each URL that holds one, in each reading a reader may take, and
-    whether the user holds the separator of a list, so that the reading may be no password.
+    whether the user holds a character a URL's user does not, such as the separator of a list,
+    so that the reading may be no password.
 
     The password starts after the colon that follows the user. It runs to the last @ of the
     run of characters without a space, a quote or an angle bracket, so that a password keeps a
@@ -541,7 +544,7 @@ def _scan_url_passwords(text: str) -> Iterator[tuple[int, int, bool]]:
         parsed = _parsed_password_end(text, start, last_at + 1 if later is None else later.start())
         if parsed > start:
             ends.add(parsed)
-        listed = not _LIST_SEPARATORS.isdisjoint(match.group(1))
+        listed = _PLAIN_USER.fullmatch(match.group(1)) is None
         yield from ((start, end, listed) for end in sorted(ends))
         position = start if later is not None else last_at + 1
 
@@ -950,8 +953,8 @@ class RuleDetector:
             # would take the host with the password (slice 42). A password that holds an @, a /,
             # a ? or a # may have run past the URL's host to a later @, an address's: that
             # address is kept, and the engine replaces it with the password as one value; so is
-            # one after a port and a separator, or after a user that holds a list's separator
-            # (slice 44).
+            # one after a port and a separator, or after a user that holds a character a URL's
+            # user does not (slice 44).
             ends = {
                 end
                 for start, end, listed in scanned

@@ -175,10 +175,13 @@ URL of the run, so it is linear. A password and the host
 after it have the shape of an email address, and that `@` is no mailbox's: when `SECRET` is enabled,
 the rules drop an `EMAIL` span whose `@` ends a URL password that holds none of `@`, `/`, `?` and
 `#`, that does not start with digits and a character no address's local part holds, and whose
-user holds no `;`, `,` or `|`, so the host stays. Such a start may be a port and what follows it in
-a list (`smtp://relay:587,ana.vidal@vidal.example.org`), and such a user may have run from one item
-of a list into the next (`https://www.example.org;email:ana.vidal@vidal.example.org`): the email
-is kept and merged as below (slice 44). A password that holds one of them may have run past the URL's host to a
+user holds only what a URL's user holds unescaped (ASCII letters, digits and `._~%!$&'()*+=-`),
+so the host stays. Such a start may be a port and what follows it in a list
+(`smtp://relay:587,ana.vidal@vidal.example.org`), and such a user may have run from one item of a
+list, or of a text without spaces, into the next
+(`https://www.example.org;email:ana.vidal@vidal.example.org`): the email is kept and merged as
+below (slice 44). An email so kept may cover the whole password (`smb://CORP;ana:<pw>@fs.example.org`)
+and win over it; the engine keeps the password as an entity then (§3.3). A password that holds one of them may have run past the URL's host to a
 later `@`, which may be an address's (`…@db/app,owner=ana.vidal@example.org`): the email is kept,
 and the engine merges it with the password (§3.3, slice 38), so a host with a dot goes with such a
 password even when no address follows. With `SECRET` disabled the email is reported as before, and
@@ -326,7 +329,9 @@ Input: all spans for one text. Output: a list of non-overlapping spans sorted by
    (`password=postgres://app:Zq7v;Px3L@db/app`) would otherwise lose the part of the shorter.
    Every secret of the rules inside an accepted secret, such as those a merge took in, stays an
    entity too, even where they overlap, so the URL password is still replaced wherever else it
-   appears.
+   appears. So does every secret of the rules that the resolution leaves out, such as a URL
+   password that an address it forms with the host wins over (slice 44): a secret is found by its
+   context, which a text that writes it again may lack.
    After that (`merge_overlaps`, slice 32), each group of rule spans (priority 60) of type
    `PHONE`, `CREDIT_CARD`, `IBAN`, `NATIONAL_ID` or `TAX_ID` that overlap one another becomes one
    span over the group, with the type, score, source and priority of its first span in the order

@@ -880,6 +880,15 @@ def _candidates() -> tuple[Candidate, ...]:
                     "See https://www.example.org;email:ana.vidal@vidal.example.org",
                     ("vidal.example.org",),
                 ),
+                # Found by the third security review of slice 44.
+                Form(
+                    "address-after-a-word-of-another-script",
+                    "https://www.example.org"
+                    + chr(0x90AE)
+                    + chr(0x7BB1)
+                    + ":ana.vidal@vidal.example.org",
+                    ("vidal.example.org",),
+                ),
                 Form(
                     "url-control",
                     _again(_url("postgres", _PASSWORD, "db.example.com/app"), _PASSWORD),
@@ -915,6 +924,12 @@ def _candidates() -> tuple[Candidate, ...]:
                 Form(
                     "joined-list-control",
                     _again("amqp://guest@h1.example.org_" + _AMQP + _PASSWORD + "@h2", _PASSWORD),
+                    _PW,
+                    control=True,
+                ),
+                Form(
+                    "smb-domain-control",
+                    _again("smb://CORP;ana:" + _PASSWORD + "@fs.example.org/share", _PASSWORD),
                     _PW,
                     control=True,
                 ),
