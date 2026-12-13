@@ -20,7 +20,8 @@ The password of a URL is replaced wherever it appears in a request, in the forms
 
 Before this slice every one of them reached the provider when written again after the URL: 64 of
 64 requests of the new probe candidate on `main` (v0.20.0 and later), and with `URL` enabled 64
-of 64 plus 16 of its 24 controls.
+of 64 plus 16 of its 24 controls. The security review added the second URL of a list, a password
+with a `#` before a later `@`, and an address after a port: 88 of 88 on `main` with them.
 
 ## Depends on
 
@@ -34,7 +35,7 @@ No pull request is open.
    `@` of the authority, and the user from the password at the first colon). Azure Database for
    PostgreSQL writes its user as `app@myserver`, and SMTP and IMAP URLs often hold an email
    address as the user. The cost: in a VCS requirement written with the scp-style colon
-   (`git+ssh://git@github.com:org/repo.git@v1.0`) `org/repo.git` is replaced as a password; it
+   (`git+ssh://git@git.example.org:org/repo.git@v1.0`) `org/repo.git` is replaced as a password; it
    leaks nothing. Rejected: an `@` only when the user is an email address, which leaves Azure's
    user out.
 2. **The password as a URL parser reads it is an entity too.** When the run of a URL holds a `/`,
@@ -67,6 +68,70 @@ No pull request is open.
   for byte with it (slice 25).
 - **S1 is measured outside the probe.** The probe runs the default rules, where `URL` is off. A
   scratch runner (below) builds the same gateway with `URL` added and runs the probe's cases.
+
+## Decisions taken with the maintainer after the security review (2026-12-13)
+
+4. **A user's part after an `@` holds only the characters of a host, and every URL of a run gives
+   its own password.** The review found that decision 1 let a user run past a `;`, a `,` or a `|`
+   into the scheme of the next URL of a list: in
+   `amqp://guest@rabbit1.example.org;amqp://app:<pw>@rabbit2.example.org` the first URL took
+   `//app:<pw>` for its password and the scan went on after it, so the second URL's password was
+   no entity, and written again it was sent; on `main` it was replaced. Now what follows each `@` of
+   a user is letters, digits, `.`, `_`, `%`, `+` and `-`, and every URL of a run, a later one
+   included, gives the password a URL parser reads, which ends before the next URL of the run. The
+   reading to the run's last `@` is still yielded once per run. This also replaces the second
+   password of a list without a user `@` (`amqp://app:<a>@h1;amqp://app:<b>@h2`), which `main` sent
+   when written again. Rejected: dropping decision 1.
+5. **An `EMAIL` is kept after a password that starts like a port.** In
+   `smtp://relay:587,ana.vidal@vidal.example.org`, on `main` too, `587,ana.vidal` was read as a
+   password, the email at its `@` was dropped, and `@vidal.example.org` reached the provider. A
+   reading that starts with digits and a character other than a letter or a digit may be a port
+   followed by the next item of a list: the email is kept, and the engine merges it with the
+   reading. The cost: a password such as `2024!Spring` before a host with a dot goes with the host,
+   and stays an entity. Rejected: only after `,` and `;`, and documenting it.
+6. **A password with a `#`, `/` or `?` before a later `@` is read to its first `@`.** In
+   `https://app:Zq7v#m9Kd@db.example.com/i?to=ana.vidal@example.org`, on `main` too, no reading
+   ended at the password's own `@`. When no `@` lies before the first `/`, `?` or `#`, the parser
+   reading now ends at the first `@` after it. Rejected: documenting it as still sent.
+
+## Found by the security review (2026-12-13, synthetic data)
+
+- **Concern, fixed by decision 4: a user with an `@` ran into the next URL of a list.** Above. The
+  same with a port before the `;` (`…@rabbit1.example.org:5672;amqp://…`), with `|`, and with a
+  `mailto:` after the `;`, where the address's domain was sent.
+- **Concern, fixed by decision 5: an address after a port.** Above.
+- **Concern, fixed by decision 6: the usage text claimed more than the code did.** Above.
+- **Concern, fixed by decision 4: two URLs with passwords in one run** (on `main` too).
+- **Nits, fixed.** The gateway test checks the part of a password after its mark too, the
+  renamed rule test pins the surfaces it names, and the VCS example of decision 1 uses
+  `git.example.org`.
+
+The review's cases are tests now (`test_each_url_of_a_list_gives_its_own_password`,
+`test_a_user_with_an_at_does_not_run_into_the_next_item_of_a_list`,
+`test_an_address_after_a_port_and_a_separator_is_kept`,
+`test_a_password_with_a_delimiter_before_a_later_at_is_read_to_its_first_at`, and two engine
+tests), and the probe candidate gains three forms and two controls (below).
+
+**Leak probe after the review.** `url-password-repeated` now has 11 forms and 5 controls:
+
+| Tree | Leaked | Controls leaked |
+|---|---|---|
+| `main`, rules | 88 of 88 | 0 of 40 |
+| `main`, rules with `URL` | 88 of 88 | 16 of 40 |
+| the branch before the review (395779a), rules | 24 of 88 | 16 of 40 |
+| the branch, rules | 0 of 88 | 0 of 40 |
+| the branch, rules with `URL` | 0 of 88 | 0 of 40 |
+
+**False positives after the review.** The same corpus, read with `main`'s rules and the branch's
+on the same files: `SECRET` spans went from 246 to 252 and `EMAIL` spans from 7,314 to 7,315. Six
+of the seven new spans are in this repository's docs and tests (the parser readings of the
+examples, and the VCS example of decision 1). The one in third-party code is decision 5 at work:
+pydantic's docstring example `https://foo.com:123,foo:bar@bar.com/path` keeps the email
+`bar@bar.com`, which `main` dropped and whose domain it sent.
+
+**Timing after the review.** 100,000 characters of `a://b:` repeated before an `@`, `a://u@h:`
+repeated before an `@`, `a://b:x@` repeated, `a://b:/` and a run of `x@`, and `a://b:x@;a://c:`
+repeated: 14 to 43 ms each, four times as long for four times the text.
 
 ## Found while specifying (2026-12-13, synthetic data)
 
@@ -172,17 +237,19 @@ None.
 
 ### Rules (`detectors/rules.py`)
 
-- `_URL_USER`: the user is any run of characters but whitespace, `:`, `/`, `?`, `#`, quotes and
-  angle brackets, so it may hold an `@`. It still ends at the first colon after `://`.
-- `_scan_url_passwords(text)`: for each password it yields today (from the colon after the user
-  to the last `@` of the run), it also yields, when a `/`, `?` or `#` lies between the colon and
-  that `@` and an `@` lies after the colon and before the first of them, the text from the colon
-  to the last such `@`. It stays linear: the search for the first `/`, `?` or `#` stops at the
-  run's last `@`, after which the scan goes on.
+- `_URL_USER`: the user is a run of characters but whitespace, `:`, `/`, `?`, `#`, `@`, quotes
+  and angle brackets, then any number of `@` each followed by letters, digits, `.`, `_`, `%`, `+`
+  and `-` (decision 4). It still ends at the first colon after `://`.
+- `_scan_url_passwords(text)` yields, for the first URL of a run, the text from the colon to the
+  run's last `@`, as today, and for every URL of the run the text from the colon to where a URL
+  parser ends the password (`_parsed_password_end`), before the next URL of the run: the last `@`
+  before the first `/`, `?` or `#`, or, when no `@` lies before it, the first `@` after it
+  (decisions 2, 4 and 6). After a URL with a later URL in its run, the scan goes on after its
+  colon; otherwise after the run's last `@`. It stays linear: the end of a run and its last `@`
+  are found once per run, and the other searches stop at the next URL of the run.
 - The email the password forms with the host is dropped as today: an `EMAIL` span whose `@` ends
-  a yielded password that holds none of `@`, `/`, `?` and `#`. A parser reading holds no `/`,
-  `?` or `#`, so the email it forms with the host (`<pw>@db.example.com`) is dropped when it holds
-  no `@`.
+  a yielded password that holds none of `@`, `/`, `?` and `#`, unless that password starts with
+  digits and a character other than a letter or a digit (decision 5).
 - `RuleDetector.detect` returns every span of the enabled rules, those inside a URL included.
   The class docstring loses the exception for URLs.
 
@@ -209,10 +276,14 @@ the URL, then on the next line `Authentication failed for password <password> (c
 - `hash`, `slash`, `question`: `_again` with `https://app:Zq7vPx3L<mark>m9Kd@db.example.com/…`
   for `#`, `/` and `?`;
 - `at-in-query`: `_again` with `https://app:<pw>@db.example.com/i?to=ana.vidal@example.org`;
-- `at-in-path`: `_again` with `https://app:<pw>@localhost/u/@ana`.
+- `at-in-path`: `_again` with `https://app:<pw>@localhost/u/@ana`;
+- after the security review: `hash-and-a-later-at` (decision 6), `second-url-of-a-list` (decision
+  4) and `address-after-a-port` (decision 5, its fragment the address's domain).
 
 Its controls, found on `main` with the default rules: a URL password before `db.example.com`, a
-password with a `#` before `localhost`, and a `?api_key=` value, each with `_again`.
+password with a `#` before `localhost`, a `?api_key=` value, and, after the security review, the
+password of the second URL of a list after a user with an `@`, with and without a port, each with
+`_again`.
 
 ### Architecture (`docs/architecture.md`)
 
@@ -287,6 +358,10 @@ Approved by the maintainer on 2026-12-13 (decision 2, "the parser's reading"):
   has no `EMAIL` `<pw>@db.example.com`, and keeps the address of the query.
 - Property `test_url_password_after_any_user_with_an_at_is_one_secret`: the password property
   of slice 42, with users `ana.vidal@example.org` and `app@myserver`.
+- After the security review: `test_each_url_of_a_list_gives_its_own_password`,
+  `test_a_user_with_an_at_does_not_run_into_the_next_item_of_a_list`,
+  `test_an_address_after_a_port_and_a_separator_is_kept` and
+  `test_a_password_with_a_delimiter_before_a_later_at_is_read_to_its_first_at`.
 - `test_adversarial_input_is_scanned_in_linear_time` gains the inputs of "Timing".
 
 `tests/test_engine.py`
@@ -305,6 +380,10 @@ Approved by the maintainer on 2026-12-13 (decision 2, "the parser's reading"):
   `test_a_secret_glued_to_an_address_stays_an_entity`, see "Decisions made while implementing"):
   a secret of the rules lengthened by a dictionary term and by an address.
 
+- After the security review:
+  `test_a_password_of_a_url_list_or_with_a_later_at_is_replaced_where_it_is_written_again` and
+  `test_an_address_after_a_port_and_a_separator_is_replaced_whole`.
+
 `tests/proxy/test_app_url_passwords.py` (new): the forms of `url-password-repeated` pasted into
 the user message and as a tool result, on both routes, and three of them with `URL` enabled. The
 upstream body holds no fragment of the password, and an answer that echoes the placeholders gives
@@ -315,13 +394,17 @@ the text back.
 - the parser reading removed; `rfind` replaced by `find` (the first `@`); each of `/`, `?` and
   `#` removed from the characters that end the authority; `parsed > start` as `parsed >= start`;
 - the URL filter of the rule detector restored;
+- after the security review: the characters after a user's `@` widened back to any; the reading
+  of a later URL of the run removed (the scan goes on after the run's last `@`); the reading to
+  the run's last `@` yielded for every URL; the first-`@` fallback removed; the port-like check
+  of the email removed;
 - in the engine, the spans a URL absorbs not recorded; the literal check removed; the layer check
   removed; the rule value check removed; the secret check removed from each absorption pass.
 
 ## Acceptance checklist
 
-- [ ] `leak_probe.py url-password-repeated` gives 64 of 64 on `main` and 0 on the branch, controls
-      0; with `URL` enabled (the scratch runner) 64 of 64 and 16 of 24 controls on `main`, 0 on
+- [ ] `leak_probe.py url-password-repeated` gives 88 of 88 on `main` and 0 on the branch, controls
+      0; with `URL` enabled (the scratch runner) 88 of 88 and 16 of 40 controls on `main`, 0 on
       the branch.
 - [ ] Every other candidate's counts and the six evaluation reports are identical to `main`'s.
 - [ ] Only the expectations listed under "Changed by this slice" change.

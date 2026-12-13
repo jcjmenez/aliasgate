@@ -83,9 +83,12 @@ def _strings(value: Any) -> Iterator[str]:
 
 
 def _reaches(password: str, sent: bytes) -> bool:
-    """Whether the first eight characters of the password are readable in any string of the
-    body, case-folded (JSON escapes are decoded by `json.loads`)."""
-    return any(password[:8].casefold() in text.casefold() for text in _strings(json.loads(sent)))
+    """Whether a part of the password that alone identifies it (its first eight characters, or
+    the four after its mark) is readable in any string of the body, case-folded (JSON escapes
+    are decoded by `json.loads`)."""
+    parts = (password[:8], password[-4:])
+    texts = [text.casefold() for text in _strings(json.loads(sent))]
+    return any(part.casefold() in text for part in parts for text in texts)
 
 
 def _again(url: str, password: str) -> str:

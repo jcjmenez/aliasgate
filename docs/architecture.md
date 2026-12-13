@@ -159,16 +159,24 @@ The password of a URL (`scheme://user:password@host`, any scheme, the user possi
 `SECRET` from the colon after the user to the last `@` of the run of characters that holds the URL,
 which ends at whitespace, a quote or an angle bracket (slice 42). The user runs to the first colon
 after `://` and may hold an `@` (`smtp://ana.vidal@example.org:…`, Azure's `app@myserver`), as
-Python's `urllib.parse` reads it (slice 44). A `#`, `&`, `/` or `@` written
+Python's `urllib.parse` reads it, when what follows each `@` has only the characters of a host
+(letters, digits, `.`, `_`, `%`, `+`, `-`), so that it never runs into the next item of a list
+(`amqp://guest@h1.example.org;amqp://…`) (slice 44). A `#`, `&`, `/` or `@` written
 unescaped stays inside it; a URL with another `@` after its host has everything up to that `@`
-replaced, and the password as a URL parser reads it, from the colon to the last `@` before the
-first `/`, `?` or `#`, is a `SECRET` too (slice 44), which the engine merges with the longer one
-(§3.3), so the password alone is an entity and is replaced where it is written again; digits
-followed by `/`, `?` or `#` after the colon are a port and a path, not a password.
-The scan finds a run's end and its last `@` once per run, so it is linear. A password and the host
+replaced, once per run. Every URL of the run, a later one included (`amqp://app:<pw1>@h1;amqp://
+app:<pw2>@h2`), also gives the password as a URL parser reads it, which ends before the next URL
+of the run: at the last `@` before the first `/`, `?` or `#`, or, when no `@` lies before that, at
+the first `@` after it (slice 44). The engine merges these readings with the longer one (§3.3), and
+each stays an entity, so a password is replaced where it is written again; digits followed by `/`,
+`?` or `#` after the colon are a port and a path, not a password.
+The scan finds a run's end and its last `@` once per run, and its other searches stop at the next
+URL of the run, so it is linear. A password and the host
 after it have the shape of an email address, and that `@` is no mailbox's: when `SECRET` is enabled,
 the rules drop an `EMAIL` span whose `@` ends a URL password that holds none of `@`, `/`, `?` and
-`#`, so the host stays. A password that holds one of them may have run past the URL's host to a
+`#`, and that does not start with digits and a character other than a letter or a digit, so the
+host stays. Such a start may be a port and what follows it in a list
+(`smtp://relay:587,ana.vidal@vidal.example.org`): the email is kept and merged as below (slice
+44). A password that holds one of them may have run past the URL's host to a
 later `@`, which may be an address's (`…@db/app,owner=ana.vidal@example.org`): the email is kept,
 and the engine merges it with the password (§3.3, slice 38), so a host with a dot goes with such a
 password even when no address follows. With `SECRET` disabled the email is reported as before, and
@@ -1254,6 +1262,6 @@ base URLs may carry a base path (§7).
 | Reject unknown endpoints and uninspectable content | Forward unchanged | Fail closed is the only safe default for this product. |
 | The upstream client keeps no cookies (slice 40) | httpx's cookie persistence, the default of a client | One client serves every user, so a cookie a provider set on one user's answer (a CDN cookie) went with every later request, and the provider could link users with separate keys. |
 | Forward only the request headers on an allow list, plus the names the configuration adds (slice 40) | Forwarding every header but the hop-by-hop ones; a list of headers to block | The gateway runs behind an authenticating proxy, which adds the user's cookie, email, name, address and access token to every request: all 18 such headers tried reached both providers. A block list leaks the headers of every proxy nobody listed. |
-| A URL's password is a `SECRET` up to the last `@` of its run, and the `EMAIL` it forms with the host is dropped (slice 42); the user may hold an `@`, and the password a URL parser reads is a `SECRET` too (slice 44) | A URL parser's userinfo, which ends at the first `/`, `?` or `#`; the email rule alone; an `@` in the user only when it is an email address | People paste a failing connection URL to ask why it fails, often with a `#` or `/` written unescaped in the password, which a parser would cut. The email rule missed every host without a dot (`localhost`, a container's name) and took the host with the password. A user with an `@` (an SMTP address, Azure's `app@myserver`) left the password in the text, and a URL with another `@` after its host left the password alone unfound: both were sent (slice 44's probe), and no third-party file gained a span. |
+| A URL's password is a `SECRET` up to the last `@` of its run, and the `EMAIL` it forms with the host is dropped (slice 42); the user may hold an `@` followed by a host's characters, every URL of a run also gives the password a URL parser reads, and the email is kept after a port-like start (slice 44) | A URL parser's userinfo, which ends at the first `/`, `?` or `#`; the email rule alone; an `@` in the user only when it is an email address; any characters after a user's `@` | People paste a failing connection URL to ask why it fails, often with a `#` or `/` written unescaped in the password, which a parser would cut. The email rule missed every host without a dot (`localhost`, a container's name) and took the host with the password. A user with an `@` (an SMTP address, Azure's `app@myserver`) left the password in the text, and a URL with another `@` after its host left the password alone unfound: both were sent (slice 44's probe), and no third-party file gained a span. |
 | A value is a `SECRET` by the name of its field in a text or by its key: the names of passwords, secrets, the listed keys and tokens, `pwd`, `Authorization` and capitals ending in `_TOKEN`; an unquoted value only with a digit or a symbol; never a placeholder or the exact name of a secret; the values a secret covers stay entities (slice 43) | Every value after a name; any `*_key` or `*token`; `pass`, `auth`, `credentials` and Spanish names; a value that names a secret is one too | The reproduction forwarded 120 of 120 named and 714 of 714 keyed requests, the prototype none. In code, an unquoted value after `password:` or `token =` is a type, a docstring or a variable: 354 spans in third-party code, 21 with the filter, and propagation would replace `str` or `The` everywhere. Any `*_key` added 59 spans and any `*token` 101, the special tokens of tokenizers (`unk_token="[UNK]"`). A tool whose schema names a property `password` would fail the audit whenever a call sent the word as the value. |
 | A base path in `base_url`, followed by the request path unchanged | Rewriting paths per route, or one upstream URL per endpoint | One prefix covers the known case (Azure OpenAI's `/openai`), and `{base_url}{path}` can be checked at start-up. Per-route rewriting would be a second routing table to get wrong. |

@@ -459,12 +459,14 @@ The forms each rule recognises:
   host and the path stay. It runs to the last `@` before a space, a quote or an angle bracket, so a
   `#`, `&`, `/` or `@` written unescaped stays inside it, and a URL that also holds an `@` after its
   host (`?to=ana@example.org`) has everything up to that `@` replaced, and the password itself is
-  still replaced where it is written again. A port and a path after a
+  still replaced where it is written again. Each URL of a list written without spaces
+  (`amqp://app:<password>@h1;amqp://app:<other>@h2`) has its own password replaced. A port and a path after a
   host (`http://localhost:3000/@alice`) are not a password. A password and the host after it are not
   taken for an email address, as they were before slice 42, unless the password holds an `@`, a `/`,
   a `?` or a `#`: then a host with a dot, and an address the URL holds after its host, are replaced
   with the password as one value, and the password alone is replaced where it is written again
-  (`Authentication failed for password …`). A password is a secret even when it is a word or a default
+  (`Authentication failed for password …`). After a port, an address that follows a `,`, a `;` or
+  another separator (`smtp://relay:587,ana.vidal@example.org`) is replaced whole. A password is a secret even when it is a word or a default
   (`postgres`, `password`): like any detected value it is replaced wherever it appears in the
   request, and a request that also holds it where the gateway does not replace values, such as a
   schema property named `password`, fails with `500 leak_audit_failed`. Still sent as written: a

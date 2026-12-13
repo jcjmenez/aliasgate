@@ -486,9 +486,12 @@ def _accepted_length(rule: _Rule, candidate: str) -> int | None:
 
 
 # A URL up to the colon after its user, which may be empty: a password may follow (slice 42). The
-# user may hold an @ (`ana.vidal@example.org`, `app@myserver`), as Python's `urllib.parse` reads it
-# (slice 44).
-_URL_USER: Final = re.compile(r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[^\s:/?#\"'<>]*:")
+# user may hold an @ (`ana.vidal@example.org`, `app@myserver`), as Python's `urllib.parse` reads it,
+# when what follows each @ has the characters of a host (slice 44): a user that runs past a `;` or
+# a `,` would take the scheme of the next URL of a list for its colon.
+_URL_USER: Final = re.compile(
+    r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[^\s:/?#@\"'<>]*(@[\w.%+-]*)*:"
+)
 # Where the run of characters that holds a URL ends, if not at the end of the text.
 _URL_RUN_END: Final = re.compile(r"[\s\"'<>]")
 # A port and the path after it, which follow the colon after a host in place of a password.
@@ -497,34 +500,55 @@ _PORT_AND_PATH: Final = re.compile(r"\d+[/?#]")
 _URL_DELIMITERS: Final = frozenset("@/?#")
 # The characters that end a URL's authority, where a URL parser stops reading its userinfo.
 _AUTHORITY_END: Final = re.compile(r"[/?#]")
+# Digits, then a character that is neither a letter nor a digit: a port, and what follows it in a
+# list (`:587,ana.vidal@…`), rather than a password.
+_PORT_LIKE: Final = re.compile(r"\d+[^\w]")
 
 
 def _scan_url_passwords(text: str) -> Iterator[tuple[int, int]]:
-    """Yield the password of each URL that holds one: from the colon after the user to the
-    last @ of the run of characters without a space, a quote or an angle bracket, so that a
-    password keeps a #, a / or an @ written unescaped. When a /, a ? or a # lies before that @
-    and an @ before it, also yield the password a URL parser reads, up to the last such @
-    (slice 44). Linear: the end of a run and its last @ are found once per run, and the search
-    for the end of the authority stops at that @, after which the scan goes on."""
+    """Yield the password of each URL that holds one, in each reading a reader may take.
+
+    The password starts after the colon that follows the user. It runs to the last @ of the
+    run of characters without a space, a quote or an angle bracket, so that a password keeps a
+    #, a / or an @ written unescaped (slice 42); that reading is yielded once per run. Each URL of
+    the run, a later one included, also has the password a URL parser reads, which ends before
+    the next URL of the run: at the last @ before the first /, ? or #, or, when no @ lies before
+    it, at the first @ after it (slice 44). Linear: the end of a run and its last @ are found
+    once per run, and the other searches stop at the next URL of the run."""
     position = 0
     run_end = -1
     last_at = -1
+    covered = -1
     while (match := _URL_USER.search(text, position)) is not None:
         start = match.end()
         if start > run_end:
             end = _URL_RUN_END.search(text, start)
             run_end = end.start() if end is not None else len(text)
             last_at = text.rfind("@", start, run_end)
-        if last_at > start and _PORT_AND_PATH.match(text, start, last_at) is None:
-            yield start, last_at
-            cut = _AUTHORITY_END.search(text, start, last_at)
-            if cut is not None:
-                parsed = text.rfind("@", start, cut.start())
-                if parsed > start:
-                    yield start, parsed
-            position = last_at + 1
-        else:
+        if last_at <= start or _PORT_AND_PATH.match(text, start, last_at) is not None:
             position = start
+            continue
+        ends = set()
+        if start > covered:
+            ends.add(last_at)
+            covered = last_at
+        later = _URL_USER.search(text, start, last_at)
+        parsed = _parsed_password_end(text, start, last_at + 1 if later is None else later.start())
+        if parsed > start:
+            ends.add(parsed)
+        yield from ((start, end) for end in sorted(ends))
+        position = start if later is not None else last_at + 1
+
+
+def _parsed_password_end(text: str, start: int, limit: int) -> int:
+    """Where a URL parser ends the password that starts at `start`, before `limit`: at the last @
+    before the first /, ? or #, or, when no @ lies before it, at the first @ after it; -1 when
+    there is no such @."""
+    cut = _AUTHORITY_END.search(text, start, limit)
+    if cut is None:
+        return text.rfind("@", start, limit)
+    parsed = text.rfind("@", start, cut.start())
+    return parsed if parsed > start else text.find("@", cut.start(), limit)
 
 
 # A field of a text (slice 43): a name, not preceded by a name's character, with up to two `-`
@@ -919,7 +943,12 @@ class RuleDetector:
             # would take the host with the password (slice 42). A password that holds an @, a /,
             # a ? or a # may have run past the URL's host to a later @, an address's: that
             # address is kept, and the engine replaces it with the password as one value.
-            ends = {end for start, end in passwords if _URL_DELIMITERS.isdisjoint(text[start:end])}
+            ends = {
+                end
+                for start, end in passwords
+                if _URL_DELIMITERS.isdisjoint(text[start:end])
+                and _PORT_LIKE.match(text, start, end) is None
+            }
             spans = [
                 span
                 for span in spans

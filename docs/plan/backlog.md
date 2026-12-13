@@ -305,9 +305,10 @@ rule detector, the engine or the gateway with a mocked upstream):
 
 - **A URL password repeated in a later text. Cut into [slice 44](slice-44-url-passwords.md)**
   (2026-12-13): a user that holds an `@`, a password with an unescaped `#`, `/` or `?` merged
-  with its host, a URL with another `@` after its host (found while specifying), and, with `URL`
-  enabled, every value a URL absorbs. The probe candidate `url-password-repeated` sent 64 of 64
-  requests on `main`, and with `URL` enabled 16 of its 24 controls too; none after the slice.
+  with its host, a URL with another `@` after its host (found while specifying), the second URL
+  of a list and an address after a port (found by the security review), and, with `URL`
+  enabled, every value a URL absorbs. The probe candidate `url-password-repeated` sent 88 of 88
+  requests on `main`, and with `URL` enabled 16 of its 40 controls too; none after the slice.
   An ML name first written only inside a URL is still no entity: the URL beats it anyway.
 - **A key read as written.** `detect_keyed` receives the key as the request writes it, so a key
   with an invisible character (`s\u200bsn`, or a soft hyphen), in full-width letters

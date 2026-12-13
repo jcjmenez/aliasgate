@@ -403,6 +403,11 @@ def test_detect_is_deterministic() -> None:
         ("SECRET", "a://b:c@d/" * 10_000),
         ("SECRET", "a://@a:" * 15_000),
         ("SECRET", "x://u@h:" + "@#" * 50_000),
+        ("SECRET", "a://b:" * 15_000 + "@h"),
+        ("SECRET", "a://u@h:" * 12_000 + "@h"),
+        ("SECRET", "a://b:x@" * 12_000),
+        ("SECRET", "a://b:/" + "x@" * 50_000),
+        ("SECRET", "a://b:x@;a://c:" * 7_000 + "y@h"),
         ("SECRET", "p://u:p@" + "a@example.com " * 15_000),
         ("SECRET", "bearer " * 15_000),
         ("SECRET", "Bearer " + "." * 100_000),
@@ -807,25 +812,27 @@ _URL_WITH_A_SECRET = "https://example.com/hook?key=" + "sk-" + "proj_" + "Ab1-" 
 
 
 @pytest.mark.parametrize(
-    "url",
+    ("url", "inside"),
     [
-        "https://example.com/reset?user=juan.perez@example.com&token=abc123",
-        "https://juan:pw@example.com/x",
-        _URL_WITH_A_SECRET,
-        "http://192.0.2.44/status",
-        "https://example.com/pay/4111-1111-1111-1111",
+        (
+            "https://example.com/reset?user=juan.perez@example.com&token=abc123",
+            [("EMAIL", "juan.perez@example.com"), ("SECRET", "abc123")],
+        ),
+        ("https://juan:pw@example.com/x", [("SECRET", "pw")]),
+        (_URL_WITH_A_SECRET, [("SECRET", _URL_WITH_A_SECRET.split("=")[1])]),
+        ("http://192.0.2.44/status", [("IP_ADDRESS", "192.0.2.44")]),
+        ("https://example.com/pay/4111-1111-1111-1111", [("CREDIT_CARD", "4111-1111-1111-1111")]),
     ],
     ids=["email", "credentials", "secret", "ip", "card"],
 )
-def test_rule_spans_inside_a_url_are_reported_when_url_is_enabled(url: str) -> None:
+def test_rule_spans_inside_a_url_are_reported_when_url_is_enabled(
+    url: str, inside: list[tuple[str, str]]
+) -> None:
     # Since slice 44 (decision 3, approved by the maintainer) the rule detector reports the
     # values inside a URL: the engine absorbs them into the URL and keeps them as entities.
     text = f"See {url} now"
-    urls = [span for span in WITH_URL.detect(text) if span.entity_type == "URL"]
-    assert [text[span.start : span.end] for span in urls] == [url]
-    others = [span for span in WITH_URL.detect(text) if span.entity_type != "URL"]
-    assert others == DETECTOR.detect(text)
-    assert others
+    found = [(span.entity_type, text[span.start : span.end]) for span in WITH_URL.detect(text)]
+    assert sorted(found) == sorted([("URL", url), *inside])
 
 
 def test_email_inside_a_url_is_an_email_when_url_is_disabled() -> None:
@@ -1940,6 +1947,76 @@ def test_a_parser_reading_drops_the_email_it_forms_with_the_host() -> None:
 def test_an_empty_password_before_a_later_at_has_no_parser_reading() -> None:
     text = "https://app:@db.example.com/i?to=ana.vidal@example.org"
     assert _found(DETECTOR, text, "SECRET") == ["@db.example.com/i?to=ana.vidal"]
+
+
+_OTHER = "Xr4w" + "Nq8T" + "b2Hs"
+
+
+@pytest.mark.parametrize(
+    ("text", "passwords"),
+    [
+        (
+            "amqp://guest@rabbit1.example.org;amqp://app:" + _PASSWORD + "@rabbit2.example.org",
+            [_PASSWORD],
+        ),
+        ("amqp://guest@h1.example.org|amqp://app:" + _PASSWORD + "@h2.example.org", [_PASSWORD]),
+        (
+            "amqp://guest@h1.example.org:5672;amqp://app:" + _PASSWORD + "@h2.example.org:5672",
+            [_PASSWORD],
+        ),
+        (
+            "amqp://app:" + _PASSWORD + "@h1.example.org;amqp://app:" + _OTHER + "@h2.example.org",
+            [_PASSWORD, _OTHER],
+        ),
+        (
+            "postgres://app:" + _PASSWORD + "@h1,postgres://app:" + _OTHER + "@h2/db",
+            [_PASSWORD, _OTHER],
+        ),
+    ],
+    ids=["semicolon-list", "bar-list", "port-list", "two-passwords", "two-passwords-comma"],
+)
+def test_each_url_of_a_list_gives_its_own_password(text: str, passwords: list[str]) -> None:
+    found = _found(DETECTOR, text, "SECRET")
+    assert all(password in found for password in passwords)
+
+
+def test_a_user_with_an_at_does_not_run_into_the_next_item_of_a_list() -> None:
+    text = "amqp://guest@h1.example.org;mailto:ana.vidal@vidal.example.org"
+    assert _found(DETECTOR, text, "SECRET") == []
+    assert _found(DETECTOR, text, "EMAIL") == [
+        "guest@h1.example.org",
+        "ana.vidal@vidal.example.org",
+    ]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "smtp://relay@example.org:587,ana.vidal@vidal.example.org",
+        "smtp://relay:587,ana.vidal@vidal.example.org",
+        "smtp://relay:587|ana.vidal@vidal.example.org",
+        "smtp://relay:587;ana.vidal@vidal.example.org",
+    ],
+    ids=["user-with-an-at", "comma", "bar", "semicolon"],
+)
+def test_an_address_after_a_port_and_a_separator_is_kept(text: str) -> None:
+    assert "ana.vidal@vidal.example.org" in _found(DETECTOR, text, "EMAIL")
+
+
+@pytest.mark.parametrize(
+    ("password", "rest"),
+    [
+        ("Zq7vPx3L#m9Kd", "db.example.com/i?to=ana.vidal@example.org"),
+        ("Zq7vPx3L/m9Kd", "localhost/u/@ana"),
+        ("Zq7vPx3L?m9Kd", "db.example.com/a#b@c"),
+    ],
+    ids=["hash", "slash", "question-mark"],
+)
+def test_a_password_with_a_delimiter_before_a_later_at_is_read_to_its_first_at(
+    password: str, rest: str
+) -> None:
+    text = "URL=" + _url("https", "app", password, rest)
+    assert password in _found(DETECTOR, text, "SECRET")
 
 
 @pytest.mark.parametrize(

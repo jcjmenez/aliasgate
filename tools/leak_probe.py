@@ -849,6 +849,24 @@ def _candidates() -> tuple[Candidate, ...]:
                     _again(_url("https", _PASSWORD, "localhost/u/@ana"), _PASSWORD),
                     _PW,
                 ),
+                # Found by the security review of slice 44.
+                Form(
+                    "hash-and-a-later-at",
+                    _again(
+                        _url("https", _HASH, "db.example.com/i?to=ana.vidal@example.org"), _HASH
+                    ),
+                    _PW8,
+                ),
+                Form(
+                    "second-url-of-a-list",
+                    _again(_AMQP + _PASSWORD + "@h1.example.org;" + _AMQP + _OTHER + "@h2", _OTHER),
+                    _OTHER_PW,
+                ),
+                Form(
+                    "address-after-a-port",
+                    "SMTP=smtp://relay:587,ana.vidal@vidal.example.org",
+                    ("vidal.example.org",),
+                ),
                 Form(
                     "url-control",
                     _again(_url("postgres", _PASSWORD, "db.example.com/app"), _PASSWORD),
@@ -859,6 +877,20 @@ def _candidates() -> tuple[Candidate, ...]:
                     "hash-localhost-control",
                     _again(_url("https", _HASH, "localhost/api"), _HASH),
                     _PW8,
+                    control=True,
+                ),
+                Form(
+                    "list-control",
+                    _again("amqp://guest@h1.example.org;" + _AMQP + _PASSWORD + "@h2", _PASSWORD),
+                    _PW,
+                    control=True,
+                ),
+                Form(
+                    "port-list-control",
+                    _again(
+                        "amqp://guest@h1.example.org:5672;" + _AMQP + _PASSWORD + "@h2", _PASSWORD
+                    ),
+                    _PW,
                     control=True,
                 ),
                 Form(
@@ -958,6 +990,9 @@ def _url(scheme: str, password: str, rest: str) -> str:
 
 
 _USER_EMAIL = "ana.vidal" + "@" + "example.org:"
+_AMQP = "amqp://app:"
+_OTHER = "Xr4w" + "Nq8T" + "b2Hs"
+_OTHER_PW = ("xr4wnq8tb2hs",)
 # A password with a #, a / or a ? written unescaped, which a URL parser would cut.
 _HASH, _SLASH, _QUESTION = ("Zq7vPx3L" + mark + "m9Kd" for mark in "#/?")
 

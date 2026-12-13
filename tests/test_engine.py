@@ -753,6 +753,48 @@ def test_with_url_enabled_a_value_inside_a_url_is_replaced_where_it_is_written_a
     assert _url_again(url, value, _with_url()) == ["[URL_1]", _AGAIN.format(placeholder)]
 
 
+_OTHER_PASSWORD = "Xr4w" + "Nq8T" + "b2Hs"
+
+
+@pytest.mark.parametrize(
+    ("url", "password"),
+    [
+        (
+            "amqp://guest@rabbit1.example.org;amqp://app:" + _URL_PASSWORD + "@h2.example.org",
+            _URL_PASSWORD,
+        ),
+        (
+            "amqp://guest@h1.example.org:5672;amqp://app:" + _URL_PASSWORD + "@h2.example.org:5672",
+            _URL_PASSWORD,
+        ),
+        (
+            "amqp://app:" + _URL_PASSWORD + "@h1.example.org;amqp://app:" + _OTHER_PASSWORD + "@h2",
+            _OTHER_PASSWORD,
+        ),
+        ("https://app:Zq7vPx3L#m9Kd@db.example.com/i?to=ana.vidal@example.org", "Zq7vPx3L#m9Kd"),
+    ],
+    ids=[
+        "user-with-an-at-then-url",
+        "port-then-url",
+        "second-password",
+        "delimiter-and-a-later-at",
+    ],
+)
+def test_a_password_of_a_url_list_or_with_a_later_at_is_replaced_where_it_is_written_again(
+    url: str, password: str
+) -> None:
+    texts = _url_again(url, password)
+    assert texts[1] != _AGAIN.format(password)
+
+
+def test_an_address_after_a_port_and_a_separator_is_replaced_whole() -> None:
+    batch = Pseudonymizer([RuleDetector()]).pseudonymize(
+        ["smtp://relay@example.org:587,ana.vidal@vidal.example.org"]
+    )
+    assert "vidal.example.org" not in batch.texts[0]
+    assert _restored(batch) == ["smtp://relay@example.org:587,ana.vidal@vidal.example.org"]
+
+
 def test_with_url_enabled_an_ml_span_inside_a_url_is_no_entity() -> None:
     engine = Pseudonymizer(
         [

@@ -13,7 +13,12 @@ change the configuration or the command line.
   (`smtp://ana.vidal@example.org:<password>@mail:587`, or Azure's `app@myserver`), and, written
   again later in the request (`Authentication failed for password <password>`), when the
   password held an unescaped `#`, `/` or `?` before a host with a dot, or when the URL held
-  another `@` after its host (`…/invite?to=ana.vidal@example.org`). It is now replaced in each.
+  another `@` after its host (`…/invite?to=ana.vidal@example.org`), and the password of the
+  second URL of a list written without spaces (`amqp://app:<a>@h1;amqp://app:<b>@h2`). It is
+  now replaced in each.
+- An email address written after a URL's port and a separator
+  (`smtp://relay:587,ana.vidal@vidal.example.org`) had its domain sent to the provider. It is now
+  replaced whole.
 - With the `URL` rule enabled, the values inside a URL (a password, a `?api_key=` value, the SSN
   of `?ssn=`) were replaced with the URL but reached the provider when written again elsewhere
   in the request. They are now replaced there too, and the leak audit searches for them.
