@@ -284,6 +284,30 @@ an address after the host. The probe candidate gains `address-after-the-host`: 1
   usage say so.
 - **Nit, fixed:** the timing test gains `a://b:` and a run of `x@`, which runs the new loop.
 
+## Found by the mutation check (2026-12-14)
+
+The `mutation-tester` agent could not set up its worktree (the permission system denied
+`git switch --detach` and `uv sync` there), so the mutants ran by hand in the main checkout with
+`tools/mutants.py`, `-m "not ml"`, over `tests/detectors/test_rules.py`, `tests/test_engine.py`,
+`tests/proxy/test_app_url_passwords.py` and `tests/test_leak_probe.py`. Of 35 mutants, 27 were
+killed at first. For the survivors:
+
+- `fallback-at-start`, `parsed-at-start` and `authority-no-slash`, `-question`, `-hash` survived:
+  decision 12's reading hides most of what the `/`, `?` and `#` cut does. They are killed by
+  `test_a_password_that_starts_with_an_at_and_holds_a_delimiter_is_read_to_its_own_at`,
+  `test_a_password_with_a_delimiter_before_a_host_and_another_at_is_read_to_its_own_at` and a
+  second case of `test_an_empty_password_before_a_later_at_has_no_parser_reading`.
+- `last-at-every-url` (the run's reading yielded for every URL) survived: it is a cost, not a
+  leak, and the rule detector's timing test does not show it. It is killed by
+  `test_many_urls_in_one_run_give_one_long_reading` (engine, 5,000 URLs in one run).
+- `url-literal-kept` was equivalent: `free` already leaves the literal out. The redundant check
+  is gone, and so is the mutant.
+- `literal-merge-keeps-first-end` is equivalent: the literals that overlap are the same
+  placeholder found in the text as written and in its decoded form, with the same bounds. The
+  merge stays, because `_Bounds` needs disjoint ranges.
+
+Final count: 33 of 34 killed, 1 equivalent.
+
 ## Found while specifying (2026-12-13, synthetic data)
 
 **Engine.** On `main`, with the default rules (`RuleDetector` and `Pseudonymizer`, a batch of two

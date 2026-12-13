@@ -854,6 +854,17 @@ def test_a_placeholder_already_in_a_value_is_no_entity_and_passes_the_audit(
     assert audit.leaked_entities == 0
 
 
+def test_many_urls_in_one_run_give_one_long_reading() -> None:
+    # The reading to a run's last @ once per run: once per URL, each URL's reading would be an
+    # entity as long as the run, and recording them takes minutes.
+    engine = Pseudonymizer([RuleDetector()])
+    started = time.perf_counter()
+    batch = engine.pseudonymize(["a://b:" * 5_000 + "@h"])
+    assert time.perf_counter() - started < 15.0
+    assert batch.texts == ("a://b:[SECRET_1]@h",)
+    assert len(batch.mapping.entities()) == 1
+
+
 def test_many_secrets_found_by_their_name_are_resolved_in_linear_time() -> None:
     # Building the set of kept spans once per secret, as a first version did, takes seconds here
     # and minutes at a megabyte.

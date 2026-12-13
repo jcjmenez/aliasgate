@@ -408,6 +408,8 @@ def test_detect_is_deterministic() -> None:
         ("SECRET", "a://b:x@" * 12_000),
         ("SECRET", "a://b:/" + "x@" * 50_000),
         ("SECRET", "a://b:x@;a://c:" * 7_000 + "y@h"),
+        # The reading to the run's last @ once per run, not once per URL: per URL, it is quadratic.
+        ("SECRET", "a://b:" * 60_000 + "@h"),
         ("SECRET", "a://b://" * 12_000 + "@h"),
         ("SECRET", "a://b;c:" * 12_000 + "@h"),
         ("SECRET", "a://" + "b;" * 50_000 + ":x@h"),
@@ -1948,9 +1950,33 @@ def test_a_parser_reading_drops_the_email_it_forms_with_the_host() -> None:
     assert _found(DETECTOR, text, "EMAIL") == ["ana.vidal@example.org"]
 
 
-def test_an_empty_password_before_a_later_at_has_no_parser_reading() -> None:
-    text = "https://app:@db.example.com/i?to=ana.vidal@example.org"
-    assert _found(DETECTOR, text, "SECRET") == ["@db.example.com/i?to=ana.vidal"]
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        (
+            "https://app:@db.example.com/i?to=ana.vidal@example.org",
+            "@db.example.com/i?to=ana.vidal",
+        ),
+        ("x://app:@db,ana.vidal@example.org", "@db,ana.vidal"),
+    ],
+    ids=["delimiter", "host-and-another-item"],
+)
+def test_an_empty_password_before_a_later_at_has_no_parser_reading(text: str, secret: str) -> None:
+    assert _found(DETECTOR, text, "SECRET") == [secret]
+
+
+def test_a_password_that_starts_with_an_at_and_holds_a_delimiter_is_read_to_its_own_at() -> None:
+    text = "x://app:@Zq7v#m9Kd@db.example.com/i?to=ana.vidal@example.org"
+    assert "@Zq7v#m9Kd" in _found(DETECTOR, text, "SECRET")
+
+
+@pytest.mark.parametrize("mark", ["#", "/", "?"])
+def test_a_password_with_a_delimiter_before_a_host_and_another_at_is_read_to_its_own_at(
+    mark: str,
+) -> None:
+    password = "Zq7v" + mark + "m9Kd"
+    text = "x://app:" + password + "@db.example.org@ana"
+    assert password in _found(DETECTOR, text, "SECRET")
 
 
 _OTHER = "Xr4w" + "Nq8T" + "b2Hs"

@@ -345,14 +345,12 @@ class Pseudonymizer:
 
         absorbed = absorb_overlaps(detected, URL)
         # The values a URL absorbs stay entities, so that they are replaced where they are written
-        # again and audited (slice 44); a literal is part of the URL's surface, and an ML span
-        # loses to the URL anyway.
+        # again and audited (slice 44); a literal is part of the URL's surface (`free` leaves it
+        # out, with every value that holds one), and an ML span loses to the URL anyway.
         inside: list[Span] = [
             span
             for span in _removed(detected, absorbed)
-            if span.entity_type != LITERAL
-            and free(span)
-            and (span.priority > PRIORITY_RULE or _other_rule_value(span, URL))
+            if free(span) and (span.priority > PRIORITY_RULE or _other_rule_value(span, URL))
         ]
         # A value that holds words, cut by a span of a higher layer (a dictionary term), would be
         # sent but that span: it absorbs the span, which stays an entity (slice 37). A secret of
