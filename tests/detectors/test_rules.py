@@ -395,6 +395,14 @@ def test_detect_is_deterministic() -> None:
         ("SECRET", "a://b:" * 20_000),
         ("SECRET", "a://:" * 25_000),
         ("SECRET", "a://b:" * 20_000 + "@h"),
+        # Slice 44: a user that holds an @, and the reading of a URL parser.
+        ("SECRET", "a://b@" * 20_000),
+        ("SECRET", "a://" + "@" * 100_000),
+        ("SECRET", "a://b@c:" * 15_000),
+        ("SECRET", "a://b:" + "/@" * 50_000),
+        ("SECRET", "a://b:c@d/" * 10_000),
+        ("SECRET", "a://@a:" * 15_000),
+        ("SECRET", "x://u@h:" + "@#" * 50_000),
         ("SECRET", "p://u:p@" + "a@example.com " * 15_000),
         ("SECRET", "bearer " * 15_000),
         ("SECRET", "Bearer " + "." * 100_000),
@@ -809,11 +817,15 @@ _URL_WITH_A_SECRET = "https://example.com/hook?key=" + "sk-" + "proj_" + "Ab1-" 
     ],
     ids=["email", "credentials", "secret", "ip", "card"],
 )
-def test_rule_spans_inside_a_url_are_dropped_when_url_is_enabled(url: str) -> None:
+def test_rule_spans_inside_a_url_are_reported_when_url_is_enabled(url: str) -> None:
+    # Since slice 44 (decision 3, approved by the maintainer) the rule detector reports the
+    # values inside a URL: the engine absorbs them into the URL and keeps them as entities.
     text = f"See {url} now"
-    assert [(span.entity_type, text[span.start : span.end]) for span in WITH_URL.detect(text)] == [
-        ("URL", url)
-    ]
+    urls = [span for span in WITH_URL.detect(text) if span.entity_type == "URL"]
+    assert [text[span.start : span.end] for span in urls] == [url]
+    others = [span for span in WITH_URL.detect(text) if span.entity_type != "URL"]
+    assert others == DETECTOR.detect(text)
+    assert others
 
 
 def test_email_inside_a_url_is_an_email_when_url_is_disabled() -> None:
@@ -850,16 +862,11 @@ _URL_TEXTS = st.lists(
 
 
 @given(_URL_TEXTS)
-def test_with_url_enabled_only_spans_inside_a_url_are_dropped(text: str) -> None:
+def test_with_url_enabled_the_spans_are_those_without_it_and_the_urls(text: str) -> None:
+    # Since slice 44 (decision 3, approved by the maintainer) no span inside a URL is dropped.
     with_url = WITH_URL.detect(text)
-    urls = [span for span in with_url if span.entity_type == "URL"]
-
-    def inside_a_url(span: Span) -> bool:
-        return any(url.start <= span.start and span.end <= url.end for url in urls)
-
     others = [span for span in with_url if span.entity_type != "URL"]
-    assert not any(inside_a_url(span) for span in others)
-    assert others == [span for span in DETECTOR.detect(text) if not inside_a_url(span)]
+    assert others == DETECTOR.detect(text)
 
 
 @pytest.mark.parametrize(
@@ -1839,7 +1846,12 @@ def test_url_password_ends_at_a_space_a_quote_or_an_angle_bracket(end: str) -> N
 
 def test_url_password_runs_to_the_last_at_of_its_run_and_keeps_the_address_there() -> None:
     text = _url("https", "u", _PASSWORD, "host.example.com/?to=ana.vidal@example.org")
-    assert _found(DETECTOR, text, "SECRET") == [_PASSWORD + "@host.example.com/?to=ana.vidal"]
+    # Since slice 44 (decision 2, approved by the maintainer) the password as a URL parser reads
+    # it is a secret too.
+    assert _found(DETECTOR, text, "SECRET") == [
+        _PASSWORD,
+        _PASSWORD + "@host.example.com/?to=ana.vidal",
+    ]
     assert "ana.vidal@example.org" in _found(DETECTOR, text, "EMAIL")
 
 
@@ -1856,6 +1868,78 @@ def test_url_password_runs_to_the_last_at_of_its_run_and_keeps_the_address_there
 )
 def test_an_address_after_a_url_password_that_may_run_past_the_host_is_kept(text: str) -> None:
     assert "ana.vidal@vidal.example.org" in _found(DETECTOR, text, "EMAIL")
+
+
+# A URL password written again after the URL (slice 44) -----------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("scheme", "user", "rest"),
+    [
+        ("smtp", "ana.vidal@example.org", "mail:587"),
+        ("smtp", "ana.vidal@example.org", "mail.example.com:587"),
+        ("postgres", "app@myserver", "localhost:5432/app"),
+        ("ftp", "deploy@example.org", "files.example.com/"),
+    ],
+)
+def test_url_password_after_a_user_with_an_at_is_a_secret(
+    scheme: str, user: str, rest: str
+) -> None:
+    text = "URL=" + _url(scheme, user, _PASSWORD, rest) + " now"
+    assert _found(DETECTOR, text, "SECRET") == [_PASSWORD]
+    if user.endswith(".org"):
+        assert _found(DETECTOR, text, "EMAIL") == [user]
+    else:
+        assert _found(DETECTOR, text, "EMAIL") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://ana@example.org:8443/x?to=bob@example.com",
+        "ssh://deploy@build.example.com:2222/srv/app",
+        "https://ana@example.org:8443 now",
+    ],
+)
+def test_a_user_with_an_at_and_a_port_has_no_password(text: str) -> None:
+    assert _found(DETECTOR, text, "SECRET") == []
+
+
+@pytest.mark.parametrize(
+    ("password", "rest", "run"),
+    [
+        (_PASSWORD, "db.example.com/i?to=ana.vidal@example.org", "@db.example.com/i?to=ana.vidal"),
+        (_PASSWORD, "localhost/u/@ana", "@localhost/u/"),
+        (_PASSWORD, "localhost#x@y", "@localhost#x"),
+        (_PASSWORD, "localhost?a@b", "@localhost?a"),
+        ("Zq7v" + "@Px3L", "db/x?to=ana.vidal@example.org", "@db/x?to=ana.vidal"),
+    ],
+    ids=["query", "path", "fragment", "question-mark", "password-with-an-at"],
+)
+def test_url_password_before_a_later_at_is_also_read_as_a_parser_reads_it(
+    password: str, rest: str, run: str
+) -> None:
+    text = "URL=" + _url("https", "app", password, rest)
+    assert _found(DETECTOR, text, "SECRET") == [password, password + run]
+
+
+@pytest.mark.parametrize("mark", ["#", "/", "?"])
+@pytest.mark.parametrize("host", ["db.example.com/api", "localhost/api"])
+def test_a_password_with_a_delimiter_before_its_only_at_has_one_reading(
+    mark: str, host: str
+) -> None:
+    password = "Zq7vPx3L" + mark + "m9Kd"
+    assert _found(DETECTOR, "URL=" + _url("https", "app", password, host), "SECRET") == [password]
+
+
+def test_a_parser_reading_drops_the_email_it_forms_with_the_host() -> None:
+    text = _url("https", "app", _PASSWORD, "db.example.com/i?to=ana.vidal@example.org")
+    assert _found(DETECTOR, text, "EMAIL") == ["ana.vidal@example.org"]
+
+
+def test_an_empty_password_before_a_later_at_has_no_parser_reading() -> None:
+    text = "https://app:@db.example.com/i?to=ana.vidal@example.org"
+    assert _found(DETECTOR, text, "SECRET") == ["@db.example.com/i?to=ana.vidal"]
 
 
 @pytest.mark.parametrize(
@@ -1883,6 +1967,20 @@ _URL_PASSWORD_CHARACTERS = st.characters(
 def test_url_password_of_any_characters_is_one_secret(password: str, user: str, host: str) -> None:
     assume(re.match(r"\d+[/?#]", password) is None)
     prefix = f"Use postgres://{user}:"
+    text = f"{prefix}{password}@{host} now"
+    assert _only_secret(text, len(prefix), len(prefix) + len(password))
+
+
+@given(
+    st.text(_URL_PASSWORD_CHARACTERS, min_size=1),
+    st.sampled_from(["ana.vidal@example.org", "app@myserver", "a@b@c"]),
+    st.sampled_from(["db", "localhost:5432/app", "db.example.com/app?ssl=true"]),
+)
+def test_url_password_after_any_user_with_an_at_is_one_secret(
+    password: str, user: str, host: str
+) -> None:
+    assume(re.match(r"\d+[/?#]", password) is None)
+    prefix = f"Use smtp://{user}:"
     text = f"{prefix}{password}@{host} now"
     assert _only_secret(text, len(prefix), len(prefix) + len(password))
 

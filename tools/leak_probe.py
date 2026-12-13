@@ -814,6 +814,62 @@ def _candidates() -> tuple[Candidate, ...]:
             keys=("note", "Authorization"),
         ),
         Candidate(
+            "url-password-repeated",
+            "the password of a URL whose user holds an @, whose password holds a #, a / or a ?, "
+            "or whose run holds another @, alone or written again after the URL",
+            (
+                Form("user-email", "SMTP_URL=smtp://" + _USER_EMAIL + _PASSWORD + "@mail:587", _PW),
+                Form(
+                    "user-at-server", "postgres://app@myserver:" + _PASSWORD + "@db:5432/app", _PW
+                ),
+                Form(
+                    "user-email-dotted-host",
+                    _again(
+                        "smtp://" + _USER_EMAIL + _PASSWORD + "@mail.example.com:587", _PASSWORD
+                    ),
+                    _PW,
+                ),
+                Form("hash", _again(_url("https", _HASH, "db.example.com/api"), _HASH), _PW8),
+                Form("slash", _again(_url("https", _SLASH, "db.example.com/api"), _SLASH), _PW8),
+                Form(
+                    "question",
+                    _again(_url("https", _QUESTION, "db.example.com/a"), _QUESTION),
+                    _PW8,
+                ),
+                Form(
+                    "at-in-query",
+                    _again(
+                        _url("https", _PASSWORD, "db.example.com/i?to=ana.vidal@example.org"),
+                        _PASSWORD,
+                    ),
+                    _PW,
+                ),
+                Form(
+                    "at-in-path",
+                    _again(_url("https", _PASSWORD, "localhost/u/@ana"), _PASSWORD),
+                    _PW,
+                ),
+                Form(
+                    "url-control",
+                    _again(_url("postgres", _PASSWORD, "db.example.com/app"), _PASSWORD),
+                    _PW,
+                    control=True,
+                ),
+                Form(
+                    "hash-localhost-control",
+                    _again(_url("https", _HASH, "localhost/api"), _HASH),
+                    _PW8,
+                    control=True,
+                ),
+                Form(
+                    "query-key-control",
+                    _again("GET https://api.example.com/v1/items?api_key=" + _HEX + "&q=x", _HEX),
+                    _HEX_PW,
+                    control=True,
+                ),
+            ),
+        ),
+        Candidate(
             "secret-named-in-text",
             "a password, key or token after the name of its field in a text: a connection "
             "string, an environment line, YAML, INI, JSON text, a header, a query, a command",
@@ -899,6 +955,16 @@ def _google() -> str:
 
 def _url(scheme: str, password: str, rest: str) -> str:
     return "DATABASE_URL=" + scheme + "://app:" + password + "@" + rest
+
+
+_USER_EMAIL = "ana.vidal" + "@" + "example.org:"
+# A password with a #, a / or a ? written unescaped, which a URL parser would cut.
+_HASH, _SLASH, _QUESTION = ("Zq7vPx3L" + mark + "m9Kd" for mark in "#/?")
+
+
+def _again(url: str, password: str) -> str:
+    """A URL, then its password alone on the next line, as an error message repeats it."""
+    return url + "\nAuthentication failed for password " + password + " (code 28P01)"
 
 
 def _basic() -> str:

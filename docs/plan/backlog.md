@@ -303,19 +303,12 @@ prototype forwards none. Still open after it:
 **Found by the audit of 2026-12-12** (reproduced on v0.20.0 with synthetic values, through the
 rule detector, the engine or the gateway with a mocked upstream):
 
-- **A URL password repeated in a later text.** Three cases, default settings unless stated:
-  - A user that holds an `@` (`smtp://ana.vidal@example.org:<pw>@mail:587`,
-    `postgres://app@myserver:<pw>@localhost:5432/app`): `_URL_USER` excludes `@` from the user,
-    so the password is sent in the same text. With an email as the user, the email is replaced
-    and the password is not.
-  - A password that holds an unescaped `#`, `/` or `?` before a host with a dot
-    (`https://app:<pw>@db.example.com/api`): slice 42 replaces the password together with the
-    host as one secret, so the password alone is no entity and a later
-    `Auth failed for <pw>` sends it. Before a host without a dot (`localhost`) it is replaced.
-  - With `URL` enabled, a password or a `?api_key=` value inside a URL: `URL` absorbs the
-    secret, the absorbed span is not kept as an entity (slices 37, 38 and 43 keep theirs), and a
-    later text sends the value. With `URL` off it is replaced. A dictionary term or an ML name
-    first written only inside a URL may behave the same; not checked.
+- **A URL password repeated in a later text. Cut into [slice 44](slice-44-url-passwords.md)**
+  (2026-12-13): a user that holds an `@`, a password with an unescaped `#`, `/` or `?` merged
+  with its host, a URL with another `@` after its host (found while specifying), and, with `URL`
+  enabled, every value a URL absorbs. The probe candidate `url-password-repeated` sent 64 of 64
+  requests on `main`, and with `URL` enabled 16 of its 24 controls too; none after the slice.
+  An ML name first written only inside a URL is still no entity: the URL beats it anyway.
 - **A key read as written.** `detect_keyed` receives the key as the request writes it, so a key
   with an invisible character (`s\u200bsn`, or a soft hyphen), in full-width letters
   (`ｐａｓｓｗｏｒｄ`) or with a percent escape (`api%5Fkey`) names no SSN or secret, and the

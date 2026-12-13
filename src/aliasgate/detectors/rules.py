@@ -7,7 +7,6 @@ import itertools
 import re
 import string
 import sys
-from bisect import bisect_right
 from collections.abc import Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Final
@@ -486,21 +485,27 @@ def _accepted_length(rule: _Rule, candidate: str) -> int | None:
     return None
 
 
-# A URL up to the colon after its user, which may be empty: a password may follow (slice 42).
-_URL_USER: Final = re.compile(r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[^\s:/?#@\"'<>]*:")
+# A URL up to the colon after its user, which may be empty: a password may follow (slice 42). The
+# user may hold an @ (`ana.vidal@example.org`, `app@myserver`), as Python's `urllib.parse` reads it
+# (slice 44).
+_URL_USER: Final = re.compile(r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[^\s:/?#\"'<>]*:")
 # Where the run of characters that holds a URL ends, if not at the end of the text.
 _URL_RUN_END: Final = re.compile(r"[\s\"'<>]")
 # A port and the path after it, which follow the colon after a host in place of a password.
 _PORT_AND_PATH: Final = re.compile(r"\d+[/?#]")
 # The characters that end a URL's authority or its userinfo (RFC 3986).
 _URL_DELIMITERS: Final = frozenset("@/?#")
+# The characters that end a URL's authority, where a URL parser stops reading its userinfo.
+_AUTHORITY_END: Final = re.compile(r"[/?#]")
 
 
 def _scan_url_passwords(text: str) -> Iterator[tuple[int, int]]:
     """Yield the password of each URL that holds one: from the colon after the user to the
     last @ of the run of characters without a space, a quote or an angle bracket, so that a
-    password keeps a #, a / or an @ written unescaped. Linear: the end of a run and its last @
-    are found once per run."""
+    password keeps a #, a / or an @ written unescaped. When a /, a ? or a # lies before that @
+    and an @ before it, also yield the password a URL parser reads, up to the last such @
+    (slice 44). Linear: the end of a run and its last @ are found once per run, and the search
+    for the end of the authority stops at that @, after which the scan goes on."""
     position = 0
     run_end = -1
     last_at = -1
@@ -512,6 +517,11 @@ def _scan_url_passwords(text: str) -> Iterator[tuple[int, int]]:
             last_at = text.rfind("@", start, run_end)
         if last_at > start and _PORT_AND_PATH.match(text, start, last_at) is None:
             yield start, last_at
+            cut = _AUTHORITY_END.search(text, start, last_at)
+            if cut is not None:
+                parsed = text.rfind("@", start, cut.start())
+                if parsed > start:
+                    yield start, parsed
             position = last_at + 1
         else:
             position = start
@@ -833,11 +843,10 @@ class RuleDetector:
 
     Deterministic: the same text always yields the same spans, sorted by (start, end), and a span
     two rules report is reported once. Overlaps between rules are kept, and resolving them is the
-    engine's job (it merges those of numbers),
-    with two exceptions: when URL is enabled, a span that lies entirely inside a URL span is
-    dropped, so the URL is replaced whole; when SECRET is enabled, an email whose @ ends the
-    password of a URL is dropped, so the host stays, unless the password holds an @, a /, a ? or
-    a #. A US SSN without hyphens is reported only in a text that names an SSN keyword, wherever
+    engine's job (it merges those of numbers, and absorbs the spans inside a URL into it), with
+    one exception: when SECRET is enabled, an email whose @ ends the password of a URL is
+    dropped, so the host stays, unless the password holds an @, a /, a ? or a #. A US SSN
+    without hyphens is reported only in a text that names an SSN keyword, wherever
     the keyword is, and, through `detect_keyed`, in a value whose key names an SSN
     (`names_ssn`). A secret is also found by its name: the value of a field of the text whose
     name names a secret (`names_secret`), and, through `detect_keyed`, a value whose key names
@@ -869,7 +878,6 @@ class RuleDetector:
             raise ValueError("phone_regions must not be empty when PHONE is enabled")
         self._rules = tuple(rule for rule in _RULES if rule.entity_type in enabled)
         self._secrets = SECRET in enabled
-        self._urls = URL in enabled
         self._bare_ssns = NATIONAL_ID in enabled
         self._phone_regions = regions if PHONE in enabled else ()
 
@@ -939,8 +947,7 @@ class RuleDetector:
                 for start, end in _read(_BARE_SSN, readings)
             )
         # Two rules may report one value (a Bearer token after an Authorization name): once.
-        spans = sorted(dict.fromkeys(spans), key=lambda span: (span.start, span.end))
-        return _without_spans_inside_urls(spans) if self._urls else spans
+        return sorted(dict.fromkeys(spans), key=lambda span: (span.start, span.end))
 
     def _phones(self, text: str, numbers: str) -> list[tuple[int, int]]:
         """The phone numbers of `numbers`, and those of its reading with each + between two
@@ -1087,22 +1094,6 @@ def _valid(window: str, region: str) -> bool:
 def _read(rule: _Rule, readings: Sequence[str]) -> list[tuple[int, int]]:
     """The offsets `rule` accepts in any of the readings of a text, each once, in order."""
     return list(dict.fromkeys(offsets for reading in readings for offsets in _scan(rule, reading)))
-
-
-def _without_spans_inside_urls(spans: list[Span]) -> list[Span]:
-    """`spans` (sorted by start) without the non-URL spans that lie entirely inside a URL span.
-
-    URL spans never overlap each other, so only the last URL starting at or before a span can
-    contain it.
-    """
-    urls = [span for span in spans if span.entity_type == URL]
-    starts = [url.start for url in urls]
-
-    def inside_a_url(span: Span) -> bool:
-        index = bisect_right(starts, span.start) - 1
-        return index >= 0 and span.end <= urls[index].end
-
-    return [span for span in spans if span.entity_type == URL or not inside_a_url(span)]
 
 
 def _region_phones(text: str, region: str) -> Iterator[tuple[int, int]]:

@@ -134,6 +134,21 @@ each, the same as `main`, and four times as long for four times the text.
 
 ## Decisions made while implementing
 
+None changes a decision taken with the maintainer. Recorded for the pull request:
+
+- **The secret kept by an absorption is tested in the engine directly.** The spec listed
+  `test_a_secret_glued_to_an_address_stays_an_entity` with an `sk-` token, but such a token is
+  found by its prefix wherever it is written again, so the test passed on `main`. It became
+  `test_a_secret_of_the_rules_that_an_absorption_lengthens_stays_an_entity`, which feeds the
+  engine a secret of the rules and a span that lengthens it, of a higher layer (a dictionary
+  term) and of the rules (an address), and checks that the secret alone is replaced where it is
+  written again.
+- **The URL filter of the rule detector is removed, not kept unused.** `RuleDetector` no longer
+  holds whether `URL` is enabled, and `_without_spans_inside_urls` is gone.
+- **More tests than listed**: `test_an_empty_password_before_a_later_at_has_no_parser_reading`
+  (an `@` right after the colon gives no parser reading), a `?` case in the parser-reading test,
+  and the user `a@b@c` in the property.
+
 ## Dependencies to add
 
 None.
@@ -286,8 +301,9 @@ Approved by the maintainer on 2026-12-13 (decision 2, "the parser's reading"):
   parametrised: a URL password, a `?api_key=` value, the SSN of `?ssn=`.
 - `test_with_url_enabled_an_ml_span_inside_a_url_is_no_entity`: a fake detector at the ML
   priority finds a name inside the URL; the mapping holds the URL only.
-- `test_a_secret_glued_to_an_address_stays_an_entity`: an `sk-` token glued to an address, which
-  the secret group takes in (slice 38), is replaced where it is written again alone.
+- `test_a_secret_of_the_rules_that_an_absorption_lengthens_stays_an_entity` (in place of
+  `test_a_secret_glued_to_an_address_stays_an_entity`, see "Decisions made while implementing"):
+  a secret of the rules lengthened by a dictionary term and by an address.
 
 `tests/proxy/test_app_url_passwords.py` (new): the forms of `url-password-repeated` pasted into
 the user message and as a tool result, on both routes, and three of them with `URL` enabled. The
