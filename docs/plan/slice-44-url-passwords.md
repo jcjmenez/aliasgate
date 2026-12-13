@@ -270,6 +270,20 @@ an address after the host. The probe candidate gains `address-after-the-host`: 1
 (104 of 120 and 16 of 64 controls with `URL` enabled), 8 of 120 on 2ec2d6d, and 0 of 120 and 0 of
 64 on the branch, with `URL` enabled too.
 
+## Found by the sixth security review (2026-12-13, synthetic data)
+
+- Decision 12 closes the CSV case and opens nothing; no regression against `main`.
+- **Concern, fixed within decision 12:** a word of another script joining the host to the next
+  address (`<pw>@db.example.com` + CJK + `ana.vidal@example.org`, on `main` too) counted as host
+  characters, because `\w` is Unicode. The host characters are ASCII now. The address's domain
+  is still sent there: the email rule takes the CJK word into the address, which is outside this
+  slice.
+- **Nit, documented:** a password with an `@` followed by a character a host does not hold,
+  before a later address (`Zq7v@Px3L!m9Kd@db.example.com,ana@…`), gets the reading `Zq7v` only,
+  so written again its part after the `@` is sent (on `main` all of it was). Residual risk 1 and
+  usage say so.
+- **Nit, fixed:** the timing test gains `a://b:` and a run of `x@`, which runs the new loop.
+
 ## Found while specifying (2026-12-13, synthetic data)
 
 **Engine.** On `main`, with the default rules (`RuleDetector` and `Pseudonymizer`, a batch of two

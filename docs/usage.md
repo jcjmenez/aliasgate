@@ -459,7 +459,8 @@ The forms each rule recognises:
   host and the path stay. It runs to the last `@` before a space, a quote or an angle bracket, so a
   `#`, `&`, `/` or `@` written unescaped stays inside it, and a URL that also holds an `@` after its
   host (`?to=ana@example.org`) has everything up to that `@` replaced, and the password itself is
-  still replaced where it is written again. Each URL of a list written without spaces
+  still replaced where it is written again, unless it holds an `@` itself followed by a `#`, `/`,
+  `?` or another character a host does not hold. Each URL of a list written without spaces
   (`amqp://app:<password>@h1;amqp://app:<other>@h2`) has its own password replaced. A port and a path after a
   host (`http://localhost:3000/@alice`) are not a password. A password and the host after it are not
   taken for an email address, as they were before slice 42, unless the password holds an `@`, a `/`,

@@ -411,6 +411,7 @@ def test_detect_is_deterministic() -> None:
         ("SECRET", "a://b://" * 12_000 + "@h"),
         ("SECRET", "a://b;c:" * 12_000 + "@h"),
         ("SECRET", "a://" + "b;" * 50_000 + ":x@h"),
+        ("SECRET", "a://b:" + "x@" * 50_000),
         ("SECRET", "p://u:p@" + "a@example.com " * 15_000),
         ("SECRET", "bearer " * 15_000),
         ("SECRET", "Bearer " + "." * 100_000),
@@ -2068,8 +2069,9 @@ def test_an_address_after_a_user_with_a_list_separator_is_kept(text: str) -> Non
         "db.example.com,ana.vidal@example.org",
         "mail.example.org;ana.vidal@example.org",
         "db.example.com:5432,ana.vidal@example.org",
+        "db.example.com" + chr(0x548C) + "ana.vidal@example.org",
     ],
-    ids=["comma", "semicolon", "port-then-comma"],
+    ids=["comma", "semicolon", "port-then-comma", "word-of-another-script"],
 )
 def test_a_password_before_a_host_and_another_item_is_read_to_its_own_at(rest: str) -> None:
     text = _url("postgres", "app", _PASSWORD, rest)

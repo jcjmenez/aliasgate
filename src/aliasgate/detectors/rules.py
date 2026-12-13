@@ -503,9 +503,10 @@ _URL_RUN_END: Final = re.compile(r"[\s\"'<>]")
 _PORT_AND_PATH: Final = re.compile(r"\d+[/?#]")
 # The characters that end a URL's authority or its userinfo (RFC 3986).
 _URL_DELIMITERS: Final = frozenset("@/?#")
-# What a host holds: what follows the @ that ends a password, up to a later @, when nothing
-# else follows it.
-_HOST_CHARACTERS: Final = re.compile(r"[\w.%-]*")
+# What a host holds, in ASCII: what follows the @ that ends a password, up to a later @, when
+# nothing else follows it. A word of another script after it is something else, written without
+# a space.
+_HOST_CHARACTERS: Final = re.compile(r"[A-Za-z0-9_.%-]*")
 # The characters that end a URL's authority, where a URL parser stops reading its userinfo.
 _AUTHORITY_END: Final = re.compile(r"[/?#]")
 # Digits, then a character that no email address's local part holds: a port, and what follows it

@@ -107,9 +107,11 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    the scheme of another URL; replaced in its text only with the host it forms an address with),
    one after a user whose part after
    an `@` holds other characters than a host's (`smtp://ana@ex(ample):…`), a URL password that holds
-   an `@` and then a `#`, `/` or `?` in a URL with another `@` after its host, where it is written
-   again elsewhere (`https://app:Zq7v@Px3L#m9Kd@db.example.com/?to=ana@…`: its part after the first
-   `@` is sent), a GitLab personal access token with
+   an `@` and then a `#`, `/` or `?` in a URL with another `@` after its host, or an `@` and then
+   a character a host does not hold before a later address, where it is written again elsewhere
+   (`https://app:Zq7v@Px3L#m9Kd@db.example.com/?to=ana@…`,
+   `postgres://app:Zq7v@Px3L!m9Kd@db.example.com,ana@…`: its part after the first `@` is sent), a
+   GitLab personal access token with
    a custom prefix, and the keys of providers whose keys have no known prefix.
 2. **Identification by context.** Job titles, rare events, small-town references or combinations
    of facts can identify a person without any detectable entity. No mitigation in the gateway.
