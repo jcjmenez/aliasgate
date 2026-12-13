@@ -1,0 +1,327 @@
+# Slice 44: a URL password written again after the URL
+
+## Goal
+
+The password of a URL is replaced wherever it appears in a request, in the forms the audit of
+2026-12-12 found sent (backlog §9) and one more found while specifying:
+- **A user that holds an `@`** (`smtp://ana.vidal@example.org:<pw>@mail:587`, Azure Database for
+  PostgreSQL's `postgres://app@myserver:<pw>@…`): the rule now reads the password after it. On
+  `main` it was sent in the same text.
+- **A password that holds an unescaped `#`, `/` or `?` before a host with a dot**
+  (`https://app:Zq7vPx3L#m9Kd@db.example.com/api`): the password and the host are still replaced
+  as one value, and the password alone is now an entity, so `Authentication failed for
+  password Zq7vPx3L#m9Kd` later in the request is replaced too.
+- **A URL with another `@` after its host** (`…@db.example.com/i?to=ana.vidal@example.org`,
+  `…@localhost/u/@ana`): the password as a URL parser reads it, up to the last `@` before the
+  first `/`, `?` or `#`, is now an entity, and is replaced where it is written again.
+- **With `URL` enabled, every value a URL holds**: a URL password, a `?api_key=` value, a US SSN
+  in `?ssn=` and the other values the rules or a dictionary find inside a URL are entities
+  without an occurrence, so they are replaced where they are written again, and audited.
+
+Before this slice every one of them reached the provider when written again after the URL: 64 of
+64 requests of the new probe candidate on `main` (v0.20.0 and later), and with `URL` enabled 64
+of 64 plus 16 of its 24 controls.
+
+## Depends on
+
+Slice 43 (merged), and the chore of 2026-12-12 that recorded the audit's findings (#88, merged).
+No pull request is open.
+
+## Decisions taken with the maintainer before implementation (2026-12-13)
+
+1. **A user may hold an `@`.** `scheme://user:password@host` reads the user up to the first colon
+   after `://`, `@` included, as Python's `urllib.parse` does (it splits the userinfo at the last
+   `@` of the authority, and the user from the password at the first colon). Azure Database for
+   PostgreSQL writes its user as `app@myserver`, and SMTP and IMAP URLs often hold an email
+   address as the user. The cost: in a VCS requirement written with the scp-style colon
+   (`git+ssh://git@github.com:org/repo.git@v1.0`) `org/repo.git` is replaced as a password; it
+   leaks nothing. Rejected: an `@` only when the user is an email address, which leaves Azure's
+   user out.
+2. **The password as a URL parser reads it is an entity too.** When the run of a URL holds a `/`,
+   a `?` or a `#` after the colon and an `@` before it, the rule also reports the text from the
+   colon to the last `@` before that `/`, `?` or `#`. It overlaps the password read to the run's
+   last `@` (slice 42), which the engine merges with it into one secret (slice 43); both stay
+   entities. Rejected: leaving it to a later slice.
+3. **With `URL` enabled, every value inside a URL but an ML span or a literal stays an entity.**
+   The rule detector no longer drops the rule spans that lie inside a URL (slice 14), and the
+   engine records the spans a URL absorbs as entities without an occurrence when they are of a
+   higher layer than the rules (a dictionary term) or values of the rules of another type, as it
+   does for the spans a secret, an email or an IBAN absorbs (slices 37 and 38). The URL is still
+   replaced whole. Rejected: secrets only, which leaves a US SSN of a `?ssn=` query to be sent
+   when written again in a text that names no SSN.
+
+## Decisions made while writing this spec
+
+- **A secret of the rules that an absorption merges into a longer span stays an entity.** A
+  password holding `#`, `/` or `?` before a host with a dot keeps the email that host forms (slice
+  42, after its security review), and the engine merges the two into one secret over both (slice
+  38). The password was then no entity of its own. Any secret of the rules an absorption pass
+  takes into a longer span is now recorded as an entity without an occurrence, as slice 43 does
+  for the secrets a merge takes in. A secret is the one rule value found by its context (its
+  place in a URL, its name, its key), so nothing else finds it when it is written again; the
+  other rule values are found wherever they are, and are left as they are.
+- **An ML span inside a URL is not kept.** The URL beats it in the resolution, so it was never
+  replaced on `main`, as slice 37 keeps only the spans of a higher layer and the rule values of
+  another type.
+- **A literal inside a URL is not kept.** It is part of the URL's surface and is restored byte
+  for byte with it (slice 25).
+- **S1 is measured outside the probe.** The probe runs the default rules, where `URL` is off. A
+  scratch runner (below) builds the same gateway with `URL` added and runs the probe's cases.
+
+## Found while specifying (2026-12-13, synthetic data)
+
+**Engine.** On `main`, with the default rules (`RuleDetector` and `Pseudonymizer`, a batch of two
+texts: the URL, then `Auth failed for <password>`):
+- `smtp://ana.vidal@example.org:<pw>@mail:587` and `postgres://app@myserver:<pw>@localhost…`
+  sent the password in the URL itself; with a host with a dot (`@mail.example.com`) the password
+  went with the host as an `EMAIL`, and the second text sent it.
+- `https://app:Zq7vPx3L#m9Kd@db.example.com/api`, and the same with `/` or `?`, became
+  `https://app:[SECRET_1]/api`, and the second text sent the password. Before `@localhost` it
+  was replaced in both texts.
+- `https://app:<pw>@db.example.com/invite?to=ana.vidal@example.org` and
+  `https://app:<pw>@localhost/users/@ana` sent the password in the second text.
+- With `URL` enabled, `https://app:<pw>@db.example.com/api`, a `?api_key=` value and the US SSN
+  of `?ssn=078051120` were replaced inside `[URL_1]` and sent in the second text.
+
+The prototype (`proto-44`) replaces all of them in both texts.
+
+**Leak probe.** Candidate `url-password-repeated` (new, see "Specification"): 8 forms and 3
+controls in the 4 text places and the 4 object places under the key `note`.
+
+| Tree | Leaked | Controls leaked |
+|---|---|---|
+| `main`, rules | 64 of 64 | 0 of 24 |
+| `main`, rules with `URL` | 64 of 64 | 16 of 24 |
+| prototype, rules | 0 of 64 | 0 of 24 |
+| prototype, rules with `URL` | 0 of 64 | 0 of 24 |
+
+Every other candidate gives the same counts on the prototype as on `main`, and so do
+`common-credentials` and `secret-named-in-text` with `URL` enabled (0 of 228 and 0 of 120).
+
+Recipe for the `URL` rows: the probe's own cases, settings and runner (`tools/leak_probe.py`'s
+`probe`), with `detection.rules.enabled_types` set to the default types and `URL`. For `main`,
+`git archive main src` into a scratch directory and `PYTHONPATH=<scratch>/src`, as the slice
+skill says.
+
+**False positives.** Slice 42's recipe: the rule detector with `SECRET` and `EMAIL` read every
+`.py`, `.md`, `.rst`, `.txt`, `.pyi`, `.json`, `.yaml`, `.yml`, `.toml` and `.cfg` file under
+`docs`, `src`, `tests`, `tools` and `.venv/lib`: 13,233 files and 229 million characters.
+`SECRET` spans went from 228 to 230. Both new spans are the parser reading of the example URL
+`https://u:pw@host/?to=ana@example.org` in slice 42's file. No span changed in third-party code,
+and `EMAIL` spans stayed at 7,264. A user with an `@` gave no new span.
+
+**Properties.** The property tests of `tests/test_engine.py`, `tests/test_resolve.py` and
+`tests/test_audit.py`, and those of URL passwords and named secrets in
+`tests/detectors/test_rules.py`, at 2,000 examples on the prototype: only the tests listed under
+"Changed by this slice" fail.
+
+**Timing.** The prototype's rule detector, with `SECRET` and `EMAIL`, on 100,000 characters of
+each of `a://b@` repeated, `a://` and a run of `@`, `a://b@c:` repeated, `a://b:` and a run of
+`/@`, `a://b:c@d/` repeated, `a://@a:` repeated and `x://u@h:` and a run of `@#`: 12 to 23 ms
+each, the same as `main`, and four times as long for four times the text.
+
+## External facts verified (2026-12-13)
+
+- Python 3.13.14 `urllib.parse.urlsplit` (`_userinfo`, `_hostinfo`, read in the project's
+  environment): the userinfo is the part of the
+  network location before its last `@`, and the user and the password are split at its first
+  colon. So `smtp://ana.vidal@example.org:pw@mail:587` gives the user `ana.vidal@example.org` and
+  the password `pw`. The network location ends at the first `/`, `?` or `#` (RFC 3986 §3.2), so
+  `https://app:Zq7v#m9@db.example.com/api` gives the network location `app:Zq7v` and the
+  fragment `m9@db.example.com/api`.
+- RFC 3986 §3.2.1: the userinfo may not hold `@`, `/`, `?` or `#` unescaped; parsers differ on
+  what they do when it does, which is why the rule keeps both readings.
+
+## Decisions made while implementing
+
+## Dependencies to add
+
+None.
+
+## Files
+
+- `src/aliasgate/detectors/rules.py`: `_URL_USER` (decision 1), `_scan_url_passwords` (decision
+  2), `detect` no longer drops the spans inside a URL (decision 3), `_without_spans_inside_urls`
+  removed.
+- `src/aliasgate/engine.py`: `_detect` keeps the spans a URL absorbs (decision 3) and the secrets
+  of the rules an absorption merges into a longer span ("Decisions made while writing this
+  spec").
+- `tools/leak_probe.py`: candidate `url-password-repeated`.
+- `tests/detectors/test_rules.py`, `tests/test_engine.py`, `tests/proxy/test_app_url_passwords.py`
+  (new).
+- `docs/architecture.md` (§3.2, §3.3, §10), `docs/threat-model.md` (residual risk 1),
+  `docs/usage.md` (§6.1), `docs/plan/backlog.md` (§9), `docs/plan/README.md`, `README.md`,
+  `CHANGELOG.md`.
+
+## Specification
+
+### Rules (`detectors/rules.py`)
+
+- `_URL_USER`: the user is any run of characters but whitespace, `:`, `/`, `?`, `#`, quotes and
+  angle brackets, so it may hold an `@`. It still ends at the first colon after `://`.
+- `_scan_url_passwords(text)`: for each password it yields today (from the colon after the user
+  to the last `@` of the run), it also yields, when a `/`, `?` or `#` lies between the colon and
+  that `@` and an `@` lies after the colon and before the first of them, the text from the colon
+  to the last such `@`. It stays linear: the search for the first `/`, `?` or `#` stops at the
+  run's last `@`, after which the scan goes on.
+- The email the password forms with the host is dropped as today: an `EMAIL` span whose `@` ends
+  a yielded password that holds none of `@`, `/`, `?` and `#`. A parser reading holds no `/`,
+  `?` or `#`, so the email it forms with the host (`<pw>@db.example.com`) is dropped when it holds
+  no `@`.
+- `RuleDetector.detect` returns every span of the enabled rules, those inside a URL included.
+  The class docstring loses the exception for URLs.
+
+### Engine (`engine.py`)
+
+In `_detect`:
+- the spans that `absorb_overlaps(…, URL)` removes are recorded in `inside`, as entities without
+  an occurrence, when they are not literals and are of a higher layer than the rules or values
+  of the rules of another type than `URL`;
+- in the passes that absorb into a `SECRET`, an `EMAIL` and an `IBAN` group (slices 37 and 38),
+  a secret of the rules that a pass removes, because the group it joins is longer, is recorded
+  in `inside` too.
+
+The class docstring says so.
+
+### Leak probe (`tools/leak_probe.py`)
+
+Candidate `url-password-repeated`: text and object places, key `note`. Its forms use the
+synthetic password `Zq7vPx3Lm9Kd`, built at run time, and `_again(url, password)`, which writes
+the URL, then on the next line `Authentication failed for password <password> (code 28P01)`:
+- `user-email`: `SMTP_URL=smtp://ana.vidal@example.org:<pw>@mail:587`;
+- `user-at-server`: `postgres://app@myserver:<pw>@db:5432/app`;
+- `user-email-dotted-host`: `_again` with `smtp://ana.vidal@example.org:<pw>@mail.example.com:587`;
+- `hash`, `slash`, `question`: `_again` with `https://app:Zq7vPx3L<mark>m9Kd@db.example.com/…`
+  for `#`, `/` and `?`;
+- `at-in-query`: `_again` with `https://app:<pw>@db.example.com/i?to=ana.vidal@example.org`;
+- `at-in-path`: `_again` with `https://app:<pw>@localhost/u/@ana`.
+
+Its controls, found on `main` with the default rules: a URL password before `db.example.com`, a
+password with a `#` before `localhost`, and a `?api_key=` value, each with `_again`.
+
+### Architecture (`docs/architecture.md`)
+
+- §3.2, the paragraph on URL passwords: the user may hold an `@`; a URL whose run holds a `/`,
+  `?` or `#` after an `@` gives the password as a parser reads it too; with `URL` enabled the
+  rule detector reports the values inside a URL, and the engine absorbs them.
+- §3.3 step 1: the spans a URL group absorbs, but ML spans and literals, are recorded as entities
+  without an occurrence; so is a secret of the rules that a secret, email or IBAN group takes
+  into a longer span. The sentence "the values the rule detector dropped inside it would be
+  forwarded" goes.
+- §10: the slice 25 row's reason no longer says the rule detector drops values inside a URL; the
+  slice 42 row gains "a user may hold an `@`, and the parser's reading is a secret too (slice
+  44)".
+
+### Threat model (`docs/threat-model.md`)
+
+Residual risk 1 is unchanged: none of these cases was listed there (backlog §9 holds them). It
+gains nothing new: what is still sent of a URL password stays as it is.
+
+### Documentation
+
+- `docs/usage.md` §6.1, the URL password bullet: a user with an `@`, the password replaced
+  wherever it is written again, including one that went with its host; the `URL` type: the values
+  inside a URL are replaced where they are written again too.
+- `docs/plan/backlog.md` §9: "A URL password repeated in a later text" is marked as cut into
+  slice 44.
+- `CHANGELOG.md` under `## [Unreleased]`, `### Fixed`: a URL password reached the provider when
+  the user held an `@`, and when it was written again after a URL whose password held `#`, `/`
+  or `?`, or that held another `@` after its host; with `URL` enabled, every value inside a URL
+  did when written again.
+
+## Tests
+
+Synthetic values only. Secret-shaped values are assembled at run time (plan README, "Secrets").
+
+### Changed by this slice
+
+Approved by the maintainer on 2026-12-13 (decision 3, "every value inside a URL"):
+- `tests/detectors/test_rules.py::test_rule_spans_inside_a_url_are_dropped_when_url_is_enabled`
+  becomes `test_rule_spans_inside_a_url_are_reported_when_url_is_enabled`: each of its five URLs
+  gives the `URL` span and the spans the rules find without `URL` (the email and the query's
+  token, the password, the `sk-` token, the IP address, the card).
+- `tests/detectors/test_rules.py::test_with_url_enabled_only_spans_inside_a_url_are_dropped`
+  becomes `test_with_url_enabled_the_spans_are_those_without_it_and_the_urls`: the spans with
+  `URL` are those without it and the `URL` spans.
+- `tests/test_engine.py::test_a_url_holding_a_dictionary_alias_and_an_email_is_replaced_whole`:
+  the text is still `See [URL_1] now`, and the mapping also holds `Globex` (`ORG`) and
+  `ana.lopez@example.org` (`EMAIL`), without an occurrence.
+- `tests/test_engine.py::test_a_detected_url_keeps_its_encodings_and_restores_byte_for_byte`:
+  the mapping also holds `ana.lopez@example.org` (`EMAIL`), decoded from `%40`.
+
+Approved by the maintainer on 2026-12-13 (decision 2, "the parser's reading"):
+- `tests/detectors/test_rules.py::test_url_password_runs_to_the_last_at_of_its_run_and_keeps_the_address_there`:
+  the secrets are the password and the text up to the address's `@`, in that order.
+
+### New tests
+
+`tests/detectors/test_rules.py`
+
+- `test_url_password_after_a_user_with_an_at_is_a_secret`, parametrised: `smtp://` with
+  `ana.vidal@example.org` before `mail:587` and before `mail.example.com:587`, `postgres://` with
+  `app@myserver` before `localhost:5432/app`, `ftp://` with `deploy@example.org`. The password is
+  the one secret, and the user's address is still an `EMAIL`.
+- `test_a_user_with_an_at_and_a_port_has_no_password`: `https://ana@example.org:8443/x?to=bob@…`,
+  `ssh://deploy@build.example.com:2222/srv/app`, `https://ana@example.org:8443 now`.
+- `test_url_password_before_a_later_at_is_also_read_as_a_parser_reads_it`, parametrised: a query
+  with an address, a path with `/@ana`, a fragment with an `@`, and a password with an `@`
+  (`p@ss`, read whole by both).
+- `test_a_password_with_a_delimiter_before_its_only_at_has_one_reading`: `#`, `/` and `?` before
+  a host with a dot and before `localhost`.
+- `test_a_parser_reading_drops_the_email_it_forms_with_the_host`: `…:<pw>@db.example.com/i?to=…`
+  has no `EMAIL` `<pw>@db.example.com`, and keeps the address of the query.
+- Property `test_url_password_after_any_user_with_an_at_is_one_secret`: the password property
+  of slice 42, with users `ana.vidal@example.org` and `app@myserver`.
+- `test_adversarial_input_is_scanned_in_linear_time` gains the inputs of "Timing".
+
+`tests/test_engine.py`
+
+- `test_a_url_password_with_a_delimiter_is_replaced_where_it_is_written_again`, parametrised
+  over `#`, `/` and `?`: the URL gives `[SECRET_1]` over the password and the host, the second
+  text `[SECRET_2]`, and both restore.
+- `test_a_url_password_before_a_later_at_is_replaced_where_it_is_written_again`: a query with an
+  address, and a path with `/@ana`.
+- `test_a_url_password_after_a_user_with_an_at_is_replaced_where_it_is_written_again`.
+- `test_with_url_enabled_a_value_inside_a_url_is_replaced_where_it_is_written_again`,
+  parametrised: a URL password, a `?api_key=` value, the SSN of `?ssn=`.
+- `test_with_url_enabled_an_ml_span_inside_a_url_is_no_entity`: a fake detector at the ML
+  priority finds a name inside the URL; the mapping holds the URL only.
+- `test_a_secret_glued_to_an_address_stays_an_entity`: an `sk-` token glued to an address, which
+  the secret group takes in (slice 38), is replaced where it is written again alone.
+
+`tests/proxy/test_app_url_passwords.py` (new): the forms of `url-password-repeated` pasted into
+the user message and as a tool result, on both routes, and three of them with `URL` enabled. The
+upstream body holds no fragment of the password, and an answer that echoes the placeholders gives
+the text back.
+
+**Mutation** (`tools/mutants.py`):
+- `@` excluded again from the user of `_URL_USER`;
+- the parser reading removed; `rfind` replaced by `find` (the first `@`); each of `/`, `?` and
+  `#` removed from the characters that end the authority; `parsed > start` as `parsed >= start`;
+- the URL filter of the rule detector restored;
+- in the engine, the spans a URL absorbs not recorded; the literal check removed; the layer check
+  removed; the rule value check removed; the secret check removed from each absorption pass.
+
+## Acceptance checklist
+
+- [ ] `leak_probe.py url-password-repeated` gives 64 of 64 on `main` and 0 on the branch, controls
+      0; with `URL` enabled (the scratch runner) 64 of 64 and 16 of 24 controls on `main`, 0 on
+      the branch.
+- [ ] Every other candidate's counts and the six evaluation reports are identical to `main`'s.
+- [ ] Only the expectations listed under "Changed by this slice" change.
+- [ ] The adversarial inputs run in linear time.
+- [ ] The mutation checks are done and recorded in the pull request.
+- [ ] Architecture, usage, backlog, plan README, README and CHANGELOG are updated in the same
+      pull request.
+- [ ] Definition of done in `docs/plan/README.md` is met.
+
+## Out of scope
+
+- A URL password with a space, a quote or an angle bracket inside it, or one that starts with
+  digits followed by `/`, `?` or `#` (read as a port): still sent, as residual risk 1 says.
+- Replacing a URL's user (slice 42, decision 2).
+- The other audit findings of backlog §9-§11: keys read as written (S4), XML elements with
+  attributes, letters-only credentials after an `Authorization` scheme (S5), keys inside schema
+  values, the query string, a custom tool's grammar and Anthropic `metadata` (S2, S6), and the
+  robustness items (R1-R4).
+- ML spans inside a URL.
