@@ -7,7 +7,6 @@ import itertools
 import re
 import string
 import sys
-from bisect import bisect_right
 from collections.abc import Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Final
@@ -486,35 +485,89 @@ def _accepted_length(rule: _Rule, candidate: str) -> int | None:
     return None
 
 
-# A URL up to the colon after its user, which may be empty: a password may follow (slice 42).
-_URL_USER: Final = re.compile(r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[^\s:/?#@\"'<>]*:")
+# A URL up to the colon after its user, which may be empty: a password may follow (slice 42). The
+# user may hold an @ (`ana.vidal@example.org`, `app@myserver`), as Python's `urllib.parse` reads it,
+# when what follows each @ has the characters of a host (slice 44). A colon followed by `//` is the
+# scheme of the next URL of a list, never the user's (slice 44).
+_URL_USER: Final = re.compile(
+    r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://([^\s:/?#@\"'<>]*)(?:@[\w.%+-]*)*:(?!//)"
+)
+# What a URL's user holds unescaped, but `;` and `,`, which also separate the items of a list: a
+# user that holds anything else may have run from one item of a list, or of a text without spaces,
+# into the next (`https://www.example.org;email:ana.vidal@…`, or a word of another script)
+# (slice 44).
+_PLAIN_USER: Final = re.compile(r"[A-Za-z0-9._~%!$&'()*+=-]*")
 # Where the run of characters that holds a URL ends, if not at the end of the text.
 _URL_RUN_END: Final = re.compile(r"[\s\"'<>]")
 # A port and the path after it, which follow the colon after a host in place of a password.
 _PORT_AND_PATH: Final = re.compile(r"\d+[/?#]")
 # The characters that end a URL's authority or its userinfo (RFC 3986).
 _URL_DELIMITERS: Final = frozenset("@/?#")
+# What a host holds, in ASCII: what follows the @ that ends a password, up to a later @, when
+# nothing else follows it. A word of another script after it is something else, written without
+# a space.
+_HOST_CHARACTERS: Final = re.compile(r"[A-Za-z0-9_.%-]*")
+# The characters that end a URL's authority, where a URL parser stops reading its userinfo.
+_AUTHORITY_END: Final = re.compile(r"[/?#]")
+# Digits, then a character that no email address's local part holds: a port, and what follows it
+# in a list (`:587,ana.vidal@…`), rather than a password. An address that starts after it is no
+# part of the password.
+_PORT_LIKE: Final = re.compile(rf"\d+[^\w.%+'{_MARKS}-]")
 
 
-def _scan_url_passwords(text: str) -> Iterator[tuple[int, int]]:
-    """Yield the password of each URL that holds one: from the colon after the user to the
-    last @ of the run of characters without a space, a quote or an angle bracket, so that a
-    password keeps a #, a / or an @ written unescaped. Linear: the end of a run and its last @
-    are found once per run."""
+def _scan_url_passwords(text: str) -> Iterator[tuple[int, int, bool]]:
+    """Yield the password of each URL that holds one, in each reading a reader may take, and
+    whether the user holds a character a URL's user does not, such as the separator of a list,
+    so that the reading may be no password.
+
+    The password starts after the colon that follows the user. It runs to the last @ of the
+    run of characters without a space, a quote or an angle bracket, so that a password keeps a
+    #, a / or an @ written unescaped (slice 42); that reading is yielded once per run. Each URL of
+    the run, a later one included, also has the password a URL parser reads, which ends before
+    the next URL of the run: at the last @ before the first /, ? or #, or, when no @ lies before
+    it, at the first @ after it (slice 44). Linear: the end of a run and its last @ are found
+    once per run, and the other searches stop at the next URL of the run."""
     position = 0
     run_end = -1
     last_at = -1
+    covered = -1
     while (match := _URL_USER.search(text, position)) is not None:
         start = match.end()
         if start > run_end:
             end = _URL_RUN_END.search(text, start)
             run_end = end.start() if end is not None else len(text)
             last_at = text.rfind("@", start, run_end)
-        if last_at > start and _PORT_AND_PATH.match(text, start, last_at) is None:
-            yield start, last_at
-            position = last_at + 1
-        else:
+        if last_at <= start or _PORT_AND_PATH.match(text, start, last_at) is not None:
             position = start
+            continue
+        ends = set()
+        if start > covered:
+            ends.add(last_at)
+            covered = last_at
+        later = _URL_USER.search(text, start, last_at)
+        parsed = _parsed_password_end(text, start, last_at + 1 if later is None else later.start())
+        if parsed > start:
+            ends.add(parsed)
+        listed = _PLAIN_USER.fullmatch(match.group(1)) is None
+        yield from ((start, end, listed) for end in sorted(ends))
+        position = start if later is not None else last_at + 1
+
+
+def _parsed_password_end(text: str, start: int, limit: int) -> int:
+    """Where a URL parser ends the password that starts at `start`, before `limit`: at the last @
+    before the first /, ? or #, or, when no @ lies before it, at the first @ after it. Without a
+    /, a ? or a #, at the first @ that a host and another character follow before the next @
+    (`<pw>@db.example.com,ana.vidal@…`), or else at the last @. -1 when there is no such @."""
+    cut = _AUTHORITY_END.search(text, start, limit)
+    if cut is None:
+        at = text.find("@", start, limit)
+        while at >= 0 and (following := text.find("@", at + 1, limit)) >= 0:
+            if _HOST_CHARACTERS.fullmatch(text, at + 1, following) is None:
+                return at
+            at = following
+        return text.rfind("@", start, limit)
+    parsed = text.rfind("@", start, cut.start())
+    return parsed if parsed > start else text.find("@", cut.start(), limit)
 
 
 # A field of a text (slice 43): a name, not preceded by a name's character, with up to two `-`
@@ -833,11 +886,10 @@ class RuleDetector:
 
     Deterministic: the same text always yields the same spans, sorted by (start, end), and a span
     two rules report is reported once. Overlaps between rules are kept, and resolving them is the
-    engine's job (it merges those of numbers),
-    with two exceptions: when URL is enabled, a span that lies entirely inside a URL span is
-    dropped, so the URL is replaced whole; when SECRET is enabled, an email whose @ ends the
-    password of a URL is dropped, so the host stays, unless the password holds an @, a /, a ? or
-    a #. A US SSN without hyphens is reported only in a text that names an SSN keyword, wherever
+    engine's job (it merges those of numbers, and absorbs the spans inside a URL into it), with
+    one exception: when SECRET is enabled, an email whose @ ends the password of a URL is
+    dropped, so the host stays, unless the password holds an @, a /, a ? or a #. A US SSN
+    without hyphens is reported only in a text that names an SSN keyword, wherever
     the keyword is, and, through `detect_keyed`, in a value whose key names an SSN
     (`names_ssn`). A secret is also found by its name: the value of a field of the text whose
     name names a secret (`names_secret`), and, through `detect_keyed`, a value whose key names
@@ -869,7 +921,6 @@ class RuleDetector:
             raise ValueError("phone_regions must not be empty when PHONE is enabled")
         self._rules = tuple(rule for rule in _RULES if rule.entity_type in enabled)
         self._secrets = SECRET in enabled
-        self._urls = URL in enabled
         self._bare_ssns = NATIONAL_ID in enabled
         self._phone_regions = regions if PHONE in enabled else ()
 
@@ -906,12 +957,21 @@ class RuleDetector:
             )
         ]
         if self._secrets:
-            passwords = list(_scan_url_passwords(text))
+            scanned = list(_scan_url_passwords(text))
+            passwords = [(start, end) for start, end, _ in scanned]
             # The password and the host after it have the shape of an email address, which
             # would take the host with the password (slice 42). A password that holds an @, a /,
             # a ? or a # may have run past the URL's host to a later @, an address's: that
-            # address is kept, and the engine replaces it with the password as one value.
-            ends = {end for start, end in passwords if _URL_DELIMITERS.isdisjoint(text[start:end])}
+            # address is kept, and the engine replaces it with the password as one value; so is
+            # one after a port and a separator, or after a user that holds a character a URL's
+            # user does not (slice 44).
+            ends = {
+                end
+                for start, end, listed in scanned
+                if not listed
+                and _URL_DELIMITERS.isdisjoint(text[start:end])
+                and _PORT_LIKE.match(text, start, end) is None
+            }
             spans = [
                 span
                 for span in spans
@@ -939,8 +999,7 @@ class RuleDetector:
                 for start, end in _read(_BARE_SSN, readings)
             )
         # Two rules may report one value (a Bearer token after an Authorization name): once.
-        spans = sorted(dict.fromkeys(spans), key=lambda span: (span.start, span.end))
-        return _without_spans_inside_urls(spans) if self._urls else spans
+        return sorted(dict.fromkeys(spans), key=lambda span: (span.start, span.end))
 
     def _phones(self, text: str, numbers: str) -> list[tuple[int, int]]:
         """The phone numbers of `numbers`, and those of its reading with each + between two
@@ -1087,22 +1146,6 @@ def _valid(window: str, region: str) -> bool:
 def _read(rule: _Rule, readings: Sequence[str]) -> list[tuple[int, int]]:
     """The offsets `rule` accepts in any of the readings of a text, each once, in order."""
     return list(dict.fromkeys(offsets for reading in readings for offsets in _scan(rule, reading)))
-
-
-def _without_spans_inside_urls(spans: list[Span]) -> list[Span]:
-    """`spans` (sorted by start) without the non-URL spans that lie entirely inside a URL span.
-
-    URL spans never overlap each other, so only the last URL starting at or before a span can
-    contain it.
-    """
-    urls = [span for span in spans if span.entity_type == URL]
-    starts = [url.start for url in urls]
-
-    def inside_a_url(span: Span) -> bool:
-        index = bisect_right(starts, span.start) - 1
-        return index >= 0 and span.end <= urls[index].end
-
-    return [span for span in spans if span.entity_type == URL or not inside_a_url(span)]
 
 
 def _region_phones(text: str, region: str) -> Iterator[tuple[int, int]]:

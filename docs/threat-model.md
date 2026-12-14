@@ -103,7 +103,15 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    a key, [backlog](plan/backlog.md) §9), `Basic` credentials holding a control character or written in a charset other
    than UTF-8 and Windows-1252 (a password in Shift_JIS or GBK), a URL password with a space, a
    quote or an angle bracket inside it or one that starts with digits followed by `/`, `?` or `#`
-   (read as a port: `postgres://app:2024#Spring@localhost/app`), a GitLab personal access token with
+   (read as a port: `postgres://app:2024#Spring@localhost/app`), one that starts with `//` (read as
+   the scheme of another URL; replaced in its text only with the host it forms an address with),
+   one after a user whose part after
+   an `@` holds other characters than a host's (`smtp://ana@ex(ample):…`), a URL password that holds
+   an `@` and then a `#`, `/` or `?` in a URL with another `@` after its host, or an `@` and then
+   a character a host does not hold before a later address, where it is written again elsewhere
+   (`https://app:Zq7v@Px3L#m9Kd@db.example.com/?to=ana@…`,
+   `postgres://app:Zq7v@Px3L!m9Kd@db.example.com,ana@…`: its part after the first `@` is sent), a
+   GitLab personal access token with
    a custom prefix, and the keys of providers whose keys have no known prefix.
 2. **Identification by context.** Job titles, rare events, small-town references or combinations
    of facts can identify a person without any detectable entity. No mitigation in the gateway.

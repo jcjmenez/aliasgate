@@ -7,6 +7,24 @@ change the configuration or the command line.
 
 ## [Unreleased]
 
+### Fixed
+
+- The password of a URL reached the provider in three cases: when the user held an `@`
+  (`smtp://ana.vidal@example.org:<password>@mail:587`, or Azure's `app@myserver`), and, written
+  again later in the request (`Authentication failed for password <password>`), when the
+  password held an unescaped `#`, `/` or `?` before a host with a dot, or when the URL held
+  another `@` after its host (`…/invite?to=ana.vidal@example.org`), and the password of the
+  second URL of a list written without spaces (`amqp://app:<a>@h1;amqp://app:<b>@h2`). It is
+  now replaced in each.
+- An email address written after a URL's port and a separator
+  (`smtp://relay:587,ana.vidal@vidal.example.org`), or after the item of a list or a word of
+  another script written without a space
+  (`https://www.example.org;email:ana.vidal@vidal.example.org`), had its domain sent to the
+  provider. It is now replaced whole.
+- With the `URL` rule enabled, the values inside a URL (a password, a `?api_key=` value, the SSN
+  of `?ssn=`) were replaced with the URL but reached the provider when written again elsewhere
+  in the request. They are now replaced there too, and the leak audit searches for them.
+
 ## [0.20.0] - 2026-12-12
 
 Credentials, and what travels with the text. A password, a key or a token is replaced when its

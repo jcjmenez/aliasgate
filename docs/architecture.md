@@ -157,13 +157,33 @@ keyword, or its words, split at punctuation and where the case changes, hold `ss
 
 The password of a URL (`scheme://user:password@host`, any scheme, the user possibly empty) is a
 `SECRET` from the colon after the user to the last `@` of the run of characters that holds the URL,
-which ends at whitespace, a quote or an angle bracket (slice 42). A `#`, `&`, `/` or `@` written
+which ends at whitespace, a quote or an angle bracket (slice 42). The user runs to the first colon
+after `://` and may hold an `@` (`smtp://ana.vidal@example.org:…`, Azure's `app@myserver`), as
+Python's `urllib.parse` reads it, when what follows each `@` has only the characters of a host
+(letters, digits, `.`, `_`, `%`, `+`, `-`), so that it never runs into the next item of a list
+(`amqp://guest@h1.example.org;amqp://…`); and a colon followed by `//` is the scheme of the next URL
+of a list, never the user's (slice 44). A `#`, `&`, `/` or `@` written
 unescaped stays inside it; a URL with another `@` after its host has everything up to that `@`
-replaced; digits followed by `/`, `?` or `#` after the colon are a port and a path, not a password.
-The scan finds a run's end and its last `@` once per run, so it is linear. A password and the host
+replaced, once per run. Every URL of the run, a later one included (`amqp://app:<pw1>@h1;amqp://
+app:<pw2>@h2`), also gives the password as a URL parser reads it, which ends before the next URL
+of the run: at the last `@` before the first `/`, `?` or `#`, or, when no `@` lies before that, at
+the first `@` after it; without a `/`, `?` or `#`, at the first `@` that a host and another
+character follow before the next `@` (`<pw>@db.example.com,ana.vidal@example.org`), or else at the
+last `@` (slice 44). The engine merges these readings with the longer one (§3.3), and
+each stays an entity, so a password is replaced where it is written again; digits followed by `/`,
+`?` or `#` after the colon are a port and a path, not a password.
+The scan finds a run's end and its last `@` once per run, and its other searches stop at the next
+URL of the run, so it is linear. A password and the host
 after it have the shape of an email address, and that `@` is no mailbox's: when `SECRET` is enabled,
 the rules drop an `EMAIL` span whose `@` ends a URL password that holds none of `@`, `/`, `?` and
-`#`, so the host stays. A password that holds one of them may have run past the URL's host to a
+`#`, that does not start with digits and a character no address's local part holds, and whose
+user holds only what a URL's user holds unescaped (ASCII letters, digits and `._~%!$&'()*+=-`),
+so the host stays. Such a start may be a port and what follows it in a list
+(`smtp://relay:587,ana.vidal@vidal.example.org`), and such a user may have run from one item of a
+list, or of a text without spaces, into the next
+(`https://www.example.org;email:ana.vidal@vidal.example.org`): the email is kept and merged as
+below (slice 44). An email so kept may cover the whole password (`smb://CORP;ana:<pw>@fs.example.org`)
+and win over it; the engine keeps the password as an entity then (§3.3). A password that holds one of them may have run past the URL's host to a
 later `@`, which may be an address's (`…@db/app,owner=ana.vidal@example.org`): the email is kept,
 and the engine merges it with the password (§3.3, slice 38), so a host with a dot goes with such a
 password even when no address follows. With `SECRET` disabled the email is reported as before, and
@@ -265,7 +285,13 @@ Input: all spans for one text. Output: a list of non-overlapping spans sorted by
    the group's first `URL` span in the order of step 2, and that span's link only when that
    span covers the whole group. Other groups are unchanged. With `URL` enabled, a dictionary
    term inside a URL, or a value that starts inside it and goes on after it, would otherwise
-   make the URL lose, and the values the rule detector dropped inside it would be forwarded.
+   make the URL lose, and the values inside it would be forwarded. The spans such a group
+   absorbed are recorded as entities without an occurrence (§4.3 step 2) when they are of a
+   higher layer than the rules, literals excepted, or values of the rules (slice 44): a URL
+   password, a `?api_key=` value or the SSN of `?ssn=` is found by its context, which a text that
+   writes it again may lack, and would be sent there. A literal is part of the URL's surface, and
+   an ML span loses to the URL anyway. The rule detector reports the values inside a URL like
+   any other since slice 44 (it dropped them since slice 14).
    Then (slice 37), with `only_when_cut`, each group that holds a `SECRET`, then an `EMAIL`,
    then an `IBAN` span, and whose first span in the order of step 2 has a higher priority than
    one of the group's spans of that type and does not cover the whole group, becomes one span of
@@ -276,6 +302,10 @@ Input: all spans for one text. Output: a list of non-overlapping spans sorted by
    (an address the operator lists as a person, or as an alias of one) are unchanged. The spans
    of a higher layer than the rules that such a group absorbed are still recorded as entities,
    without an occurrence (§4.3 step 2), so the audit and propagation search for them as on `main`.
+   So is a `SECRET` of the rules that this pass or the next one takes into a longer group (slice
+   44): a URL password holding a `#`, `/` or `?` merged with the email its host forms
+   (`https://app:Zq7v#m9Kd@db.example.com/api`) would otherwise be no entity, and a text that
+   writes the password again would send it.
    Then too (slice 38), a `SECRET` or an `EMAIL` group whose first span in the order of step 2 is
    of the layer of its spans of that type becomes such a span when a span of that layer has
    another type and the first span does not cover the spans of that layer: a card, an IBAN, a
@@ -301,7 +331,9 @@ Input: all spans for one text. Output: a list of non-overlapping spans sorted by
    (`password=postgres://app:Zq7v;Px3L@db/app`) would otherwise lose the part of the shorter.
    Every secret of the rules inside an accepted secret, such as those a merge took in, stays an
    entity too, even where they overlap, so the URL password is still replaced wherever else it
-   appears.
+   appears. So does every secret of the rules that the resolution leaves out, such as a URL
+   password that an address it forms with the host wins over (slice 44): a secret is found by its
+   context, which a text that writes it again may lack.
    After that (`merge_overlaps`, slice 32), each group of rule spans (priority 60) of type
    `PHONE`, `CREDIT_CARD`, `IBAN`, `NATIONAL_ID` or `TAX_ID` that overlap one another becomes one
    span over the group, with the type, score, source and priority of its first span in the order
@@ -1218,7 +1250,7 @@ base URLs may carry a base path (§7).
 | The distinctive words of an organisation's name and the name without its legal form become variants; legal forms, connectors, generic words and common words never stand for it alone (slice 19) | Every word, the first distinctive word only, or common words where capitalised | Every word replaces `Logistics` everywhere; the first word only forwards `Ledesma` of `Albarrán y Ledesma S.A.`; capitalised common words replace sentence starts. A gap in the generic list over-replaces and never leaks. |
 | Contextual detectors never report a role word on its own, and the role words are common words (slice 23) | The audit skipping protocol words; dropping the role-word spans only; dropping every string the request forwards unchanged | The audit is the last check before forwarding and stays exact. Dropping spans only leaves names that hold a role word (`User Group Ltd`), whose variant `user` the audit finds in a role. Dropping the model, tool and property names would forward a name that only the ML layer finds when it is also such a name. |
 | A request's identifiers are never lower-case forms of a name, contextual detectors never report a tool name written with an underscore, and the audit compares `model` as a whole value (slice 24) | Renaming property names and `required` entries; dropping every span equal to an identifier (backlog §17, option C); dropping any tool name; a contextual detector never reporting a word of the model's name; leaving each word to the allow list | Anthropic refuses schema property keys outside `^[a-zA-Z0-9_.-]{1,64}$`, so a property cannot become a placeholder. Each kept rule forwards only words the request already sends unchanged: a lower-case identifier word, a tool name that no person's name can be, a model id that does not depend on the text. Dropping spans equal to identifiers would forward a name found only by the ML layer that is also a property name; any tool name would forward a tool called like a person; skipping the model's name would forward a person called Claude. |
-| A URL absorbs every span that overlaps it, of any detector, directly or through other spans (slice 25) | Bringing back the spans inside a URL that loses an overlap; merging every partial overlap of every type | With `URL` enabled the operator asked for URLs to be replaced, and since slice 14 the rule detector does not report the values inside a URL, so a URL that loses forwards them. Bringing them back still forwards the rest of the URL, and part of a value the URL beats (`612 345 678` after `/call/+34`). Merging everything would change the ML and dictionary results in every text. |
+| A URL absorbs every span that overlaps it, of any detector, directly or through other spans (slice 25); the spans it absorbs, but literals and ML spans, stay entities without an occurrence (slice 44) | Bringing back the spans inside a URL that loses an overlap; merging every partial overlap of every type; keeping only the secrets inside a URL | With `URL` enabled the operator asked for URLs to be replaced, and a URL that loses forwards the values inside it. A value found by its context inside a URL (a password, a `?api_key=` value, the SSN of `?ssn=`) was sent when written again: 64 of 64 requests of the probe and 16 of its 24 controls with `URL` enabled, none after slice 44; the secrets alone left the SSN out. Bringing them back still forwards the rest of the URL, and part of a value the URL beats (`612 345 678` after `/call/+34`). Merging everything would change the ML and dictionary results in every text. |
 | A number holding a detected value in tool-call arguments, tool inputs, input examples and schema values becomes the placeholder string; integers and integral floats are read; the audit searches every number of the body (slice 26) | Rejecting such requests; reading floats with a fraction; restoring the number's type in the answer | Rejecting would block every later turn of a conversation whose history holds an id the rules take for a phone number or a card (about four in ten random 9- or 10-digit integers, one in ten 13- to 19-digit ones). The digits after a decimal point pass the Luhn check one time in ten, so reading them would replace vector and coordinate values. Restoring the type needs per-entity provenance in the mapping and quote handling in the stream restorers, and string values come back as strings today. |
 | A per-tool restore policy: a default (`restore` or `placeholders`) and exact-name exceptions; a call the policy does not restore keeps its placeholders (slice 27) | A deny list only; glob patterns for tool names; rejecting the answer or dropping the call | An allow list makes a tool added later start protected; a pattern can cover tools nobody meant; placeholders already keep the values from the tool without ending the conversation, while a dropped call leaves the model waiting for a result. |
 | Every text is read as written and with its JSON escapes decoded, up to eight levels; a value found in either form is replaced in the text as written and gets the decoded surface; the audit searches decoded forms too (slice 28) | The decoded form only; one level; decoding only texts that parse as JSON; restoring the form as written | The decoded form only loses what a backslash in a path or in code hides (`C:\Users\bob`); nested documents need more than one level, and the cap keeps a chain of `\u005c` from costing the square of its length; a document cut into a string (a truncated tool result, JSON inside prose) does not parse; the decoded surface makes the plain and the escaped value one entity. |
@@ -1239,6 +1271,6 @@ base URLs may carry a base path (§7).
 | Reject unknown endpoints and uninspectable content | Forward unchanged | Fail closed is the only safe default for this product. |
 | The upstream client keeps no cookies (slice 40) | httpx's cookie persistence, the default of a client | One client serves every user, so a cookie a provider set on one user's answer (a CDN cookie) went with every later request, and the provider could link users with separate keys. |
 | Forward only the request headers on an allow list, plus the names the configuration adds (slice 40) | Forwarding every header but the hop-by-hop ones; a list of headers to block | The gateway runs behind an authenticating proxy, which adds the user's cookie, email, name, address and access token to every request: all 18 such headers tried reached both providers. A block list leaks the headers of every proxy nobody listed. |
-| A URL's password is a `SECRET` up to the last `@` of its run, and the `EMAIL` it forms with the host is dropped (slice 42) | A URL parser's userinfo, which ends at the first `/`, `?` or `#`; the email rule alone | People paste a failing connection URL to ask why it fails, often with a `#` or `/` written unescaped in the password, which a parser would cut. The email rule missed every host without a dot (`localhost`, a container's name) and took the host with the password. |
+| A URL's password is a `SECRET` up to the last `@` of its run, and the `EMAIL` it forms with the host is dropped (slice 42); the user may hold an `@` followed by a host's characters, every URL of a run also gives the password a URL parser reads, and the email is kept after a port-like start (slice 44) | A URL parser's userinfo, which ends at the first `/`, `?` or `#`; the email rule alone; an `@` in the user only when it is an email address; any characters after a user's `@` | People paste a failing connection URL to ask why it fails, often with a `#` or `/` written unescaped in the password, which a parser would cut. The email rule missed every host without a dot (`localhost`, a container's name) and took the host with the password. A user with an `@` (an SMTP address, Azure's `app@myserver`) left the password in the text, and a URL with another `@` after its host left the password alone unfound: both were sent (slice 44's probe), and no third-party file gained a span. |
 | A value is a `SECRET` by the name of its field in a text or by its key: the names of passwords, secrets, the listed keys and tokens, `pwd`, `Authorization` and capitals ending in `_TOKEN`; an unquoted value only with a digit or a symbol; never a placeholder or the exact name of a secret; the values a secret covers stay entities (slice 43) | Every value after a name; any `*_key` or `*token`; `pass`, `auth`, `credentials` and Spanish names; a value that names a secret is one too | The reproduction forwarded 120 of 120 named and 714 of 714 keyed requests, the prototype none. In code, an unquoted value after `password:` or `token =` is a type, a docstring or a variable: 354 spans in third-party code, 21 with the filter, and propagation would replace `str` or `The` everywhere. Any `*_key` added 59 spans and any `*token` 101, the special tokens of tokenizers (`unk_token="[UNK]"`). A tool whose schema names a property `password` would fail the audit whenever a call sent the word as the value. |
 | A base path in `base_url`, followed by the request path unchanged | Rewriting paths per route, or one upstream URL per endpoint | One prefix covers the known case (Azure OpenAI's `/openai`), and `{base_url}{path}` can be checked at start-up. Per-route rewriting would be a second routing table to get wrong. |

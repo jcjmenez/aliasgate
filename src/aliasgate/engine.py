@@ -122,10 +122,12 @@ class Pseudonymizer:
     only where it starts with an upper-case letter, as a common word is. A URL absorbs the spans
     that overlap it, of any detector; a secret, an email or an IBAN absorbs a span of a higher
     layer that cuts it, and a secret or an email also a span of its layer of another type that
-    cuts it or that it cuts; an absorbed span of a higher layer or a value of the rules of another
-    type, an absorbed span the resolution would have replaced otherwise, and a span inside a
-    secret that wins over it, stays an entity without an occurrence; and rule spans of numbers
-    that overlap become one span, before overlaps are resolved (architecture §3.3). Every
+    cuts it or that it cuts; an absorbed span of a higher layer (a literal a URL absorbs
+    excepted) or a value of the rules of another type, a secret of the rules that a group longer
+    than it absorbs or that the resolution leaves out, an absorbed span the resolution would have
+    replaced otherwise, and a span inside a secret that wins over it, stays an entity without an
+    occurrence; and rule spans of
+    numbers that overlap become one span, before overlaps are resolved (architecture §3.3). Every
     text is read as written and with its JSON escapes, percent escapes and HTML character
     references decoded; a value found in either form is replaced in the text as written and gets
     the decoded surface, a URL excepted (architecture §4.6). A text stored under a key is also
@@ -330,17 +332,37 @@ class Pseudonymizer:
             if not (contextual and normalize_key(_surface(text, span)) in dropped)
             and self._keep(span, text)
         )
-        urls = absorb_overlaps(kept, URL)
+        detected = list(kept)
+        # A placeholder already in the text is a literal: no value that holds it is kept as an
+        # entity below (slice 44), or the audit would find it as the placeholder it is.
+        literals = _literal_bounds(detected)
+
+        def free(span: Span) -> bool:
+            return not literals.overlaps(span.start, span.end)
+
+        def secret(span: Span) -> bool:
+            return _rule_secret(span) and free(span)
+
+        absorbed = absorb_overlaps(detected, URL)
+        # The values a URL absorbs stay entities, so that they are replaced where they are written
+        # again and audited (slice 44); a literal is part of the URL's surface (`free` leaves it
+        # out, with every value that holds one), and an ML span loses to the URL anyway.
+        inside: list[Span] = [
+            span
+            for span in _removed(detected, absorbed)
+            if free(span) and (span.priority > PRIORITY_RULE or _other_rule_value(span, URL))
+        ]
         # A value that holds words, cut by a span of a higher layer (a dictionary term), would be
-        # sent but that span: it absorbs the span, which stays an entity (slice 37).
-        absorbed = urls
-        inside: list[Span] = []
+        # sent but that span: it absorbs the span, which stays an entity (slice 37). A secret of
+        # the rules is found by its context (its place in a URL, its name or its key), which a
+        # text that writes it again may lack: when a longer group absorbs it, it stays an entity
+        # too (slice 44).
         for kind in (SECRET, EMAIL, IBAN):
             after = absorb_overlaps(absorbed, kind, only_when_cut=True)
             inside.extend(
                 span
                 for span in _removed(absorbed, after)
-                if span.priority > PRIORITY_RULE or _other_rule_value(span, kind)
+                if span.priority > PRIORITY_RULE or _other_rule_value(span, kind) or secret(span)
             )
             absorbed = after
         # An email or a secret also absorbs a value of its layer of another type that cuts it or
@@ -353,7 +375,7 @@ class Pseudonymizer:
             after = absorb_overlaps(glued, kind, only_when_cut=True, same_layer=True)
             gone = _removed(glued, after)
             removed.extend(gone)
-            inside.extend(span for span in gone if _other_rule_value(span, kind))
+            inside.extend(span for span in gone if _other_rule_value(span, kind) or secret(span))
             glued = after
         if removed:
             inside.extend(_replaced_inside(absorbed, glued, removed, set(inside)))
@@ -365,6 +387,11 @@ class Pseudonymizer:
         # A secret that covers other values wins over them, which would then be neither
         # propagated nor audited: they stay entities (slice 43).
         inside.extend(_inside_secrets(glued, resolved, set(inside)))
+        # A secret of the rules is found by its context, which a text that writes it again may
+        # lack: one that the resolution leaves out, inside an address that wins over it for
+        # instance, stays an entity too (slice 44).
+        excluded = set(resolved) | set(inside)
+        inside.extend(span for span in glued if secret(span) and span not in excluded)
         inside.sort(key=lambda span: (span.start, span.end))
         return resolved, inside
 
@@ -521,6 +548,21 @@ def _replaced_inside(
         for span in resolve_overlaps(merge_overlaps(before, _rule_number))
         if span not in kept and in_a_group(span)
     ]
+
+
+def _literal_bounds(spans: Iterable[Span]) -> "_Bounds":
+    """The literals among `spans`, merged where they overlap, to tell whether a range overlaps
+    one."""
+    merged: list[Span] = []
+    for span in sorted(
+        (span for span in spans if span.entity_type == LITERAL),
+        key=lambda span: (span.start, span.end),
+    ):
+        if merged and span.start < merged[-1].end:
+            merged[-1] = dataclasses.replace(merged[-1], end=max(merged[-1].end, span.end))
+        else:
+            merged.append(span)
+    return _Bounds(merged)
 
 
 def _inside_secrets(

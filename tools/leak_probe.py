@@ -814,6 +814,143 @@ def _candidates() -> tuple[Candidate, ...]:
             keys=("note", "Authorization"),
         ),
         Candidate(
+            "url-password-repeated",
+            "the password of a URL whose user holds an @, whose password holds a #, a / or a ?, "
+            "or whose run holds another @, alone or written again after the URL",
+            (
+                Form("user-email", "SMTP_URL=smtp://" + _USER_EMAIL + _PASSWORD + "@mail:587", _PW),
+                Form(
+                    "user-at-server", "postgres://app@myserver:" + _PASSWORD + "@db:5432/app", _PW
+                ),
+                Form(
+                    "user-email-dotted-host",
+                    _again(
+                        "smtp://" + _USER_EMAIL + _PASSWORD + "@mail.example.com:587", _PASSWORD
+                    ),
+                    _PW,
+                ),
+                Form("hash", _again(_url("https", _HASH, "db.example.com/api"), _HASH), _PW8),
+                Form("slash", _again(_url("https", _SLASH, "db.example.com/api"), _SLASH), _PW8),
+                Form(
+                    "question",
+                    _again(_url("https", _QUESTION, "db.example.com/a"), _QUESTION),
+                    _PW8,
+                ),
+                Form(
+                    "at-in-query",
+                    _again(
+                        _url("https", _PASSWORD, "db.example.com/i?to=ana.vidal@example.org"),
+                        _PASSWORD,
+                    ),
+                    _PW,
+                ),
+                Form(
+                    "at-in-path",
+                    _again(_url("https", _PASSWORD, "localhost/u/@ana"), _PASSWORD),
+                    _PW,
+                ),
+                # Found by the security review of slice 44.
+                Form(
+                    "hash-and-a-later-at",
+                    _again(
+                        _url("https", _HASH, "db.example.com/i?to=ana.vidal@example.org"), _HASH
+                    ),
+                    _PW8,
+                ),
+                Form(
+                    "second-url-of-a-list",
+                    _again(_AMQP + _PASSWORD + "@h1.example.org;" + _AMQP + _OTHER + "@h2", _OTHER),
+                    _OTHER_PW,
+                ),
+                Form(
+                    "address-after-a-port",
+                    "SMTP=smtp://relay:587,ana.vidal@vidal.example.org",
+                    ("vidal.example.org",),
+                ),
+                # Found by the second security review of slice 44.
+                Form(
+                    "list-without-a-user",
+                    _again(
+                        "redis://cache1.example.org;redis://app:" + _PASSWORD + "@h2", _PASSWORD
+                    ),
+                    _PW,
+                ),
+                Form(
+                    "address-after-a-list-separator",
+                    "See https://www.example.org;email:ana.vidal@vidal.example.org",
+                    ("vidal.example.org",),
+                ),
+                # Found by the fifth security review of slice 44.
+                Form(
+                    "address-after-the-host",
+                    _again(
+                        _url("postgres", _PASSWORD, "db.example.com,ana.vidal@example.org"),
+                        _PASSWORD,
+                    ),
+                    _PW,
+                ),
+                # Found by the third security review of slice 44.
+                Form(
+                    "address-after-a-word-of-another-script",
+                    "https://www.example.org"
+                    + chr(0x90AE)
+                    + chr(0x7BB1)
+                    + ":ana.vidal@vidal.example.org",
+                    ("vidal.example.org",),
+                ),
+                Form(
+                    "url-control",
+                    _again(_url("postgres", _PASSWORD, "db.example.com/app"), _PASSWORD),
+                    _PW,
+                    control=True,
+                ),
+                Form(
+                    "hash-localhost-control",
+                    _again(_url("https", _HASH, "localhost/api"), _HASH),
+                    _PW8,
+                    control=True,
+                ),
+                Form(
+                    "list-control",
+                    _again("amqp://guest@h1.example.org;" + _AMQP + _PASSWORD + "@h2", _PASSWORD),
+                    _PW,
+                    control=True,
+                ),
+                Form(
+                    "port-list-control",
+                    _again(
+                        "amqp://guest@h1.example.org:5672;" + _AMQP + _PASSWORD + "@h2", _PASSWORD
+                    ),
+                    _PW,
+                    control=True,
+                ),
+                Form(
+                    "digits-and-a-hyphen-control",
+                    _again(_url("postgres", "2024-Spring", "db.example.com/app"), "2024-Spring"),
+                    ("2024spring",),
+                    control=True,
+                ),
+                Form(
+                    "joined-list-control",
+                    _again("amqp://guest@h1.example.org_" + _AMQP + _PASSWORD + "@h2", _PASSWORD),
+                    _PW,
+                    control=True,
+                ),
+                Form(
+                    "smb-domain-control",
+                    _again("smb://CORP;ana:" + _PASSWORD + "@fs.example.org/share", _PASSWORD),
+                    _PW,
+                    control=True,
+                ),
+                Form(
+                    "query-key-control",
+                    _again("GET https://api.example.com/v1/items?api_key=" + _HEX + "&q=x", _HEX),
+                    _HEX_PW,
+                    control=True,
+                ),
+            ),
+        ),
+        Candidate(
             "secret-named-in-text",
             "a password, key or token after the name of its field in a text: a connection "
             "string, an environment line, YAML, INI, JSON text, a header, a query, a command",
@@ -899,6 +1036,19 @@ def _google() -> str:
 
 def _url(scheme: str, password: str, rest: str) -> str:
     return "DATABASE_URL=" + scheme + "://app:" + password + "@" + rest
+
+
+_USER_EMAIL = "ana.vidal" + "@" + "example.org:"
+_AMQP = "amqp://app:"
+_OTHER = "Xr4w" + "Nq8T" + "b2Hs"
+_OTHER_PW = ("xr4wnq8tb2hs",)
+# A password with a #, a / or a ? written unescaped, which a URL parser would cut.
+_HASH, _SLASH, _QUESTION = ("Zq7vPx3L" + mark + "m9Kd" for mark in "#/?")
+
+
+def _again(url: str, password: str) -> str:
+    """A URL, then its password alone on the next line, as an error message repeats it."""
+    return url + "\nAuthentication failed for password " + password + " (code 28P01)"
 
 
 def _basic() -> str:

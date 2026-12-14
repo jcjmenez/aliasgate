@@ -396,7 +396,10 @@ number written with `+` that does not start with a plus sign, national or after 
 Stripe, Google, Hugging Face and GitLab; JSON Web Tokens; PEM private keys; the password of a
 URL; the credentials of `Bearer` and `Basic` authorization; and a password, key or token under a
 name that names it). `URL` exists
-and is off by default, because URLs are often needed as they are. Card, IBAN and identity
+and is off by default, because URLs are often needed as they are. With `URL` enabled, a URL is
+replaced whole, and the values the rules or a dictionary find inside it are replaced where they
+are written again elsewhere in the request (a URL's password, a `?api_key=` value, the SSN of a
+`?ssn=` query). Card, IBAN and identity
 numbers are checked with their checksums, phone numbers with `phonenumbers`; numbers without an
 international prefix are read in the regions of `detection.rules.phone_regions` (`ES` and `US`
 by default). Amounts and dates are not replaced: the model needs them, and they rarely
@@ -451,14 +454,24 @@ The forms each rule recognises:
   replaced with them. Publishable Stripe keys (`pk_…`) are not secrets, and a GitLab personal
   access token with a custom prefix is not found.
 - **The password of a URL**, in any scheme (`postgres://app:<password>@localhost:5432/app`,
-  `redis://:<password>@cache:6379/0`): only the password is replaced, and the scheme, the user, the
+  `redis://:<password>@cache:6379/0`, `smtp://ana.vidal@example.org:<password>@mail:587`, a user
+  that holds an `@` included): only the password is replaced, and the scheme, the user, the
   host and the path stay. It runs to the last `@` before a space, a quote or an angle bracket, so a
   `#`, `&`, `/` or `@` written unescaped stays inside it, and a URL that also holds an `@` after its
-  host (`?to=ana@example.org`) has everything up to that `@` replaced. A port and a path after a
+  host (`?to=ana@example.org`) has everything up to that `@` replaced, and the password itself is
+  still replaced where it is written again, unless it holds an `@` itself followed by a `#`, `/`,
+  `?` or another character a host does not hold. Each URL of a list written without spaces
+  (`amqp://app:<password>@h1;amqp://app:<other>@h2`) has its own password replaced. A port and a path after a
   host (`http://localhost:3000/@alice`) are not a password. A password and the host after it are not
   taken for an email address, as they were before slice 42, unless the password holds an `@`, a `/`,
   a `?` or a `#`: then a host with a dot, and an address the URL holds after its host, are replaced
-  with the password as one value. A password is a secret even when it is a word or a default
+  with the password as one value, and the password alone is replaced where it is written again
+  (`Authentication failed for password …`). After a port, an address that follows a `,`, a `;` or
+  another separator (`smtp://relay:587,ana.vidal@example.org`) is replaced whole, and so is one
+  after an item of a list or a word written without a space
+  (`https://www.example.org;email:ana.vidal@example.org`). After a user that holds such a
+  character, the SMB form `smb://DOMAIN;user:<password>@fs.example.org` included, the password is
+  replaced with the host. A password is a secret even when it is a word or a default
   (`postgres`, `password`): like any detected value it is replaced wherever it appears in the
   request, and a request that also holds it where the gateway does not replace values, such as a
   schema property named `password`, fails with `500 leak_audit_failed`. Still sent as written: a

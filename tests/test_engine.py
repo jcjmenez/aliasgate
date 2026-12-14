@@ -644,8 +644,12 @@ def test_a_url_holding_a_dictionary_alias_and_an_email_is_replaced_whole() -> No
     engine = _with_url()
     batch = engine.pseudonymize([_URL_WITH_ALIAS])
     assert batch.texts == ("See [URL_1] now",)
+    # Since slice 44 (decision 3, approved by the maintainer) the values inside the URL are
+    # entities without an occurrence.
     assert [(entity.entity_type, entity.surface) for entity in batch.mapping.entities()] == [
-        ("URL", "https://crm.example.com/Globex/contacts?email=ana.lopez@example.org")
+        ("URL", "https://crm.example.com/Globex/contacts?email=ana.lopez@example.org"),
+        ("ORG", "Globex"),
+        ("EMAIL", "ana.lopez@example.org"),
     ]
     (spans,) = engine.analyze([_URL_WITH_ALIAS])
     assert [(span.entity_type, span.score, span.source, span.priority) for span in spans] == [
@@ -669,6 +673,255 @@ def test_a_placeholder_looking_text_inside_a_url_is_restored_byte_for_byte() -> 
         ("URL", "https://crm.example.com/[PERSON_1]")
     ]
     assert restore(batch.texts[0], batch.mapping) == text
+
+
+# A URL password written again after the URL (slice 44) -----------------------------------------
+
+# A synthetic password, assembled so that no URL with credentials is written in the source.
+_URL_PASSWORD = "Zq7v" + "Px3L" + "m9Kd"
+_AGAIN = "Authentication failed for password {} (code 28P01)"
+
+
+def _url_again(url: str, password: str, engine: Pseudonymizer | None = None) -> list[str]:
+    """The URL and the password written again, as the engine sends them; both restore."""
+    batch = (engine or Pseudonymizer([RuleDetector()])).pseudonymize([url, _AGAIN.format(password)])
+    assert _restored(batch) == [url, _AGAIN.format(password)]
+    assert all(password not in text for text in batch.texts)
+    return list(batch.texts)
+
+
+@pytest.mark.parametrize("mark", ["#", "/", "?"])
+def test_a_url_password_with_a_delimiter_is_replaced_where_it_is_written_again(mark: str) -> None:
+    password = "Zq7vPx3L" + mark + "m9Kd"
+    url = "https://app:" + password + "@db.example.com/api"
+    assert _url_again(url, password) == [
+        "https://app:[SECRET_1]/api",
+        _AGAIN.format("[SECRET_2]"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("rest", "expected"),
+    [
+        ("db.example.com/i?to=ana.vidal@example.org", "https://app:[SECRET_1]"),
+        ("localhost/u/@ana", "https://app:[SECRET_1]@ana"),
+    ],
+    ids=["query", "path"],
+)
+def test_a_url_password_before_a_later_at_is_replaced_where_it_is_written_again(
+    rest: str, expected: str
+) -> None:
+    url = "https://app:" + _URL_PASSWORD + "@" + rest
+    assert _url_again(url, _URL_PASSWORD) == [expected, _AGAIN.format("[SECRET_2]")]
+
+
+@pytest.mark.parametrize(
+    ("user", "host", "expected"),
+    [
+        ("ana.vidal@example.org", "mail:587", "smtp://[EMAIL_1]:[SECRET_1]@mail:587"),
+        (
+            "ana.vidal@example.org",
+            "mail.example.com:587",
+            "smtp://[EMAIL_1]:[SECRET_1]@mail.example.com:587",
+        ),
+        ("app@myserver", "localhost:5432", "smtp://app@myserver:[SECRET_1]@localhost:5432"),
+    ],
+)
+def test_a_url_password_after_a_user_with_an_at_is_replaced_where_it_is_written_again(
+    user: str, host: str, expected: str
+) -> None:
+    url = "smtp://" + user + ":" + _URL_PASSWORD + "@" + host
+    assert _url_again(url, _URL_PASSWORD) == [expected, _AGAIN.format("[SECRET_1]")]
+
+
+@pytest.mark.parametrize(
+    ("url", "value", "placeholder"),
+    [
+        ("https://app:" + _URL_PASSWORD + "@db.example.com/api", _URL_PASSWORD, "[SECRET_1]"),
+        (
+            "https://api.example.com/v1/items?api_key=" + "9f3c" * 10 + "&q=x",
+            "9f3c" * 10,
+            "[SECRET_1]",
+        ),
+        ("https://hr.example.com/employee?ssn=078051120&tab=1", "078051120", "[NATIONAL_ID_1]"),
+    ],
+    ids=["password", "query-key", "ssn"],
+)
+def test_with_url_enabled_a_value_inside_a_url_is_replaced_where_it_is_written_again(
+    url: str, value: str, placeholder: str
+) -> None:
+    assert _url_again(url, value, _with_url()) == ["[URL_1]", _AGAIN.format(placeholder)]
+
+
+_OTHER_PASSWORD = "Xr4w" + "Nq8T" + "b2Hs"
+
+
+@pytest.mark.parametrize(
+    ("url", "password"),
+    [
+        (
+            "amqp://guest@rabbit1.example.org;amqp://app:" + _URL_PASSWORD + "@h2.example.org",
+            _URL_PASSWORD,
+        ),
+        (
+            "amqp://guest@h1.example.org:5672;amqp://app:" + _URL_PASSWORD + "@h2.example.org:5672",
+            _URL_PASSWORD,
+        ),
+        (
+            "amqp://app:" + _URL_PASSWORD + "@h1.example.org;amqp://app:" + _OTHER_PASSWORD + "@h2",
+            _OTHER_PASSWORD,
+        ),
+        ("https://app:Zq7vPx3L#m9Kd@db.example.com/i?to=ana.vidal@example.org", "Zq7vPx3L#m9Kd"),
+        (
+            "amqp://guest@h1.example.org" + chr(0x548C) + "amqp://app:" + _URL_PASSWORD + "@h2",
+            _URL_PASSWORD,
+        ),
+        ("redis://cache1.example.org;redis://app:" + _URL_PASSWORD + "@cache2", _URL_PASSWORD),
+        ("postgres://app:2024-Spring@db.example.com/app", "2024-Spring"),
+        ("smb://CORP;ana:" + _URL_PASSWORD + "@fs.example.org/share", _URL_PASSWORD),
+        (
+            "postgres://app:" + _URL_PASSWORD + "@db.example.com,ana.vidal@example.org",
+            _URL_PASSWORD,
+        ),
+    ],
+    ids=[
+        "user-with-an-at-then-url",
+        "port-then-url",
+        "second-password",
+        "delimiter-and-a-later-at",
+        "joined-without-a-space",
+        "list-without-a-user",
+        "digits-and-a-hyphen",
+        "smb-domain-and-user",
+        "address-after-the-host",
+    ],
+)
+def test_a_password_of_a_url_list_or_with_a_later_at_is_replaced_where_it_is_written_again(
+    url: str, password: str
+) -> None:
+    texts = _url_again(url, password)
+    assert texts[1] != _AGAIN.format(password)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "smtp://relay@example.org:587,ana.vidal@vidal.example.org",
+        "https://www.example.org;email:ana.vidal@vidal.example.org",
+    ],
+    ids=["after-a-port", "after-a-list-separator"],
+)
+def test_an_address_after_a_port_or_a_list_separator_is_replaced_whole(text: str) -> None:
+    batch = Pseudonymizer([RuleDetector()]).pseudonymize([text])
+    assert "vidal.example.org" not in batch.texts[0]
+    assert _restored(batch) == [text]
+
+
+def test_a_secret_of_the_rules_that_a_winning_span_covers_stays_an_entity() -> None:
+    text = "password=Zq7vPx3Lm9Kd@db.example.com and the rest"
+    secret = Span(9, 21, "SECRET", 0.9, "rules", PRIORITY_RULE)
+    address = Span(9, 36, EMAIL, 1.0, "rules", PRIORITY_RULE)
+    engine = Pseudonymizer([_SpansOf({text: [secret, address]})])
+    batch = engine.pseudonymize([text, "Zq7vPx3Lm9Kd again"])
+    assert batch.texts == ("password=[EMAIL_1] and the rest", "[SECRET_1] again")
+    assert _restored(batch) == [text, "Zq7vPx3Lm9Kd again"]
+
+
+@pytest.mark.parametrize(
+    ("text", "engine"),
+    [
+        ('{"dsn": "postgres://app:[SECRET_1]@db.example.com/app"}', None),
+        ('password="postgres://app:[SECRET_1]@db/app"', None),
+        ("See https://app:[SECRET_1]@db.example.com/api", "url"),
+        # An escape elsewhere gives a decoded form, which finds the literal a second time.
+        ("postgres://app:[SECRET_1]@db.example.com/app caf" + chr(92) + "u00e9", None),
+    ],
+    ids=["url-password", "named-secret-holding-a-url", "url-enabled", "with-an-escape"],
+)
+def test_a_placeholder_already_in_a_value_is_no_entity_and_passes_the_audit(
+    text: str, engine: str | None
+) -> None:
+    # A client that keeps placeholders in its history (usage §7) sends them back: the value
+    # that holds one is no entity of its own, or the audit would find the placeholder.
+    pseudonymizer = _with_url() if engine == "url" else Pseudonymizer([RuleDetector()])
+    batch = pseudonymizer.pseudonymize(["DB password=" + _URL_PASSWORD, text])
+    assert all(
+        entity.entity_type == "LITERAL"
+        for entity in batch.mapping.entities()
+        if entity.surface == "[SECRET_1]"
+    )
+    audit = audit_outbound({"texts": list(batch.texts)}, batch.mapping, min_length=3)
+    assert audit.leaked_entities == 0
+
+
+def test_many_urls_in_one_run_give_one_long_reading() -> None:
+    # The reading to a run's last @ once per run: once per URL, each URL's reading would be an
+    # entity as long as the run, and recording them takes minutes.
+    engine = Pseudonymizer([RuleDetector()])
+    started = time.perf_counter()
+    batch = engine.pseudonymize(["a://b:" * 5_000 + "@h"])
+    assert time.perf_counter() - started < 15.0
+    assert batch.texts == ("a://b:[SECRET_1]@h",)
+    assert len(batch.mapping.entities()) == 1
+
+
+def test_many_secrets_found_by_their_name_are_resolved_in_linear_time() -> None:
+    # Building the set of kept spans once per secret, as a first version did, takes seconds here
+    # and minutes at a megabyte.
+    engine = Pseudonymizer([RuleDetector()])
+    started = time.perf_counter()
+    batch = engine.pseudonymize(["pwd=a1;" * 60_000])
+    assert time.perf_counter() - started < 15.0
+    assert batch.texts[0].count("[SECRET_1]") == 60_000
+
+
+def test_with_url_enabled_an_ml_span_inside_a_url_is_no_entity() -> None:
+    engine = Pseudonymizer(
+        [
+            WordListDetector({"Quintanova": "ORG"}, priority=PRIORITY_ML),
+            RuleDetector(enabled_types=DEFAULT_RULE_TYPES | {"URL"}),
+        ]
+    )
+    url = "https://crm.example.com/Quintanova/report"
+    batch = engine.pseudonymize([f"See {url} now"])
+    assert batch.texts == ("See [URL_1] now",)
+    assert [(entity.entity_type, entity.surface) for entity in batch.mapping.entities()] == [
+        ("URL", url)
+    ]
+
+
+class _SpansOf:
+    """A detector that reports the given spans for the given texts only."""
+
+    name = "by-text"
+
+    def __init__(self, spans: dict[str, list[Span]]) -> None:
+        self._spans = spans
+
+    def detect(self, text: str) -> list[Span]:
+        return self._spans.get(text, [])
+
+
+@pytest.mark.parametrize(
+    ("other", "merged"),
+    [
+        (Span(13, 23, "ORG", 1.0, "dictionary", PRIORITY_DICTIONARY), "[SECRET_1]"),
+        (Span(13, 31, EMAIL, 1.0, "rules", PRIORITY_RULE), "[SECRET_1]"),
+    ],
+    ids=["higher-layer", "same-layer"],
+)
+def test_a_secret_of_the_rules_that_an_absorption_lengthens_stays_an_entity(
+    other: Span, merged: str
+) -> None:
+    text = "password=Zq7vPx3Lm9Kd and the rest of it"
+    secret = Span(9, 21, "SECRET", 1.0, "rules", PRIORITY_RULE)
+    engine = Pseudonymizer([_SpansOf({text: [secret, other]})])
+    batch = engine.pseudonymize([text, "Zq7vPx3Lm9Kd again"])
+    assert batch.texts[1] == "[SECRET_2] again"
+    assert ("SECRET", "Zq7vPx3Lm9Kd") in [
+        (entity.entity_type, entity.surface) for entity in batch.mapping.entities()
+    ]
+    assert batch.texts[0].startswith("password=" + merged)
 
 
 def test_without_the_url_rule_overlapping_values_are_replaced_as_before() -> None:
@@ -2287,8 +2540,11 @@ def test_a_detected_url_keeps_its_encodings_and_restores_byte_for_byte() -> None
     url = "https://example.com/a%2Fb?c=50%25&amp;d=1&mail=ana.lopez%40example.org"
     batch = _with_url().pseudonymize([f"See {url} now"])
     assert batch.texts == ("See [URL_1] now",)
+    # Since slice 44 (decision 3, approved by the maintainer) the address inside the URL is an
+    # entity without an occurrence, with its decoded surface.
     assert [(entity.entity_type, entity.surface) for entity in batch.mapping.entities()] == [
-        ("URL", url)
+        ("URL", url),
+        ("EMAIL", "ana.lopez@example.org"),
     ]
     assert _restored(batch) == [f"See {url} now"]
 
