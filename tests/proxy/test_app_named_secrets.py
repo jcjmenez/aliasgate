@@ -26,6 +26,9 @@ PASSWORD_FRAGMENT = PASSWORD.casefold()
 # Forty hexadecimal digits, the shape of a Django REST framework token.
 HEX = "9f3c" * 10
 HEX_FRAGMENT = "9f3c9f3c9f3c"
+# Twenty letters, the shape of a credential written without a digit (slice 45).
+LETTERS = "AbCdEf" + "GhIjKlMnOpQrSt"
+LETTERS_FRAGMENT = LETTERS.casefold()
 
 
 @pytest.fixture
@@ -132,6 +135,49 @@ TEXTS = [
     ),
     ("query", "GET /v1/items?api_key=" + HEX + "&q=x", HEX_FRAGMENT, ("?api_key=",), HEX),
     ("xml", "<password>" + PASSWORD + "</password>", PASSWORD_FRAGMENT, ("<password>",), PASSWORD),
+    # Slice 45.
+    (
+        "xml-attributes",
+        '<password type="string">' + PASSWORD + "</password>",
+        PASSWORD_FRAGMENT,
+        ('<password type="string">',),
+        PASSWORD,
+    ),
+    (
+        "ws-security",
+        '<wsse:Password Type="#PasswordText">' + PASSWORD + "</wsse:Password>",
+        PASSWORD_FRAGMENT,
+        ('<wsse:Password Type="#PasswordText">',),
+        PASSWORD,
+    ),
+    (
+        "xml-cdata",
+        "<password><![CDATA[" + PASSWORD + "]]></password>",
+        PASSWORD_FRAGMENT,
+        ("<password><![CDATA[",),
+        PASSWORD,
+    ),
+    (
+        "app-settings",
+        '<add key="DbPassword" value="' + PASSWORD + '" />',
+        PASSWORD_FRAGMENT,
+        ('<add key="DbPassword" value="',),
+        PASSWORD,
+    ),
+    (
+        "xml-authorization",
+        '<add key="Authorization" value="Token ' + PASSWORD + '"/>\nIt fails with ' + PASSWORD,
+        PASSWORD_FRAGMENT,
+        ('<add key="Authorization" value="Token ', "It fails with "),
+        PASSWORD,
+    ),
+    (
+        "authorization-letters",
+        "Authorization: Token " + LETTERS,
+        LETTERS_FRAGMENT,
+        ("Authorization: Token ",),
+        LETTERS,
+    ),
 ]
 TEXT_IDS = [text[0] for text in TEXTS]
 
@@ -265,3 +311,21 @@ async def test_a_word_under_a_secret_key_is_replaced_wherever_it_appears(
     sent = upstream.calls.last.request.content
     assert not _reaches("admin", sent)
     assert "admin" in _answer(route, response)
+
+
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("value", ["Token " + LETTERS, LETTERS], ids=["after-a-scheme", "alone"])
+async def test_letters_under_an_authorization_key_do_not_reach_the_upstream(
+    make_client: ClientFactory, upstream: respx.MockRouter, route: str, value: str
+) -> None:
+    # Slice 45: letters after a scheme word count under a key, as slice 43 says, and 16 letters
+    # or more alone are a credential, not a scheme word.
+    arguments = {"url": "https://api.example.com/v1/items", "Authorization": value}
+    path, body = ROUTES[route]("Fetch the items.", "done", arguments)
+    async with make_client() as client:
+        response = await client.post(path, json=body)
+    assert response.status_code == 200
+    sent = upstream.calls.last.request.content
+    assert not _reaches(LETTERS_FRAGMENT, sent)
+    assert _holds(value.replace(LETTERS, "[SECRET_1]"), sent)
+    assert LETTERS in _answer(route, response)

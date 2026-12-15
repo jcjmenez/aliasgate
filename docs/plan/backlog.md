@@ -315,18 +315,36 @@ rule detector, the engine or the gateway with a mocked upstream):
   with an invisible character (`s\u200bsn`, or a soft hyphen), in full-width letters
   (`ｐａｓｓｗｏｒｄ`) or with a percent escape (`api%5Fkey`) names no SSN or secret, and the
   value under it is sent. Texts are read in those forms since slices 29, 31 and 33.
-- **An XML element with attributes** (`<password type="string">…</password>`, common in SOAP
-  and .NET configuration): slice 43 reads only `<name>value</name>`.
-- **Credentials of letters only after an `Authorization` scheme word, in every form.**
-  `_secret_value` reads a value of letters only after the scheme as the scheme word alone, so
+- **An XML element with attributes. Cut into
+  [slice 45](slice-45-named-secret-leftovers.md)** (2026-12-15), with a namespace prefix
+  (WS-Security's `<wsse:Password Type="…">`), a CDATA section, and an element named by a `key` or
+  `name` attribute (`<add key="DbPassword" value="…"/>`, `<property name="password">…</property>`).
+  Still open: a name and a value in sibling elements, a property list's
+  `<key>Password</key><string>…</string>`, Hadoop's `<property><name>fs.s3a.secret.key</name>
+  <value>…</value></property>` and `web.xml`'s `<param-name>` and `<param-value>`; Spring's
+  nested `<property name="password"><value>…</value></property>`; text mixed with CDATA or
+  several sections, a comment inside the element, an attribute value holding `>`, curly, doubled
+  (C# verbatim strings) or missing quotes around an attribute value (found by the security
+  review of slice 45).
+- **Credentials of letters only after an `Authorization` scheme word, in every form. Cut into
+  [slice 45](slice-45-named-secret-leftovers.md)** (2026-12-15): replaced quoted and under a
+  key at any length, unquoted from 16 letters, and 16 letters alone; an unquoted credential of
+  fewer letters is still sent.
+  `_secret_value` read a value of letters only after the scheme as the scheme word alone, so
   `Authorization: Token AbCdEfGhIjKlMnOpQrSt` in a text, `"Authorization": "Token …"` quoted,
-  and `{"Authorization": "Token …"}` in tool-call arguments are all sent (the last through the
+  and `{"Authorization": "Token …"}` in tool-call arguments were all sent (the last through the
   gateway, HTTP 200), at any length. Slice 43 says that a quoted value counts as written
   (decision 2) and that under a key a value of letters only counts, so the code and the slice
-  disagree in both places. Replaced anyway: a `Bearer` credential of 16
+  disagreed in both places. Replaced anyway: a `Bearer` credential of 16
   characters or more and a `Basic` one that decodes, by slice 42's rules. A number after the
   scheme is replaced quoted or under a key, and sent unquoted in a text, as slice 43's rule for
   unquoted values says (`Authorization: Token 123456789012`).
+- **Still open after slice 45** (found by its security reviews): Azure's
+  `Authorization: SharedAccessSignature sr=…&sig=…&se=…` unquoted in a text sends the signature,
+  which follows a `&`; an `Authorization` value whose first word holds a digit and is no known
+  scheme, followed by 15 letters or fewer (`OAuth2 AbCdEfGh`), sends the letters; a line break
+  after the scheme word makes the whole value one entity, so the credential written again
+  elsewhere is sent.
 
 ## 10. Request fields forwarded unchanged
 

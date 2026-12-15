@@ -98,9 +98,21 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    name outside the list (`pass`,
    `auth`, `credentials`, `githubToken`, `password1`, Spanish names), Ruby's `=>` and Go's `:=`,
    the values of a tool schema, `Bearer` credentials shorter than 16 characters without an
-   `Authorization` name, credentials of letters only after an `Authorization` scheme word, in a
-   text or under a key (`Token AbCdEfGhIjKlMnOp`; slice 43 meant to replace them quoted or under
-   a key, [backlog](plan/backlog.md) §9), `Basic` credentials holding a control character or written in a charset other
+   `Authorization` name, credentials of fewer than 16 letters unquoted in a text after an
+   `Authorization` scheme word (`Authorization: Token AbCdEfGh`; quoted, under a key or of 16
+   letters or more they are replaced since slice 45), and a value of letters with `_`, `-` or
+   `.` there, a password in XML that the rules do not read (a nested `<value>` element, a name
+   and a value in sibling elements: a property list's `<key>Password</key><string>…</string>`,
+   Hadoop's `<name>…</name><value>…</value>`, `web.xml`'s `<param-name>` and `<param-value>`;
+   text mixed with a CDATA section or several sections, a comment inside the element, an
+   attribute value holding `>`, curly, doubled or missing quotes around an attribute value, an
+   element with an empty or placeholder `value` attribute and a content, an end tag in another
+   case than its start tag, a `<param>` of several words, the content of an element named only
+   by XAML's `x:Name`), an `Authorization` value whose first
+   word holds a digit and is no known scheme, followed by 15 letters or fewer
+   (`OAuth2 AbCdEfGh`; the first word is replaced), and the credential of an `Authorization`
+   value with a line break after its scheme word, written again elsewhere (the value is
+   replaced whole where it stands), `Basic` credentials holding a control character or written in a charset other
    than UTF-8 and Windows-1252 (a password in Shift_JIS or GBK), a URL password with a space, a
    quote or an angle bracket inside it or one that starts with digits followed by `/`, `?` or `#`
    (read as a port: `postgres://app:2024#Spring@localhost/app`), one that starts with `//` (read as
