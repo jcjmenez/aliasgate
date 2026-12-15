@@ -433,8 +433,10 @@ def test_detect_is_deterministic() -> None:
         ("SECRET", "Authorization: Token " * 15_000),
         ("SECRET", "<password>a" * 30_000),
         # Slice 45: XML start tags, attributes and CDATA sections that never close.
-        ("SECRET", "<password><![CDATA[" * 30_000),
-        ("SECRET", "<password><![CDATA[" * 30_000 + "]]></password>"),
+        # Sized so that finding the end of a CDATA section again from each opening, which is
+        # quadratic, takes about 50 s locally (found by the mutation check).
+        ("SECRET", "<password><![CDATA[" * 100_000),
+        ("SECRET", "<password><![CDATA[" * 100_000 + "]]></password>"),
         ("SECRET", "<password><![CDATA[a]]>" * 30_000),
         ("SECRET", "<password a" * 30_000),
         ("SECRET", '<add key="password" value="' * 30_000),
@@ -2716,6 +2718,11 @@ def test_a_cdata_section_gives_a_value_with_markup_characters() -> None:
         "<password><![CDATA[" + _PASSWORD + "]]>",
         "<passwordPolicy>" + _PASSWORD + "</passwordPolicy>",
         '<add name="Default" connectionString="Server=db"/>',
+        # An empty element has no content, and an element's own name is the one its value is
+        # checked against (found by the mutation check).
+        "<password/>" + _PASSWORD + "</password>",
+        '<authorization name="password">Bearer</authorization>',
+        '<DbPassword name="api_key">dbpassword</DbPassword>',
         # A documentation comment describes the parameter it names (found while specifying:
         # 24 spans in .NET's IntelliSense files).
         '/// <param name="token">The token to trigger shutdown.</param>',
@@ -2938,3 +2945,22 @@ def test_a_placeholder_first_word_is_no_credential_and_what_follows_is_a_scheme_
 )
 def test_a_param_whose_content_holds_several_words_is_a_description(text: str) -> None:
     assert _found(DETECTOR, text, "SECRET") == []
+
+
+# --- Found by the mutation check of slice 45 ----------------------------------------------------
+
+
+def test_a_first_word_of_fewer_than_sixteen_letters_is_a_scheme_word() -> None:
+    word = _LETTERS[:15]
+    assert _found(DETECTOR, "Authorization: " + word + " " + _HEX, "SECRET") == [_HEX]
+    assert _found(DETECTOR, '{"Authorization": "' + word + " " + _HEX + '"}', "SECRET") == [_HEX]
+    # So what follows it is credentials after a scheme word, letters only included.
+    short = "AbCd" + "EfGh"
+    assert _found(DETECTOR, '{"Authorization": "' + word + " " + short + '"}', "SECRET") == [short]
+
+
+@pytest.mark.parametrize("name", ["password", "DB_PASSWORD", "api_key"])
+def test_sixteen_letters_unquoted_under_another_name_stay(name: str) -> None:
+    # Only an Authorization name makes 16 letters a credential; elsewhere slice 43's decision 2
+    # holds: an unquoted value of letters reads as code or prose.
+    assert _found(DETECTOR, name + "=" + _LETTERS, "SECRET") == []

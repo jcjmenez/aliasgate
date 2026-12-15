@@ -144,6 +144,26 @@ No blocker. Fixed without a decision, as the existing contracts say:
 Not changed: an end tag in another case than its start tag (`<PASSWORD>…</password>`, not XML)
 is not read, as on `main`.
 
+## Found by the mutation check (2026-12-15)
+
+`tools/mutants.py` with the 32 mutants of "Mutation" against `tests/detectors/test_rules.py` and
+`tests/proxy/test_app_named_secrets.py`: 26 killed at first. The survivors, and what killed them:
+- `_LETTERS_CREDENTIAL` at 15: a first word of 15 letters is still dropped as a scheme word by
+  `_secret_value`, so only what follows it changed. Killed by
+  `test_a_first_word_of_fewer_than_sixteen_letters_is_a_scheme_word`.
+- The 16-letter check of `_unquoted_value` applied to every name: killed by
+  `test_sixteen_letters_unquoted_under_another_name_stay`.
+- The empty-element check removed, and an attribute's naming overriding the element's own name:
+  killed by three cases added to `test_an_xml_element_without_a_secret_gives_nothing`.
+- The CDATA end found again from every opening (quadratic): the two CDATA inputs of the
+  linear-time test grow from 30,000 to 100,000 openings (0.3 s, against about 50 s with the
+  mutant).
+- **Equivalent**: removing `cdata_end == len(text)` from the skip of an unclosed section. With no
+  `]]>` left, the end tag is looked for past the end of the text, which fails, so the section is
+  skipped anyway.
+
+31 of 32 killed; the one left is equivalent.
+
 ## Found while specifying (2026-12-15, synthetic data)
 
 **Rules.** On `main`, `RuleDetector.detect` found nothing in `<password type="string">…`,
@@ -338,6 +358,9 @@ None. No existing test fails on the prototype, at 2,000 examples for the propert
   CDATA or not) and `test_any_value_attribute_under_a_naming_attribute_is_one_secret`.
 - `test_adversarial_input_is_scanned_in_linear_time` gains the inputs of "Timing" and an
   `Authorization: Token` followed by 400,000 letters.
+- After the mutation check: `test_a_first_word_of_fewer_than_sixteen_letters_is_a_scheme_word`,
+  `test_sixteen_letters_unquoted_under_another_name_stay`, three cases of
+  `test_an_xml_element_without_a_secret_gives_nothing`, and larger CDATA timing inputs.
 - After the security review: `XML_NAMED` gains the Android manifest, XAML and Struts 2 forms;
   `test_an_xml_authorization_value_gives_its_credentials_without_the_scheme`,
   `test_a_long_scheme_word_that_is_known_stays`, `test_a_known_scheme_alone_is_not_a_credential`,
@@ -377,7 +400,8 @@ None. No existing test fails on the prototype, at 2,000 examples for the propert
 - [ ] Every other candidate's counts and the six evaluation reports are identical to `main`'s.
 - [ ] No existing expectation changes.
 - [ ] The adversarial inputs run in linear time.
-- [ ] The mutation checks are done and recorded in the pull request.
+- [ ] The mutation checks are done and recorded in the pull request (31 of 32 killed, one
+      equivalent).
 - [ ] Architecture, threat model, usage, backlog, plan README, README and CHANGELOG are updated
       in the same pull request.
 - [ ] Definition of done in `docs/plan/README.md` is met.
