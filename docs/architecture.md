@@ -210,7 +210,7 @@ brace never closed is read as unquoted after it. In XML (slice 45), an element w
 name names a secret, whatever its attributes and namespace prefix (`<wsse:Password Type="…">`),
 or whose `key` or `name` attribute names one (`<add key="DbPassword" value="…"/>`,
 `<property name="password">…</property>`, also with a prefix: `android:name`, but not XAML's
-`x:Name`, which names a control), gives its `value`
+`x:Name`, which names a control; an unprefixed `Name` is read), gives its `value`
 attribute, or else its content up to the end tag: text up to the next `<`, or one CDATA section;
 the content of a `param` or `typeparam` of several words is a documentation comment's
 description and is not read. Under an `Authorization` name such a value gives its credentials,

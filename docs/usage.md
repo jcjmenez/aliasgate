@@ -498,7 +498,7 @@ The forms each rule recognises:
   `<password><![CDATA[…]]></password>`), and an element whose `key` or `name` attribute names one
   (`<add key="DbPassword" value="…"/>`, `<property name="password" value="…"/>`,
   `<entry key="db.password">…</entry>`, also with a prefix: `android:name`; not XAML's
-  `x:Name`, which names a control), but not the
+  `x:Name`, which names a control, though an unprefixed `Name` is read), but not the
   description of a documentation comment (`/// <param name="password">The password to
   use.</param>`, a `<param>` of several words). An unquoted value counts only when
   it holds a digit or a symbol, so

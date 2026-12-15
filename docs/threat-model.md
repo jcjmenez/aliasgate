@@ -107,7 +107,8 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    text mixed with a CDATA section or several sections, a comment inside the element, an
    attribute value holding `>`, curly, doubled or missing quotes around an attribute value, an
    element with an empty or placeholder `value` attribute and a content, an end tag in another
-   case than its start tag, a `<param>` of several words), an `Authorization` value whose first
+   case than its start tag, a `<param>` of several words, the content of an element named only
+   by XAML's `x:Name`), an `Authorization` value whose first
    word holds a digit and is no known scheme, followed by 15 letters or fewer
    (`OAuth2 AbCdEfGh`; the first word is replaced), and the credential of an `Authorization`
    value with a line break after its scheme word, written again elsewhere (the value is

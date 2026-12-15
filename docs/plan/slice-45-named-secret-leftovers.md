@@ -170,6 +170,11 @@ and a line break after the scheme word of a quoted, keyed or XML value (the valu
 whole where it stands, and the credential written again elsewhere is sent, as for keys on
 `main`).
 
+A third review of the last delta found no blocker. Fixed from it: a test case that pinned a
+password under `x:Name` as sent is a label now, and residual risk 1 lists the content of an
+element named only by `x:Name`; usage and architecture say an unprefixed `Name` is still read
+(decision 7's labels).
+
 ## Found by the mutation check (2026-12-15)
 
 `tools/mutants.py` with the 32 mutants of "Mutation" against `tests/detectors/test_rules.py` and
