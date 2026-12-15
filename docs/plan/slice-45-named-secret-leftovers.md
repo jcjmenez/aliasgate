@@ -151,6 +151,18 @@ value.
   `OAuth`, `PrivateToken`, `SCRAM-SHA-1`, `SCRAM-SHA-256` and `vapid`. The longest of letters
   only is `PrivateToken`, 12 letters.
 
+## Decisions made while implementing
+
+None changes a decision taken with the maintainer or made while writing this spec. Recorded for
+the pull request:
+
+- **More tests than listed**: `test_a_value_attribute_of_a_param_element_is_read` (the
+  documentation check leaves the `value` attribute read), the documentation comments in
+  `test_an_xml_element_without_a_secret_gives_nothing`, and the timing inputs of an empty start
+  tag run, a run of spaces after a start tag and a run of names in one.
+- **The properties assume a value that holds no secret of its own**: a value such as `token: x`
+  inside an element is a field of its own, read by slice 43's scan, and gives that secret too.
+
 ## Dependencies to add
 
 None.

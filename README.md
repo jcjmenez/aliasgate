@@ -130,7 +130,7 @@ regulation. Read the [threat model](https://github.com/jcjmenez/aliasgate/blob/m
 | 42 | Keys of common providers, passwords in URLs and Authorization credentials | done |
 | 43 | A password, a key or a token under a name that names it | done |
 | 44 | A URL password written again after the URL | done |
-| 45 | A named secret in XML with attributes, and credentials of letters only after an `Authorization` name | planned |
+| 45 | A named secret in XML with attributes, and credentials of letters only after an `Authorization` name | done |
 
 ## Development
 

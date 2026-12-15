@@ -492,16 +492,22 @@ The forms each rule recognises:
   `adminPassword`, `x-api-key`, `clientSecret`). In a text, the value after such a name and `=` or
   `:` is replaced: a connection string (`Password=…;`, `Pwd={…};`), an environment file
   (`DB_PASSWORD=…`), YAML, INI, a JSON text (`"password": "…"`), a header (`X-API-Key: …`), a query
-  (`?api_key=…`), an option (`--password=…`), code (`password="…"`) and XML
-  (`<password>…</password>`). An unquoted value counts only when it holds a digit or a symbol, so
+  (`?api_key=…`), an option (`--password=…`), code (`password="…"`) and XML: an element so
+  named, with or without attributes, a namespace prefix or a CDATA section
+  (`<password>…</password>`, `<wsse:Password Type="…">…</wsse:Password>`,
+  `<password><![CDATA[…]]></password>`), and an element whose `key` or `name` attribute names one
+  (`<add key="DbPassword" value="…"/>`, `<property name="password" value="…"/>`,
+  `<entry key="db.password">…</entry>`), but not the description of a documentation comment
+  (`/// <param name="password">The password to use.</param>`). An unquoted value counts only when
+  it holds a digit or a symbol, so
   `token: str` or `password: The password to use` in code and documentation stay. As the value of
   an object key that names one, in tool-call arguments, tool inputs, input examples and metadata,
   the whole value is replaced (`{"client_secret": "…"}`). The name stays; after `Authorization`
   only the credentials after the scheme word are replaced (`Authorization: Token <token>`, also a
-  short `Bearer` one), except credentials of letters only, which are sent in a text and under a
-  key alike unless the `Bearer` (16 characters or more) or `Basic` rule above finds them, and a
-  number unquoted in a text; a first word with a digit and no scheme before it is replaced too
-  (`Authorization: <credential> user=app`). A connection string written in code or in Markdown
+  short `Bearer` one), letters only included when quoted or under a key, and from 16 letters
+  unquoted in a text; fewer letters, and a number, unquoted in a text are sent. A first word with
+  a digit and no scheme before it is replaced too (`Authorization: <credential> user=app`), and
+  so is a word of 16 letters or more, which no scheme word is as long as. A connection string written in code or in Markdown
   is read too (`"…;PWD={Zq7v;Px3L}"`, `` `…;Pwd={…}` ``), but not a format field
   (`f"token: {token_name}"`); one whose variable holds a digit (`f"token={tok1}"`) is replaced.
   Not replaced: a placeholder (`${DB_PASSWORD}`, `<password>`, `***`, `hf_...`, `null`), a value

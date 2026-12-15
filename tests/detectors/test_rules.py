@@ -432,6 +432,18 @@ def test_detect_is_deterministic() -> None:
         ("SECRET", ("password=" + "'" * 3) * 25_000),
         ("SECRET", "Authorization: Token " * 15_000),
         ("SECRET", "<password>a" * 30_000),
+        # Slice 45: XML start tags, attributes and CDATA sections that never close.
+        ("SECRET", "<password><![CDATA[" * 30_000),
+        ("SECRET", "<password><![CDATA[" * 30_000 + "]]></password>"),
+        ("SECRET", "<password><![CDATA[a]]>" * 30_000),
+        ("SECRET", "<password a" * 30_000),
+        ("SECRET", '<add key="password" value="' * 30_000),
+        ("SECRET", "<add" + " a='\"" * 60_000 + ">"),
+        ("SECRET", "<add" + " a" * 200_000 + ">"),
+        ("SECRET", "<a:b:c" * 60_000),
+        ("SECRET", "<password>a</password " * 40_000),
+        ("SECRET", "<password>" + " " * 400_000),
+        ("SECRET", "Authorization: Token " + "A" * 400_000),
         ("SECRET", "token: a1 " * 30_000),
         ("SECRET", "token=***" + ":token=***" * 60_000),
         # Braced values that share one closing brace (found by the second security review).
@@ -2636,3 +2648,240 @@ def test_a_value_on_several_lines_with_an_ellipsis_is_a_secret_under_a_key() -> 
     value = _PASSWORD + "\nrotate soon..."
     assert _keyed(DETECTOR, value, "secret", "SECRET") == [value]
     assert _keyed(DETECTOR, "rotate soon...", "secret", "SECRET") == []
+
+
+# --- Slice 45: XML elements with attributes, a prefix, CDATA or a naming attribute, and ----------
+# --- credentials of letters only after an Authorization name -------------------------------------
+
+# Twenty letters, the shape of a credential written without a digit.
+_LETTERS = "AbCdEf" + "GhIjKlMnOpQrSt"
+_WSSE_TYPE = (
+    "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0"
+    "#PasswordText"
+)
+
+XML_NAMED = [
+    '<password type="string">' + _PASSWORD + "</password>",
+    "<password type='string' encrypted=\"no\">" + _PASSWORD + "</password>",
+    "<ns:password>" + _PASSWORD + "</ns:password>",
+    '<wsse:Password Type="' + _WSSE_TYPE + '">' + _PASSWORD + "</wsse:Password>",
+    '<password\n    type="string">\n  ' + _PASSWORD + "\n</password>",
+    "<Password>" + _PASSWORD + "</Password >",
+    "<ns:token>" + _PASSWORD + "</ns:token>",
+    "<password><![CDATA[" + _PASSWORD + "]]></password>",
+    "<password>\n  <![CDATA[" + _PASSWORD + "]]>\n</password>",
+    '<add key="DbPassword" value="' + _PASSWORD + '" />',
+    "<add key='Password' value='" + _PASSWORD + "'/>",
+    '<add value="' + _PASSWORD + '" key="DbPassword"/>',
+    '<add KEY="DbPassword" VALUE="' + _PASSWORD + '"/>',
+    '<property name="password" value="' + _PASSWORD + '"/>',
+    '<property name="spring.datasource.password">' + _PASSWORD + "</property>",
+    '<entry key="db.password">' + _PASSWORD + "</entry>",
+    '<entry key="db.password"><![CDATA[' + _PASSWORD + "]]></entry>",
+    '<Parameter name="password" value="' + _PASSWORD + '" override="false"/>',
+    '<input type="password" name="password" value="' + _PASSWORD + '">',
+    '<password value="' + _PASSWORD + '"/>',
+]
+
+
+@pytest.mark.parametrize("text", XML_NAMED)
+def test_an_xml_element_named_for_a_secret_gives_its_value(text: str) -> None:
+    assert _found(DETECTOR, text, "SECRET") == [_PASSWORD]
+
+
+def test_a_cdata_section_gives_a_value_with_markup_characters() -> None:
+    value = "Zq7v<Px3L&m9Kd>"
+    assert _found(DETECTOR, "<password><![CDATA[" + value + "]]></password>", "SECRET") == [value]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '<add key="PasswordMinLength" value="8"/>',
+        '<add key="RequirePassword" value="true"/>',
+        '<add key="Password" value=""/>',
+        '<add key="Password" value="${DB_PASSWORD}"/>',
+        '<add key="password" value="password"/>',
+        '<add key="ApiKeyHeader" value="X-Api-Key"/>',
+        '<property name="password"/>',
+        "<password/>",
+        '<password type="string"/>',
+        '<input type="password" name="password">',
+        "<password>" + _PASSWORD,
+        "<password>" + _PASSWORD + "</passwd>",
+        "<a:password>" + _PASSWORD + "</b:password>",
+        "<password><![CDATA[" + _PASSWORD,
+        "<password><![CDATA[" + _PASSWORD + "]]>",
+        "<passwordPolicy>" + _PASSWORD + "</passwordPolicy>",
+        '<add name="Default" connectionString="Server=db"/>',
+        # A documentation comment describes the parameter it names (found while specifying:
+        # 24 spans in .NET's IntelliSense files).
+        '/// <param name="token">The token to trigger shutdown.</param>',
+        '<typeparam name="TSecret">The type of the secret.</typeparam>',
+        "<PARAM name='password'>A password of 8 characters or more.</PARAM>",
+    ],
+)
+def test_an_xml_element_without_a_secret_gives_nothing(text: str) -> None:
+    assert _found(DETECTOR, text, "SECRET") == []
+
+
+def test_a_value_attribute_of_a_param_element_is_read() -> None:
+    # An HTML `<param>` of an `<object>` holds its value in an attribute, not a description.
+    text = '<param name="password" value="' + _PASSWORD + '">'
+    assert _found(DETECTOR, text, "SECRET") == [_PASSWORD]
+
+
+def test_only_the_last_cdata_section_opened_before_its_end_is_read() -> None:
+    # Linear: every section opened before one end shares it, and only the last one is read.
+    text = "<password><![CDATA[a<password><![CDATA[" + _PASSWORD + "]]></password>"
+    assert _found(DETECTOR, text, "SECRET") == [_PASSWORD]
+
+
+@pytest.mark.parametrize("scheme", ["Token", "ApiKey", "Bearer", "Digest-Auth"])
+@pytest.mark.parametrize("credential", ["AbCd" + "EfGh", _LETTERS])
+def test_letters_after_a_scheme_are_a_credential_quoted_and_under_a_key(
+    scheme: str, credential: str
+) -> None:
+    # Slice 43 says so (decision 2: a quoted value counts as written; under a key, letters only
+    # count); the code dropped them as a scheme word alone.
+    value = scheme + " " + credential
+    assert _found(DETECTOR, '{"Authorization": "' + value + '"}', "SECRET") == [credential]
+    assert _keyed(DETECTOR, value, "Authorization", "SECRET") == [credential]
+    assert _keyed(DETECTOR, value, "proxy_authorization", "SECRET") == [credential]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Authorization: Token " + _LETTERS,
+        "authorization: token " + _LETTERS + ".",
+        "Proxy-Authorization: ApiKey " + _LETTERS,
+        "| Authorization: Token " + _LETTERS + " | 401 |",
+        "curl -H 'Authorization: Token " + _LETTERS + "' https://api.example.com/v1",
+        "Authorization: Token " + _LETTERS[:16],
+    ],
+)
+def test_sixteen_letters_after_a_scheme_are_a_credential_unquoted(text: str) -> None:
+    # Decision 2 of this slice: 16 letters, as slice 42 asks of `Bearer` credentials.
+    credential = _LETTERS[:16] if text.endswith(_LETTERS[:16]) else _LETTERS
+    assert _found(DETECTOR, text, "SECRET") == [credential]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Authorization: Token " + _LETTERS[:15],
+        "Authorization: Bearer tokens are sent in a header.",
+        "Authorization: Basic authentication is not enough.",
+        "Authorization: Token abc_def-ghi.jklmnop",
+    ],
+)
+def test_fewer_than_sixteen_letters_after_a_scheme_stay_unquoted(text: str) -> None:
+    # Decision 2 of slice 43 still holds below 16 letters, and for values of letters, `_`, `-`
+    # and `.`.
+    assert _found(DETECTOR, text, "SECRET") == []
+
+
+@pytest.mark.parametrize(
+    ("text", "credential"),
+    [
+        ('{"Authorization": "' + _LETTERS + '"}', _LETTERS),
+        ('{"Authorization": "' + _LETTERS[:16] + '"}', _LETTERS[:16]),
+        ("Authorization: " + _LETTERS, _LETTERS),
+        ("Authorization: " + _LETTERS + "\nnext", _LETTERS),
+        ("Authorization: " + _LETTERS + " expired", _LETTERS),
+        ('{"Authorization": "' + _LETTERS + ' expired"}', _LETTERS),
+        ('<add key="Authorization" value=\'' + _LETTERS + "'/>", _LETTERS),
+    ],
+)
+def test_sixteen_letters_alone_after_an_authorization_name_are_a_credential(
+    text: str, credential: str
+) -> None:
+    assert _found(DETECTOR, text, "SECRET") == [credential]
+
+
+@pytest.mark.parametrize(
+    "value", ["PrivateToken", "SharedKeyLite", "Negotiate", "Bearer", _LETTERS[:15]]
+)
+def test_fewer_than_sixteen_letters_alone_are_a_scheme_word(value: str) -> None:
+    assert _found(DETECTOR, '{"Authorization": "' + value + '"}', "SECRET") == []
+    assert _found(DETECTOR, "Authorization: " + value, "SECRET") == []
+    assert _keyed(DETECTOR, value, "Authorization", "SECRET") == []
+
+
+@pytest.mark.parametrize(
+    "key", ["Authorization", "authorization", "Proxy-Authorization", "proxy_authorization"]
+)
+def test_sixteen_letters_alone_under_an_authorization_key_are_a_credential(key: str) -> None:
+    assert _keyed(DETECTOR, _LETTERS, key, "SECRET") == [_LETTERS]
+    assert _keyed(DETECTOR, _LETTERS + " expired", key, "SECRET") == [_LETTERS]
+
+
+_SCHEMES = st.sampled_from(["Token", "ApiKey", "Bearer", "Basic", "Digest-Auth", "SSWS"])
+
+
+def _credential_letters(value: str) -> bool:
+    return _placeholder_free(value) and value.casefold() != "authorization"
+
+
+@given(_SCHEMES, st.text(st.sampled_from(string.ascii_letters), min_size=1, max_size=40))
+def test_any_letters_after_a_scheme_are_one_secret_quoted_and_under_a_key(
+    scheme: str, letters: str
+) -> None:
+    assume(_credential_letters(letters))
+    prefix = '{"Authorization": "' + scheme + " "
+    text = prefix + letters + '"}'
+    assert _only_secret(text, len(prefix), len(prefix) + len(letters))
+    assert _keyed(DETECTOR, scheme + " " + letters, "Authorization", "SECRET") == [letters]
+
+
+@given(
+    st.one_of(st.just(""), _SCHEMES.map(lambda scheme: scheme + " ")),
+    st.text(st.sampled_from(string.ascii_letters), min_size=16, max_size=40),
+    st.sampled_from(["", "\n", " | 401", ". Retry."]),
+)
+def test_any_sixteen_letters_after_an_authorization_name_are_one_secret(
+    scheme: str, letters: str, after: str
+) -> None:
+    assume(_credential_letters(letters))
+    prefix = "Authorization: " + scheme
+    text = prefix + letters + after
+    assert _only_secret(text, len(prefix), len(prefix) + len(letters))
+
+
+# What an XML value may hold, written as is: no markup and no placeholder.
+_XML_TEXT = st.text(st.characters(codec="utf-8", exclude_characters="<>&\"'"), min_size=1)
+
+
+@given(
+    _XML_TEXT,
+    st.sampled_from(["", "ns:", "wsse:"]),
+    st.sampled_from(["", ' type="string"', " a='1' b=\"2\"", "\n  Type='x'"]),
+    st.sampled_from(["password", "Password", "token", "apiKey"]),
+    st.booleans(),
+)
+def test_any_value_of_an_xml_element_named_for_a_secret_is_one_secret(
+    value: str, prefix: str, attributes: str, name: str, cdata: bool
+) -> None:
+    assume(_placeholder_free(value) and value.casefold() != name.casefold())
+    # A value that holds a field of its own (`token: x`) gives that secret too.
+    assume(_secret_offsets(value) == [])
+    opening = "<" + prefix + name + attributes + ">" + ("<![CDATA[" if cdata else "")
+    closing = ("]]>" if cdata else "") + "</" + prefix + name + ">"
+    text = opening + value + closing
+    assert _only_secret(text, len(opening), len(opening) + len(value))
+
+
+@given(
+    _XML_TEXT,
+    st.sampled_from(['<add key="{}" value="', "<property name='{}' value='"]),
+    st.sampled_from(["DbPassword", "password", "spring.datasource.password", "API_KEY"]),
+)
+def test_any_value_attribute_under_a_naming_attribute_is_one_secret(
+    value: str, template: str, name: str
+) -> None:
+    assume(_placeholder_free(value) and value.casefold() != name.casefold())
+    assume(_secret_offsets(value) == [])
+    opening = template.format(name)
+    text = opening + value + opening[-1] + "/>"
+    assert _only_secret(text, len(opening), len(opening) + len(value))

@@ -576,10 +576,32 @@ def _parsed_password_end(text: str, start: int, limit: int) -> int:
 _FIELD: Final = re.compile(
     r"(?<![A-Za-z0-9_.-])-{0,2}([A-Za-z_][A-Za-z0-9_.-]*)[\"']?[ \t]*[=:][ \t]*"
 )
-_XML_FIELD: Final = re.compile(r"<([A-Za-z_][A-Za-z0-9_.-]*)>([^<]*)</\1>")
+# An XML start tag (slice 45): its qualified name (group 1), with an optional namespace prefix,
+# its local name (group 2) and its attributes (group 3). Group 4 is the `/` of an empty element.
+_XML_START: Final = re.compile(
+    r"<((?:[A-Za-z_][A-Za-z0-9_.-]*:)?([A-Za-z_][A-Za-z0-9_.-]*))(\s[^<>]*?)?(/?)>"
+)
+# An attribute after a space, its name (group 1) and its quoted value (group 2 or 3).
+_XML_ATTRIBUTE: Final = re.compile(
+    r"""\s([A-Za-z_][A-Za-z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')"""
+)
+# The attributes that name the value of an element (`<add key="…" value="…"/>`,
+# `<property name="…">…</property>`), and the one that holds it.
+_XML_NAMING: Final = frozenset({"key", "name"})
+_XML_VALUE: Final = "value"
+# The elements of C# and Visual Basic documentation comments, whose content describes the
+# parameter it names (`<param name="token">The token to use.</param>`).
+_XML_DOCUMENTATION: Final = frozenset({"param", "typeparam"})
+_XML_END: Final = re.compile(r"\s*</([^<>\s]+)\s*>")
+_CDATA_OPEN: Final = "<![CDATA["
+_CDATA_CLOSE: Final = "]]>"
 # The scheme word of an Authorization value, and the spaces after it.
 _SCHEME: Final = re.compile(r"([A-Za-z][A-Za-z0-9_-]*)[ \t]+")
-_SCHEME_WORD: Final = re.compile(r"[A-Za-z]+")
+# A scheme word alone, and a credential of letters only: no scheme of letters only is 16 letters
+# long (the longest registered one, `PrivateToken`, has 12), and slice 42 asks 16 of `Bearer`
+# credentials (slice 45).
+_SCHEME_WORD: Final = re.compile(r"[A-Za-z]{1,15}")
+_LETTERS_CREDENTIAL: Final = re.compile(r"[A-Za-z]{16,}")
 # Where an unquoted value ends, and what ends a sentence after it.
 _UNQUOTED_END: Final = re.compile(r"[\s;&\"'<>,`()\[\]{}]")
 _SENTENCE_END: Final = ".,:;"
@@ -629,10 +651,12 @@ def _placeholder(text: str, start: int, end: int) -> bool:
     )
 
 
-def _secret_value(text: str, start: int, end: int, name: str) -> tuple[int, int] | None:
+def _secret_value(
+    text: str, start: int, end: int, name: str, *, credentials: bool = False
+) -> tuple[int, int] | None:
     """The value between `start` and `end`, trimmed, unless it is empty, a placeholder, a path
-    under `pwd`, a scheme word alone under an Authorization name, its name, or the name of a
-    secret."""
+    under `pwd`, a scheme word alone under an Authorization name (unless it follows a scheme
+    word: `credentials`), its name, or the name of a secret."""
     while start < end and text[start].isspace():
         start += 1
     while end > start and text[end - 1].isspace():
@@ -643,7 +667,8 @@ def _secret_value(text: str, start: int, end: int, name: str) -> tuple[int, int]
     joined = _joined(name)
     if joined == "pwd" and _PATH.match(value) is not None:
         return None
-    if joined.endswith("authorization") and _SCHEME_WORD.fullmatch(value) is not None:
+    authorization = joined.endswith("authorization")
+    if authorization and not credentials and _SCHEME_WORD.fullmatch(value) is not None:
         return None
     if value.casefold() == name.casefold() or _a_secret_name(value):
         return None
@@ -666,24 +691,27 @@ def _a_secret_name(value: str) -> bool:
 
 def _credential_word(text: str, scheme: re.Match[str], name: str) -> list[tuple[int, int]]:
     """The first word of an Authorization value, when it holds a digit and is no scheme that
-    holds one: a credential written without a scheme."""
+    holds one, or is 16 letters or more: a credential written without a scheme."""
     word = scheme.group(1)
-    if not any(char.isdigit() for char in word) or word.lower() in _SCHEMES_WITH_DIGITS:
+    letters = _LETTERS_CREDENTIAL.fullmatch(word) is not None
+    if not letters and (
+        not any(char.isdigit() for char in word) or word.lower() in _SCHEMES_WITH_DIGITS
+    ):
         return []
     value = _secret_value(text, scheme.start(1), scheme.end(1), name)
     return [] if value is None else [value]
 
 
 def _credentials(text: str, start: int, end: int, name: str) -> list[tuple[int, int]]:
-    """The secrets of an Authorization value: the credentials after its scheme word, and the
-    first word too when it holds a digit (`_credential_word`); the whole value when nothing
-    follows its first word."""
+    """The secrets of an Authorization value: the credentials after its scheme word, letters
+    only included, and the first word too when it is a credential (`_credential_word`); the
+    whole value when nothing follows its first word."""
     scheme = _SCHEME.match(text, start, end)
     if scheme is None or text[scheme.end() : end].isspace() or scheme.end() == end:
         whole = _secret_value(text, start, end, name)
         return [] if whole is None else [whole]
     found = _credential_word(text, scheme, name)
-    value = _secret_value(text, scheme.end(), end, name)
+    value = _secret_value(text, scheme.end(), end, name, credentials=not found)
     return found if value is None else [*found, value]
 
 
@@ -716,15 +744,18 @@ def _quoted_end(text: str, start: int) -> int | None:
 
 def _unquoted_value(text: str, start: int, stop: int, name: str) -> tuple[int, int] | None:
     """An unquoted value without the punctuation that ends a sentence after it, unless it reads
-    as code, data or prose (decision 2)."""
+    as code, data or prose (decision 2); under an Authorization name, 16 letters or more are a
+    credential (slice 45)."""
     if _placeholder(text, start, stop):
         return None
     while stop > start and text[stop - 1] in _SENTENCE_END:
         stop -= 1
     value = _secret_value(text, start, stop, name)
-    if value is None or _CODE_LIKE.fullmatch(text, *value) is not None:
-        return None
-    return value
+    if value is None or _CODE_LIKE.fullmatch(text, *value) is None:
+        return value
+    if _joined(name).endswith("authorization") and _LETTERS_CREDENTIAL.fullmatch(text, *value):
+        return value
+    return None
 
 
 def _braced_value(text: str, start: int, close: int, name: str) -> tuple[int, int] | None:
@@ -811,11 +842,62 @@ def _scan_named_secrets(text: str) -> Iterator[tuple[int, int]]:
             values = [] if value is None else [value]
         yield from values
         position = max([position, *(end for _, end in values)])
-    for match in _XML_FIELD.finditer(text):
-        if names_secret(match.group(1)):
-            value = _secret_value(text, match.start(2), match.end(2), match.group(1))
-            if value is not None:
-                yield value
+    yield from _scan_xml_secrets(text)
+
+
+def _scan_xml_secrets(text: str) -> Iterator[tuple[int, int]]:
+    """Yield the value of each XML element whose local name names a secret, or whose `key` or
+    `name` attribute does (slice 45): its `value` attribute, or else its content up to the end
+    tag, text or one CDATA section, trimmed, unless it is a documentation comment's `param` or
+    `typeparam`. Attributes and a namespace prefix do not matter.
+
+    Linear: the content of an element is read up to the next `<`, so the contents read never
+    overlap; the end of a CDATA section is found once for every section that opens before it,
+    and only the last section opened before it is read.
+    """
+    cdata_end = -1  # the end of the CDATA section found last, or len(text) when none is left
+    cdata_open = -1  # the last CDATA section opened before `cdata_end`
+    for match in _XML_START.finditer(text):
+        local = match.group(2)
+        named = local if names_secret(local) else None
+        value: tuple[int, int] | None = None
+        if match.group(3) is not None:
+            for attribute in _XML_ATTRIBUTE.finditer(text, match.start(3), match.end(3)):
+                group = 2 if attribute.group(2) is not None else 3
+                kind = attribute.group(1).lower()
+                if kind in _XML_NAMING and named is None and names_secret(attribute.group(group)):
+                    named = attribute.group(group)
+                elif kind == _XML_VALUE:
+                    value = attribute.span(group)
+        if named is None:
+            continue
+        if value is not None:
+            found = _secret_value(text, *value, named)
+        elif match.group(4) or local.lower() in _XML_DOCUMENTATION:
+            continue
+        else:
+            start = match.end()
+            while start < len(text) and text[start].isspace():
+                start += 1
+            if text.startswith(_CDATA_OPEN, start):
+                start += len(_CDATA_OPEN)
+                if cdata_end < start:
+                    close = text.find(_CDATA_CLOSE, start)
+                    cdata_end = close if close >= 0 else len(text)
+                    cdata_open = text.rfind(_CDATA_OPEN, start, cdata_end)
+                if cdata_end == len(text) or cdata_open >= start:
+                    continue
+                end, after = cdata_end, cdata_end + len(_CDATA_CLOSE)
+            else:
+                start = match.end()
+                tag = text.find("<", start)
+                end = after = tag if tag >= 0 else len(text)
+            closing = _XML_END.match(text, after)
+            if closing is None or closing.group(1) != match.group(1):
+                continue
+            found = _secret_value(text, start, end, named)
+        if found is not None:
+            yield found
 
 
 def _scan_pem(text: str) -> Iterator[tuple[int, int]]:

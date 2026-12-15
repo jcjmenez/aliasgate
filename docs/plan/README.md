@@ -56,7 +56,7 @@ Read [AGENTS.md](../../AGENTS.md) first. Its rules apply to every slice.
 | 42 | [slice-42-common-credentials.md](slice-42-common-credentials.md) | Keys of common providers, passwords in URLs and Authorization credentials | 41 | done |
 | 43 | [slice-43-named-secrets.md](slice-43-named-secrets.md) | A password, a key or a token under a name that names it | 42 | done |
 | 44 | [slice-44-url-passwords.md](slice-44-url-passwords.md) | A URL password written again after the URL | 43 | done |
-| 45 | [slice-45-named-secret-leftovers.md](slice-45-named-secret-leftovers.md) | A named secret in XML with attributes, and credentials of letters only after an `Authorization` name | 44 | planned |
+| 45 | [slice-45-named-secret-leftovers.md](slice-45-named-secret-leftovers.md) | A named secret in XML with attributes, and credentials of letters only after an `Authorization` name | 44 | done |
 
 Slices 02 and 03 can be done in either order. Slices 09 and 11 can be done any time after 04.
 The first usable end-to-end product exists after slice 06; the first one worth deploying, after

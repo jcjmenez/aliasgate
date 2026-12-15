@@ -315,10 +315,18 @@ rule detector, the engine or the gateway with a mocked upstream):
   with an invisible character (`s\u200bsn`, or a soft hyphen), in full-width letters
   (`ｐａｓｓｗｏｒｄ`) or with a percent escape (`api%5Fkey`) names no SSN or secret, and the
   value under it is sent. Texts are read in those forms since slices 29, 31 and 33.
-- **An XML element with attributes** (`<password type="string">…</password>`, common in SOAP
-  and .NET configuration): slice 43 reads only `<name>value</name>`.
-- **Credentials of letters only after an `Authorization` scheme word, in every form.**
-  `_secret_value` reads a value of letters only after the scheme as the scheme word alone, so
+- **An XML element with attributes. Cut into
+  [slice 45](slice-45-named-secret-leftovers.md)** (2026-12-15), with a namespace prefix
+  (WS-Security's `<wsse:Password Type="…">`), a CDATA section, and an element named by a `key` or
+  `name` attribute (`<add key="DbPassword" value="…"/>`, `<property name="password">…</property>`).
+  Still open: a property list's `<key>Password</key><string>…</string>`, where the name is the
+  content of the element before the value; Spring's nested
+  `<property name="password"><value>…</value></property>`; several CDATA sections in one element.
+- **Credentials of letters only after an `Authorization` scheme word, in every form. Cut into
+  [slice 45](slice-45-named-secret-leftovers.md)** (2026-12-15): replaced quoted and under a
+  key at any length, unquoted from 16 letters, and 16 letters alone; an unquoted credential of
+  fewer letters is still sent.
+  `_secret_value` read a value of letters only after the scheme as the scheme word alone, so
   `Authorization: Token AbCdEfGhIjKlMnOpQrSt` in a text, `"Authorization": "Token …"` quoted,
   and `{"Authorization": "Token …"}` in tool-call arguments are all sent (the last through the
   gateway, HTTP 200), at any length. Slice 43 says that a quoted value counts as written

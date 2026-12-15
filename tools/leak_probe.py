@@ -995,6 +995,62 @@ def _candidates() -> tuple[Candidate, ...]:
             keys=SECRET_KEYS,
             shapes=("flat", "nested"),
         ),
+        Candidate(
+            "secret-in-xml",
+            "a password in an XML element with attributes, a namespace prefix or a CDATA "
+            "section, or named by a key or name attribute",
+            (
+                Form("attributes", '<password type="string">' + _PASSWORD + "</password>", _PW),
+                Form("prefix", "<ns:password>" + _PASSWORD + "</ns:password>", _PW),
+                Form(
+                    "ws-security",
+                    '<wsse:Password Type="' + _WSSE_TYPE + '">' + _PASSWORD + "</wsse:Password>",
+                    _PW,
+                ),
+                Form("cdata", "<password><![CDATA[" + _PASSWORD + "]]></password>", _PW),
+                Form("app-settings", '<add key="DbPassword" value="' + _PASSWORD + '" />', _PW),
+                Form("property", '<property name="password" value="' + _PASSWORD + '"/>', _PW),
+                Form(
+                    "hibernate",
+                    '<property name="hibernate.connection.password">' + _PASSWORD + "</property>",
+                    _PW,
+                ),
+                Form("java-properties", '<entry key="db.password">' + _PASSWORD + "</entry>", _PW),
+                Form(
+                    "element-control", "<password>" + _PASSWORD + "</password>", _PW, control=True
+                ),
+            ),
+        ),
+        Candidate(
+            "letters-after-an-authorization-name",
+            "a credential of letters only after an Authorization name in a text, after a "
+            "scheme word or alone, quoted or not",
+            (
+                Form("unquoted", "Authorization: Token " + _LETTERS, _LETTERS_PW),
+                Form("unquoted-16", "Authorization: ApiKey " + _LETTERS[:16], _LETTERS16_PW),
+                Form("quoted", '{"Authorization": "Token ' + _LETTERS + '"}', _LETTERS_PW),
+                Form("quoted-short", '{"Authorization": "Token ' + _SHORT + '"}', _SHORT_PW),
+                Form("alone", "Authorization: " + _LETTERS, _LETTERS_PW),
+                Form("alone-quoted", '{"Authorization": "' + _LETTERS + '"}', _LETTERS_PW),
+                # Below 16 letters an unquoted credential stays: slice 45's decision 2.
+                Form("unquoted-short", "Authorization: Token " + _SHORT, _SHORT_PW),
+                Form("hex-control", "Authorization: Token " + _HEX, _HEX_PW, control=True),
+            ),
+        ),
+        Candidate(
+            "letters-under-an-authorization-key",
+            "a credential of letters only under an Authorization key, after a scheme word or alone",
+            (
+                Form("token", "Token " + _LETTERS, _LETTERS_PW),
+                Form("api-key", "ApiKey " + _LETTERS, _LETTERS_PW),
+                Form("short", "Token " + _SHORT, _SHORT_PW),
+                Form("alone", _LETTERS, _LETTERS_PW),
+                Form("hex-control", "Token " + _HEX, _HEX_PW, control=True),
+            ),
+            places=OBJECT_PLACES,
+            keys=("Authorization", "proxy_authorization"),
+            shapes=("flat", "nested"),
+        ),
     )
 
 
@@ -1060,6 +1116,16 @@ _ADO = "Server=db.example.com;Database=app;User Id=app;"
 _HEX = "9f3c" * 10
 _HEX_PW = ("9f3c9f3c9f3c",)
 _OAUTH = json.dumps({"access_token": _HEX, "token_type": "Bearer", "expires_in": 3600})
+# A credential of letters only (slice 45): twenty letters, sixteen of them, and eight.
+_LETTERS = "AbCdEf" + "GhIjKlMnOpQrSt"
+_LETTERS_PW = ("abcdefghijklmnopqrst",)
+_LETTERS16_PW = ("abcdefghijklmnop",)
+_SHORT = "AbCd" + "EfGh"
+_SHORT_PW = ("abcdefgh",)
+_WSSE_TYPE = (
+    "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0"
+    "#PasswordText"
+)
 SECRET_KEYS = (
     "password", "db_password", "adminPassword", "DB_PASSWORD", "passwd", "pwd", "api_key",
     "apiKey", "x-api-key", "client_secret", "secret", "access_token", "refresh_token", "token",
