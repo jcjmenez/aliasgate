@@ -588,6 +588,8 @@ _XML_ATTRIBUTE: Final = re.compile(
 # The attributes that name the value of an element (`<add key="…" value="…"/>`,
 # `<property name="…">…</property>`), and the one that holds it.
 _XML_NAMING: Final = frozenset({"key", "name"})
+# XAML's `x:Name` names a control, as `id` does, and its content is a label (slice 45).
+_XAML_NAME: Final = "x:name"
 _XML_VALUE: Final = "value"
 # The elements of C# and Visual Basic documentation comments, whose content describes the
 # parameter it names (`<param name="token">The token to use.</param>`): read only when the
@@ -883,6 +885,8 @@ def _scan_xml_secrets(text: str) -> Iterator[tuple[int, int]]:
         if match.group(3) is not None:
             for attribute in _XML_ATTRIBUTE.finditer(text, match.start(3), match.end(3)):
                 group = 2 if attribute.group(2) is not None else 3
+                if attribute.group(1).lower() == _XAML_NAME:
+                    continue
                 kind = attribute.group(1).rpartition(":")[2].lower()
                 if kind in _XML_NAMING and named is None and names_secret(attribute.group(group)):
                     named = attribute.group(group)

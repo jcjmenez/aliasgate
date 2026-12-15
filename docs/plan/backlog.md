@@ -333,14 +333,18 @@ rule detector, the engine or the gateway with a mocked upstream):
   `_secret_value` read a value of letters only after the scheme as the scheme word alone, so
   `Authorization: Token AbCdEfGhIjKlMnOpQrSt` in a text, `"Authorization": "Token …"` quoted,
   and `{"Authorization": "Token …"}` in tool-call arguments were all sent (the last through the
-  gateway, HTTP 200), at any length.
-  Also still open: Azure's `Authorization: SharedAccessSignature sr=…&sig=…&se=…` unquoted in a
-  text sends the signature, which follows a `&` (found by the security review of slice 45). Slice 43 says that a quoted value counts as written
+  gateway, HTTP 200), at any length. Slice 43 says that a quoted value counts as written
   (decision 2) and that under a key a value of letters only counts, so the code and the slice
-  disagree in both places. Replaced anyway: a `Bearer` credential of 16
+  disagreed in both places. Replaced anyway: a `Bearer` credential of 16
   characters or more and a `Basic` one that decodes, by slice 42's rules. A number after the
   scheme is replaced quoted or under a key, and sent unquoted in a text, as slice 43's rule for
   unquoted values says (`Authorization: Token 123456789012`).
+- **Still open after slice 45** (found by its security reviews): Azure's
+  `Authorization: SharedAccessSignature sr=…&sig=…&se=…` unquoted in a text sends the signature,
+  which follows a `&`; an `Authorization` value whose first word holds a digit and is no known
+  scheme, followed by 15 letters or fewer (`OAuth2 AbCdEfGh`), sends the letters; a line break
+  after the scheme word makes the whole value one entity, so the credential written again
+  elsewhere is sent.
 
 ## 10. Request fields forwarded unchanged
 

@@ -497,7 +497,8 @@ The forms each rule recognises:
   (`<password>…</password>`, `<wsse:Password Type="…">…</wsse:Password>`,
   `<password><![CDATA[…]]></password>`), and an element whose `key` or `name` attribute names one
   (`<add key="DbPassword" value="…"/>`, `<property name="password" value="…"/>`,
-  `<entry key="db.password">…</entry>`, also with a prefix: `android:name`), but not the
+  `<entry key="db.password">…</entry>`, also with a prefix: `android:name`; not XAML's
+  `x:Name`, which names a control), but not the
   description of a documentation comment (`/// <param name="password">The password to
   use.</param>`, a `<param>` of several words). An unquoted value counts only when
   it holds a digit or a symbol, so
@@ -519,7 +520,8 @@ The forms each rule recognises:
   `Authorization` in prose (`OAuth2`), a name of 16 letters or more after it in code
   (`headers: { Authorization: authorizationHeader }`), a variable in braces before `;` in code
   (`f"PWD={db_pass};"`), and a label under a name that names a secret, as in Android's
-  `<string name="forgot_password">Forgot password?</string>` or a JSON translation file. A
+  `<string name="forgot_password">Forgot password?</string>`, an HTML
+  `<button name="show_password">Show</button>` or a JSON translation file. A
   word that is a password is replaced wherever it appears (`{"password": "admin"}` replaces every
   `admin`), and when the request also holds it where the gateway does not replace values, such as
   a role or a type (`{"password": "user"}` with `"role": "user"`), it fails with

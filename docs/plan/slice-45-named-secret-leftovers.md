@@ -144,6 +144,32 @@ No blocker. Fixed without a decision, as the existing contracts say:
 Not changed: an end tag in another case than its start tag (`<PASSWORD>…</password>`, not XML)
 is not read, as on `main`.
 
+## Decisions taken with the maintainer after the second security review (2026-12-15)
+
+8. **A narrowing against `main` is accepted and documented.** XML values now go through
+   `_credentials` as keys do, so in `<Authorization>OAuth2 AbCdEfGh</Authorization>` the first
+   word, which holds a digit and is no known scheme, is the credential, and 15 letters or fewer
+   after it are read as a scheme word alone: `AbCdEfGh` is sent. `main` replaced the whole value;
+   keys have behaved this way since slice 43 (`{"Authorization": "OAuth2 AbCdEfGh"}`). Residual
+   risk 1 and the backlog list it. Rejected: reading what follows a credential word as
+   credentials too, which changes slice 43's `<credential> expired` and makes every word after a
+   credential a secret replaced across the request.
+9. **XAML's `x:Name` is not a naming attribute.** It names a control, as `id` does, and its
+   content is a label (`<Button x:Name="btnSavePassword">Save</Button>` made `Save` a secret).
+   Decision 5 meant `x:Key`. The other labels under a name are decision 7's class, documented,
+   an HTML `<button name="show_password">Show</button>` included. Rejected: accepting `x:Name`'s
+   labels too; reading only the `value` attribute under a naming attribute, which drops Java's
+   `<entry key>`, Hibernate's body and Struts 2's `<param>`.
+
+## Found by the second security review (2026-12-15, synthetic data)
+
+No blocker; decisions 8 and 9 settle its two concerns. Its nits are fixed in the documents: the
+backlog's paragraph on letters after a scheme is in the past tense and the open cases follow it;
+residual risk 1 gains a placeholder `value` attribute with a content, an end tag in another case,
+and a line break after the scheme word of a quoted, keyed or XML value (the value is replaced
+whole where it stands, and the credential written again elsewhere is sent, as for keys on
+`main`).
+
 ## Found by the mutation check (2026-12-15)
 
 `tools/mutants.py` with the 32 mutants of "Mutation" against `tests/detectors/test_rules.py` and
@@ -162,7 +188,8 @@ is not read, as on `main`.
   `]]>` left, the end tag is looked for past the end of the text, which fails, so the section is
   skipped anyway.
 
-31 of 32 killed; the one left is equivalent.
+31 of 32 killed; the one left is equivalent. After the second security review, the `x:Name`
+mutant is killed too: 32 of 33.
 
 ## Found while specifying (2026-12-15, synthetic data)
 
@@ -271,7 +298,8 @@ None.
     attribute if there is one; otherwise, unless the element is empty or its local name is
     `param` or `typeparam` in any case with a content of several words (decision 6), its
     content, as "Decisions made while writing this spec" says, when the end tag follows it;
-  - the naming and value attributes by their local name (decision 5);
+  - the naming and value attributes by their local name (decision 5), but XAML's `x:Name`
+    (decision 9);
   - each through `_named_secret`, with the name that named it.
 
 ### Leak probe (`tools/leak_probe.py`)
@@ -358,6 +386,8 @@ None. No existing test fails on the prototype, at 2,000 examples for the propert
   CDATA or not) and `test_any_value_attribute_under_a_naming_attribute_is_one_secret`.
 - `test_adversarial_input_is_scanned_in_linear_time` gains the inputs of "Timing" and an
   `Authorization: Token` followed by 400,000 letters.
+- After the second security review: two XAML `x:Name` cases in
+  `test_an_xml_element_without_a_secret_gives_nothing`.
 - After the mutation check: `test_a_first_word_of_fewer_than_sixteen_letters_is_a_scheme_word`,
   `test_sixteen_letters_unquoted_under_another_name_stay`, three cases of
   `test_an_xml_element_without_a_secret_gives_nothing`, and larger CDATA timing inputs.
@@ -390,7 +420,8 @@ None. No existing test fails on the prototype, at 2,000 examples for the propert
   scheme check of a value alone removed; the attribute's prefix kept; the several-words check of
   `param` removed (every `param` read) and widened (no `param` read); `_named_secret` without
   `_credentials`; the leading whitespace kept before `_credentials`; `credentials` decided by
-  `_credential_word`'s answer again.
+  `_credential_word`'s answer again;
+- after the second security review: the `x:Name` check removed.
 
 ## Acceptance checklist
 
@@ -400,7 +431,7 @@ None. No existing test fails on the prototype, at 2,000 examples for the propert
 - [ ] Every other candidate's counts and the six evaluation reports are identical to `main`'s.
 - [ ] No existing expectation changes.
 - [ ] The adversarial inputs run in linear time.
-- [ ] The mutation checks are done and recorded in the pull request (31 of 32 killed, one
+- [ ] The mutation checks are done and recorded in the pull request (32 of 33 killed, one
       equivalent).
 - [ ] Architecture, threat model, usage, backlog, plan README, README and CHANGELOG are updated
       in the same pull request.

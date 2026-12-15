@@ -2723,6 +2723,9 @@ def test_a_cdata_section_gives_a_value_with_markup_characters() -> None:
         "<password/>" + _PASSWORD + "</password>",
         '<authorization name="password">Bearer</authorization>',
         '<DbPassword name="api_key">dbpassword</DbPassword>',
+        # XAML's `x:Name` names a control and its content is a label (second security review).
+        '<Button x:Name="btnSavePassword">Save</Button>',
+        '<TextBox x:Name="txtApiKey">' + _PASSWORD + "</TextBox>",
         # A documentation comment describes the parameter it names (found while specifying:
         # 24 spans in .NET's IntelliSense files).
         '/// <param name="token">The token to trigger shutdown.</param>',
