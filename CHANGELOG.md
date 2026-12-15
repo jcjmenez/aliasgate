@@ -28,11 +28,12 @@ change the configuration or the command line.
   a CDATA section (`<password type="string">…</password>`,
   `<wsse:Password Type="…">…</wsse:Password>`, `<password><![CDATA[…]]></password>`), or was
   named by a `key` or `name` attribute (`<add key="DbPassword" value="…"/>`,
-  `<property name="password">…</property>`). It is now replaced, and the name stays.
+  `<property name="password">…</property>`, Android's `android:name`). It is now replaced, and
+  the name stays; under an `Authorization` name only the credentials are.
 - Credentials of letters only after an `Authorization` name reached the provider
   (`{"Authorization": "Token AbCdEfGhIjKlMnOpQrSt"}`, also quoted in a text). They are now
-  replaced quoted and under a key at any length, and unquoted in a text from 16 letters, after a
-  scheme word or alone; the scheme word stays.
+  replaced after a scheme word quoted and under a key at any length, and unquoted in a text from
+  16 letters; without a scheme word, from 16 letters. The scheme word stays.
 
 ## [0.20.0] - 2026-12-12
 

@@ -72,14 +72,16 @@ These follow from the decisions above or from the existing contracts. They are b
   `<ns:token>` names a secret although `nstoken` joined does not. The end tag must repeat the
   qualified name (`</ns:token>`); XML names are case-sensitive.
 - **The naming attributes** are `key` and `name`, in any case, and the value attribute is
-  `value`; attribute values are between `"` or `'`. When the element's own name names a secret,
+  `value`; attribute values are between `"` or `'`. Their prefix does not matter either
+  (decision 5, after the security review). When the element's own name names a secret,
   that name is the one the value is checked against; otherwise the first naming attribute that
   names one is.
 - **A documentation comment is not a value.** C# and Visual Basic write
   `/// <param name="token">The token to trigger shutdown.</param>`: the content of a `param` or
   `typeparam` element describes the parameter it names, so it is not read under its `name`
   attribute. Found while specifying: 24 spans in .NET's IntelliSense files (below). A `value`
-  attribute is still read (HTML's `<param name="…" value="…">`).
+  attribute is still read (HTML's `<param name="…" value="…">`). Narrowed after the security
+  review to a content of several words (decision 6).
 - **The content of an element** is its text up to the next `<`, trimmed, or one CDATA section,
   with whitespace around it, up to the first `]]>`; then the end tag must follow. An empty element
   (`<password/>`) has no content. A nested element (Spring's
@@ -93,6 +95,54 @@ These follow from the decisions above or from the existing contracts. They are b
   read up to the next `<`, so the contents read never overlap; the end of a CDATA section is found
   once for every section opened before it, and only the last section opened before it is read
   (as slice 43 reads a closing brace once and the last opening brace before it).
+
+## Decisions taken with the maintainer after the security review (2026-12-15)
+
+4. **Azure's `SharedAccessSignature` is a scheme word.** Azure Service Bus, Event Hubs and IoT
+   Hub write `Authorization: SharedAccessSignature sr=…&sig=…&se=…&skn=…` (verified in Microsoft's
+   Service Bus SAS documentation), a scheme of 21 letters, which decision 3 read as a credential
+   and replaced across the request. It joins `SCRAM-SHA-1`, `SCRAM-SHA-256` and
+   `AWS4-HMAC-SHA256` as a known scheme (`_KNOWN_SCHEMES`): never a credential as a first word,
+   and a scheme word alone. The threshold stays at 16. Rejected: a first word of 16 letters
+   followed by another word read as a scheme word again.
+5. **The local name of an attribute decides too.** `android:name` and `android:value` (the
+   Android manifest's `<meta-data android:name="com.google.android.geo.API_KEY"
+   android:value="…"/>`) and XAML's `x:Key` are read as `name`, `value` and `key`. Rejected:
+   listing them as residual risk.
+6. **A `param` or `typeparam` is read when its content is one word.** A documentation comment
+   describes a parameter in a sentence; Struts 2 writes a value
+   (`<param name="password">…</param>`). Rejected: skipping every `<param>`'s content and
+   documenting it.
+7. **The false positives the review found are accepted and documented** (usage §6.1, "More than
+   the secret is sometimes replaced"): a name of 16 letters or more after `Authorization:` in
+   code (`headers: { Authorization: authorizationHeader }`; none in 26,460 JavaScript and
+   TypeScript files of `node_modules`), and a label under a name that names a secret (Android's
+   `<string name="forgot_password">Forgot password?</string>`, as a JSON translation file already
+   does since slice 43). `<string>` is not left out: `strings.xml` also holds keys
+   (`<string name="api_key">…</string>`).
+
+## Found by the security review (2026-12-15, synthetic data)
+
+No blocker. Fixed without a decision, as the existing contracts say:
+- **An `Authorization` value in XML went whole to `_secret_value`**, so the scheme word was part
+  of the entity, and the credential alone, written again later in the request
+  (`<add key="Authorization" value="Token <pw>"/>` then `It fails with <pw>`), was sent. It now
+  goes through `_credentials`, as a key's does (`_named_secret`, shared with `_keyed_secret`),
+  so the scheme word stays and the credential alone is the entity. `<Authorization>Token …`
+  did the same on `main`.
+- **A first word that is a placeholder** (twenty `x`) gave no credential, and what followed it
+  was read as credentials after a scheme word (`expired`). Whether the first word is a
+  credential is now decided by its shape (`_a_credential_word`), not by `_secret_value`'s answer.
+- **Rule 1**: the tests and the probe used WS-Security's real type URI; they use a synthetic host
+  (`docs.example.org`) now.
+- The residual risk and the backlog gain the XML forms still sent: names and values in sibling
+  elements (Hadoop's `<name>`/`<value>`, `web.xml`'s `<param-name>`/`<param-value>`), text mixed
+  with CDATA, a comment inside an element, an attribute value holding `>`, curly, doubled or
+  missing quotes around an attribute value, an empty `value` attribute with a content; and
+  Azure's SAS signature after a `&` unquoted (as on `main`: an unquoted value ends at `&`).
+
+Not changed: an end tag in another case than its start tag (`<PASSWORD>…</password>`, not XML)
+is not read, as on `main`.
 
 ## Found while specifying (2026-12-15, synthetic data)
 
@@ -185,18 +235,24 @@ None.
 - `_secret_value(text, start, end, name, *, credentials=False)`: the "scheme word alone" check
   applies only when `credentials` is false.
 - `_credentials`: the value after the scheme word is checked with `credentials=True` when the
-  first word is a scheme word, and with `credentials=False` when the first word is itself a
-  credential.
-- `_credential_word`: a first word of 16 letters or more is a credential, as one with a digit is.
+  first word is a scheme word, and with `credentials=False` when the first word has the shape of
+  a credential.
+- `_a_credential_word(word)`: a first word that holds a digit or is 16 letters or more, and is
+  no known scheme (`_KNOWN_SCHEMES`, decision 4), is a credential; `_credential_word` and
+  `_credentials` use it.
+- `_secret_value`: a value alone that is a known scheme is a scheme word too.
+- `_named_secret(text, start, end, name)`: a value written whole under a name, through
+  `_credentials` under an `Authorization` name; `_keyed_secret` and the XML values use it.
 - `_unquoted_value`: under a name that ends in `authorization`, a value of 16 letters or more
   counts although it reads as code.
 - `_scan_xml_secrets(text)` replaces the `_XML_FIELD` loop at the end of `_scan_named_secrets`,
   and yields, for each start tag `<prefix:name attributes>` (prefix and attributes optional):
   - when the local name names a secret, or a `key` or `name` attribute does: the `value`
     attribute if there is one; otherwise, unless the element is empty or its local name is
-    `param` or `typeparam` in any case, its content, as "Decisions made while writing this spec"
-    says, when the end tag follows it;
-  - each through `_secret_value`, with the name that named it.
+    `param` or `typeparam` in any case with a content of several words (decision 6), its
+    content, as "Decisions made while writing this spec" says, when the end tag follows it;
+  - the naming and value attributes by their local name (decision 5);
+  - each through `_named_secret`, with the name that named it.
 
 ### Leak probe (`tools/leak_probe.py`)
 
@@ -282,6 +338,11 @@ None. No existing test fails on the prototype, at 2,000 examples for the propert
   CDATA or not) and `test_any_value_attribute_under_a_naming_attribute_is_one_secret`.
 - `test_adversarial_input_is_scanned_in_linear_time` gains the inputs of "Timing" and an
   `Authorization: Token` followed by 400,000 letters.
+- After the security review: `XML_NAMED` gains the Android manifest, XAML and Struts 2 forms;
+  `test_an_xml_authorization_value_gives_its_credentials_without_the_scheme`,
+  `test_a_long_scheme_word_that_is_known_stays`, `test_a_known_scheme_alone_is_not_a_credential`,
+  `test_a_placeholder_first_word_is_no_credential_and_what_follows_is_a_scheme_word` and
+  `test_a_param_whose_content_holds_several_words_is_a_description`.
 
 `tests/proxy/test_app_named_secrets.py`
 
@@ -289,6 +350,8 @@ None. No existing test fails on the prototype, at 2,000 examples for the propert
   `xml-attributes`, `ws-security`, `xml-cdata`, `app-settings` and `authorization-letters`.
 - `test_letters_under_an_authorization_key_do_not_reach_the_upstream`, after a scheme and alone,
   on both routes: the scheme word stays, and the answer restores the letters.
+- After the security review: `xml-authorization`, an `Authorization` value in XML and its
+  credential written again on the next line.
 
 **Mutation** (`tools/mutants.py`):
 - the `credentials` flag ignored (the old check); `credentials=not found` as `True` and as
@@ -299,7 +362,12 @@ None. No existing test fails on the prototype, at 2,000 examples for the propert
 - in `_scan_xml_secrets`: the local name replaced by the qualified name; the naming attributes
   reduced to `key` and to `name`; the `value` attribute ignored; the end-tag check removed; the
   documentation check removed; the empty-element check removed; the CDATA branch removed; the
-  last-section check removed (linear-time test); `.lower()` removed from the attribute name.
+  last-section check removed (linear-time test); `.lower()` removed from the attribute name;
+- after the security review: `SharedAccessSignature` removed from `_KNOWN_SCHEMES`; the known
+  scheme check of a value alone removed; the attribute's prefix kept; the several-words check of
+  `param` removed (every `param` read) and widened (no `param` read); `_named_secret` without
+  `_credentials`; the leading whitespace kept before `_credentials`; `credentials` decided by
+  `_credential_word`'s answer again.
 
 ## Acceptance checklist
 
@@ -321,6 +389,8 @@ None. No existing test fails on the prototype, at 2,000 examples for the propert
 - A property list's `<key>Password</key><string>…</string>`, a nested `<value>` element, several
   CDATA sections, comments inside an element, and an attribute value holding `<` or `>`.
 - Decoding XML character references (`&amp;`) in a value: the value is replaced as written.
+- The XML forms and the SAS signature listed under "Found by the security review"; an end tag
+  in another case than its start tag.
 - The other audit findings of backlog §9-§11: keys read as written (S4), keys inside schema
   values, the query string, a custom tool's grammar and Anthropic `metadata` (S2, S6), and the
   robustness items (R1-R4).

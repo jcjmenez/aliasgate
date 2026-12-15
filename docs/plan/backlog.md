@@ -319,17 +319,23 @@ rule detector, the engine or the gateway with a mocked upstream):
   [slice 45](slice-45-named-secret-leftovers.md)** (2026-12-15), with a namespace prefix
   (WS-Security's `<wsse:Password Type="…">`), a CDATA section, and an element named by a `key` or
   `name` attribute (`<add key="DbPassword" value="…"/>`, `<property name="password">…</property>`).
-  Still open: a property list's `<key>Password</key><string>…</string>`, where the name is the
-  content of the element before the value; Spring's nested
-  `<property name="password"><value>…</value></property>`; several CDATA sections in one element.
+  Still open: a name and a value in sibling elements, a property list's
+  `<key>Password</key><string>…</string>`, Hadoop's `<property><name>fs.s3a.secret.key</name>
+  <value>…</value></property>` and `web.xml`'s `<param-name>` and `<param-value>`; Spring's
+  nested `<property name="password"><value>…</value></property>`; text mixed with CDATA or
+  several sections, a comment inside the element, an attribute value holding `>`, curly, doubled
+  (C# verbatim strings) or missing quotes around an attribute value (found by the security
+  review of slice 45).
 - **Credentials of letters only after an `Authorization` scheme word, in every form. Cut into
   [slice 45](slice-45-named-secret-leftovers.md)** (2026-12-15): replaced quoted and under a
   key at any length, unquoted from 16 letters, and 16 letters alone; an unquoted credential of
   fewer letters is still sent.
   `_secret_value` read a value of letters only after the scheme as the scheme word alone, so
   `Authorization: Token AbCdEfGhIjKlMnOpQrSt` in a text, `"Authorization": "Token …"` quoted,
-  and `{"Authorization": "Token …"}` in tool-call arguments are all sent (the last through the
-  gateway, HTTP 200), at any length. Slice 43 says that a quoted value counts as written
+  and `{"Authorization": "Token …"}` in tool-call arguments were all sent (the last through the
+  gateway, HTTP 200), at any length.
+  Also still open: Azure's `Authorization: SharedAccessSignature sr=…&sig=…&se=…` unquoted in a
+  text sends the signature, which follows a `&` (found by the security review of slice 45). Slice 43 says that a quoted value counts as written
   (decision 2) and that under a key a value of letters only counts, so the code and the slice
   disagree in both places. Replaced anyway: a `Bearer` credential of 16
   characters or more and a `Basic` one that decodes, by slice 42's rules. A number after the

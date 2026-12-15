@@ -2655,10 +2655,8 @@ def test_a_value_on_several_lines_with_an_ellipsis_is_a_secret_under_a_key() -> 
 
 # Twenty letters, the shape of a credential written without a digit.
 _LETTERS = "AbCdEf" + "GhIjKlMnOpQrSt"
-_WSSE_TYPE = (
-    "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0"
-    "#PasswordText"
-)
+# WS-Security's password type: a long URI ending in `#PasswordText`, on a synthetic host.
+_WSSE_TYPE = "http://docs.example.org/wss/2004/01/username-token-profile-1.0#PasswordText"
 
 XML_NAMED = [
     '<password type="string">' + _PASSWORD + "</password>",
@@ -2681,6 +2679,10 @@ XML_NAMED = [
     '<Parameter name="password" value="' + _PASSWORD + '" override="false"/>',
     '<input type="password" name="password" value="' + _PASSWORD + '">',
     '<password value="' + _PASSWORD + '"/>',
+    # Found by the security review: a prefixed naming attribute, and Struts 2's `<param>`.
+    '<meta-data android:name="com.example.API_SECRET" android:value="' + _PASSWORD + '"/>',
+    '<sys:String x:Key="ApiKey">' + _PASSWORD + "</sys:String>",
+    '<param name="password">' + _PASSWORD + "</param>",
 ]
 
 
@@ -2885,3 +2887,54 @@ def test_any_value_attribute_under_a_naming_attribute_is_one_secret(
     opening = template.format(name)
     text = opening + value + opening[-1] + "/>"
     assert _only_secret(text, len(opening), len(opening) + len(value))
+
+
+# --- Found by the security review of slice 45 ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '<add key="Authorization" value="Token ' + _PASSWORD + '"/>',
+        "<Authorization>\n  Token " + _PASSWORD + "\n</Authorization>",
+        "<ns:authorization type='x'><![CDATA[Bearer " + _PASSWORD + "]]></ns:authorization>",
+    ],
+)
+def test_an_xml_authorization_value_gives_its_credentials_without_the_scheme(text: str) -> None:
+    # The scheme word stays, so the credential alone is the entity, replaced where it is written
+    # again.
+    assert _found(DETECTOR, text, "SECRET") == [_PASSWORD]
+
+
+@pytest.mark.parametrize("scheme", ["SharedAccessSignature", "sharedaccesssignature"])
+def test_a_long_scheme_word_that_is_known_stays(scheme: str) -> None:
+    # Azure Service Bus, Event Hubs and IoT Hub: `SharedAccessSignature`, 21 letters.
+    credentials = "sr=sb%3a%2f%2fns.example.org%2fq&sig=" + _PASSWORD + "%3d&se=1700000000&skn=app"
+    value = scheme + " " + credentials
+    assert _found(DETECTOR, '{"Authorization": "' + value + '"}', "SECRET") == [credentials]
+    assert _keyed(DETECTOR, value, "Authorization", "SECRET") == [credentials]
+    assert _keyed(DETECTOR, scheme, "Authorization", "SECRET") == []
+    assert _found(DETECTOR, "Authorization: " + scheme, "SECRET") == []
+    assert scheme not in _found(DETECTOR, "Authorization: " + value, "SECRET")
+
+
+def test_a_known_scheme_alone_is_not_a_credential() -> None:
+    for scheme in ("SCRAM-SHA-256", "AWS4-HMAC-SHA256"):
+        assert _keyed(DETECTOR, scheme, "Authorization", "SECRET") == []
+
+
+def test_a_placeholder_first_word_is_no_credential_and_what_follows_is_a_scheme_word() -> None:
+    # Found by the security review: twenty `x` are a placeholder, not a credential, so what
+    # follows them is read as a value alone.
+    assert _found(DETECTOR, '{"Authorization": "' + "x" * 20 + ' expired"}', "SECRET") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '<param name="password">The password of the user.</param>',
+        "<param name='apiKey'>\n  The key to use.\n</param>",
+    ],
+)
+def test_a_param_whose_content_holds_several_words_is_a_description(text: str) -> None:
+    assert _found(DETECTOR, text, "SECRET") == []

@@ -101,9 +101,12 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    `Authorization` name, credentials of fewer than 16 letters unquoted in a text after an
    `Authorization` scheme word (`Authorization: Token AbCdEfGh`; quoted, under a key or of 16
    letters or more they are replaced since slice 45), and a value of letters with `_`, `-` or
-   `.` there, a password in XML that the rules do not read (a nested `<value>` element, a
-   property list's `<key>Password</key><string>…</string>`, several CDATA sections, the content
-   of a documentation comment's `<param name="password">`), `Basic` credentials holding a control character or written in a charset other
+   `.` there, a password in XML that the rules do not read (a nested `<value>` element, a name
+   and a value in sibling elements: a property list's `<key>Password</key><string>…</string>`,
+   Hadoop's `<name>…</name><value>…</value>`, `web.xml`'s `<param-name>` and `<param-value>`;
+   text mixed with a CDATA section or several sections, a comment inside the element, an
+   attribute value holding `>`, curly, doubled or missing quotes around an attribute value, an
+   element with an empty `value` attribute and a content, a `<param>` of several words), `Basic` credentials holding a control character or written in a charset other
    than UTF-8 and Windows-1252 (a password in Shift_JIS or GBK), a URL password with a space, a
    quote or an angle bracket inside it or one that starts with digits followed by `/`, `?` or `#`
    (read as a port: `postgres://app:2024#Spring@localhost/app`), one that starts with `//` (read as

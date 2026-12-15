@@ -590,7 +590,8 @@ _XML_ATTRIBUTE: Final = re.compile(
 _XML_NAMING: Final = frozenset({"key", "name"})
 _XML_VALUE: Final = "value"
 # The elements of C# and Visual Basic documentation comments, whose content describes the
-# parameter it names (`<param name="token">The token to use.</param>`).
+# parameter it names (`<param name="token">The token to use.</param>`): read only when the
+# content is one word (Struts 2's `<param name="password">…</param>`).
 _XML_DOCUMENTATION: Final = frozenset({"param", "typeparam"})
 _XML_END: Final = re.compile(r"\s*</([^<>\s]+)\s*>")
 _CDATA_OPEN: Final = "<![CDATA["
@@ -636,9 +637,12 @@ _AFTER_BRACE: Final = ";\r\n"
 # A field with an index (`{names[0]}`) holds a bracket, which `_BRACED_CODE` rejects.
 _FORMAT_FIELD: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*(?:![rsa](?::.*)?|:.*)")
 _BRACED_CODE: Final = re.compile(r"[^\s()\[\]{}]*")
-# The schemes of an Authorization value that hold a digit: a first word that holds one and is
-# none of these is a credential too.
-_SCHEMES_WITH_DIGITS: Final = frozenset({"scram-sha-1", "scram-sha-256", "aws4-hmac-sha256"})
+# The schemes of an Authorization value that look like a credential: a first word that holds a
+# digit or is 16 letters or more is a credential unless it is one of these (slice 45 added Azure
+# Service Bus's `SharedAccessSignature`, 21 letters).
+_KNOWN_SCHEMES: Final = frozenset(
+    {"scram-sha-1", "scram-sha-256", "aws4-hmac-sha256", "sharedaccesssignature"}
+)
 
 
 def _placeholder(text: str, start: int, end: int) -> bool:
@@ -668,7 +672,8 @@ def _secret_value(
     if joined == "pwd" and _PATH.match(value) is not None:
         return None
     authorization = joined.endswith("authorization")
-    if authorization and not credentials and _SCHEME_WORD.fullmatch(value) is not None:
+    scheme = _SCHEME_WORD.fullmatch(value) is not None or value.lower() in _KNOWN_SCHEMES
+    if authorization and not credentials and scheme:
         return None
     if value.casefold() == name.casefold() or _a_secret_name(value):
         return None
@@ -689,14 +694,18 @@ def _a_secret_name(value: str) -> bool:
     return written_as_a_name and names_secret(value)
 
 
+def _a_credential_word(word: str) -> bool:
+    """Whether the first word of an Authorization value is a credential written without a
+    scheme rather than a scheme word: it holds a digit or is 16 letters or more, and is no
+    scheme that does."""
+    if word.lower() in _KNOWN_SCHEMES:
+        return False
+    return any(char.isdigit() for char in word) or _LETTERS_CREDENTIAL.fullmatch(word) is not None
+
+
 def _credential_word(text: str, scheme: re.Match[str], name: str) -> list[tuple[int, int]]:
-    """The first word of an Authorization value, when it holds a digit and is no scheme that
-    holds one, or is 16 letters or more: a credential written without a scheme."""
-    word = scheme.group(1)
-    letters = _LETTERS_CREDENTIAL.fullmatch(word) is not None
-    if not letters and (
-        not any(char.isdigit() for char in word) or word.lower() in _SCHEMES_WITH_DIGITS
-    ):
+    """The first word of an Authorization value, when it is a credential (`_a_credential_word`)."""
+    if not _a_credential_word(scheme.group(1)):
         return []
     value = _secret_value(text, scheme.start(1), scheme.end(1), name)
     return [] if value is None else [value]
@@ -711,17 +720,26 @@ def _credentials(text: str, start: int, end: int, name: str) -> list[tuple[int, 
         whole = _secret_value(text, start, end, name)
         return [] if whole is None else [whole]
     found = _credential_word(text, scheme, name)
-    value = _secret_value(text, scheme.end(), end, name, credentials=not found)
+    credentials = not _a_credential_word(scheme.group(1))
+    value = _secret_value(text, scheme.end(), end, name, credentials=credentials)
     return found if value is None else [*found, value]
 
 
+def _named_secret(text: str, start: int, end: int, name: str) -> list[tuple[int, int]]:
+    """The secrets of a value written whole under a name that names one (an object key, an XML
+    element or attribute): the value, trimmed, or under an Authorization name its credentials
+    (`_credentials`)."""
+    if not _joined(name).endswith("authorization"):
+        value = _secret_value(text, start, end, name)
+        return [] if value is None else [value]
+    while start < end and text[start].isspace():
+        start += 1
+    return _credentials(text, start, end, name)
+
+
 def _keyed_secret(text: str, key: str) -> list[tuple[int, int]]:
-    """The secrets of a value whose key names one: the whole value, or under an Authorization key
-    its credentials (`_credentials`)."""
-    if _joined(key).endswith("authorization"):
-        return _credentials(text, 0, len(text), key)
-    value = _secret_value(text, 0, len(text), key)
-    return [] if value is None else [value]
+    """The secrets of a value whose key names one (`_named_secret`)."""
+    return _named_secret(text, 0, len(text), key)
 
 
 def _quoted_end(text: str, start: int) -> int | None:
@@ -848,8 +866,9 @@ def _scan_named_secrets(text: str) -> Iterator[tuple[int, int]]:
 def _scan_xml_secrets(text: str) -> Iterator[tuple[int, int]]:
     """Yield the value of each XML element whose local name names a secret, or whose `key` or
     `name` attribute does (slice 45): its `value` attribute, or else its content up to the end
-    tag, text or one CDATA section, trimmed, unless it is a documentation comment's `param` or
-    `typeparam`. Attributes and a namespace prefix do not matter.
+    tag, text or one CDATA section, unless it is a `param` or `typeparam` whose content holds
+    several words (a documentation comment's); under an Authorization name, its credentials
+    (`_named_secret`). The namespace prefix of an element or an attribute does not matter.
 
     Linear: the content of an element is read up to the next `<`, so the contents read never
     overlap; the end of a CDATA section is found once for every section that opens before it,
@@ -864,7 +883,7 @@ def _scan_xml_secrets(text: str) -> Iterator[tuple[int, int]]:
         if match.group(3) is not None:
             for attribute in _XML_ATTRIBUTE.finditer(text, match.start(3), match.end(3)):
                 group = 2 if attribute.group(2) is not None else 3
-                kind = attribute.group(1).lower()
+                kind = attribute.group(1).rpartition(":")[2].lower()
                 if kind in _XML_NAMING and named is None and names_secret(attribute.group(group)):
                     named = attribute.group(group)
                 elif kind == _XML_VALUE:
@@ -872,8 +891,8 @@ def _scan_xml_secrets(text: str) -> Iterator[tuple[int, int]]:
         if named is None:
             continue
         if value is not None:
-            found = _secret_value(text, *value, named)
-        elif match.group(4) or local.lower() in _XML_DOCUMENTATION:
+            start, end = value
+        elif match.group(4):
             continue
         else:
             start = match.end()
@@ -895,9 +914,9 @@ def _scan_xml_secrets(text: str) -> Iterator[tuple[int, int]]:
             closing = _XML_END.match(text, after)
             if closing is None or closing.group(1) != match.group(1):
                 continue
-            found = _secret_value(text, start, end, named)
-        if found is not None:
-            yield found
+            if local.lower() in _XML_DOCUMENTATION and len(text[start:end].split()) > 1:
+                continue
+        yield from _named_secret(text, start, end, named)
 
 
 def _scan_pem(text: str) -> Iterator[tuple[int, int]]:

@@ -165,6 +165,13 @@ TEXTS = [
         PASSWORD,
     ),
     (
+        "xml-authorization",
+        '<add key="Authorization" value="Token ' + PASSWORD + '"/>\nIt fails with ' + PASSWORD,
+        PASSWORD_FRAGMENT,
+        ('<add key="Authorization" value="Token ', "It fails with "),
+        PASSWORD,
+    ),
+    (
         "authorization-letters",
         "Authorization: Token " + LETTERS,
         LETTERS_FRAGMENT,

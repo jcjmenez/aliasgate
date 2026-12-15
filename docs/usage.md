@@ -497,8 +497,9 @@ The forms each rule recognises:
   (`<password>…</password>`, `<wsse:Password Type="…">…</wsse:Password>`,
   `<password><![CDATA[…]]></password>`), and an element whose `key` or `name` attribute names one
   (`<add key="DbPassword" value="…"/>`, `<property name="password" value="…"/>`,
-  `<entry key="db.password">…</entry>`), but not the description of a documentation comment
-  (`/// <param name="password">The password to use.</param>`). An unquoted value counts only when
+  `<entry key="db.password">…</entry>`, also with a prefix: `android:name`), but not the
+  description of a documentation comment (`/// <param name="password">The password to
+  use.</param>`, a `<param>` of several words). An unquoted value counts only when
   it holds a digit or a symbol, so
   `token: str` or `password: The password to use` in code and documentation stay. As the value of
   an object key that names one, in tool-call arguments, tool inputs, input examples and metadata,
@@ -507,7 +508,7 @@ The forms each rule recognises:
   short `Bearer` one), letters only included when quoted or under a key, and from 16 letters
   unquoted in a text; fewer letters, and a number, unquoted in a text are sent. A first word with
   a digit and no scheme before it is replaced too (`Authorization: <credential> user=app`), and
-  so is a word of 16 letters or more, which no scheme word is as long as. A connection string written in code or in Markdown
+  so is a word of 16 letters or more, but a scheme word such as Azure's `SharedAccessSignature`. A connection string written in code or in Markdown
   is read too (`"…;PWD={Zq7v;Px3L}"`, `` `…;Pwd={…}` ``), but not a format field
   (`f"token: {token_name}"`); one whose variable holds a digit (`f"token={tok1}"`) is replaced.
   Not replaced: a placeholder (`${DB_PASSWORD}`, `<password>`, `***`, `hf_...`, `null`), a value
@@ -515,8 +516,10 @@ The forms each rule recognises:
   `"my-secret"`, so a tool whose schema has such a property does not fail the audit;
   `mysecretpassword`, `ADMINPASSWORD` and `Summer2024-Secret` are replaced), and a path under
   `pwd`. More than the secret is sometimes replaced: a first word with a digit after
-  `Authorization` in prose (`OAuth2`), and a variable in braces before `;` in code
-  (`f"PWD={db_pass};"`). A
+  `Authorization` in prose (`OAuth2`), a name of 16 letters or more after it in code
+  (`headers: { Authorization: authorizationHeader }`), a variable in braces before `;` in code
+  (`f"PWD={db_pass};"`), and a label under a name that names a secret, as in Android's
+  `<string name="forgot_password">Forgot password?</string>` or a JSON translation file. A
   word that is a password is replaced wherever it appears (`{"password": "admin"}` replaces every
   `admin`), and when the request also holds it where the gateway does not replace values, such as
   a role or a type (`{"password": "user"}` with `"role": "user"`), it fails with

@@ -1122,10 +1122,8 @@ _LETTERS_PW = ("abcdefghijklmnopqrst",)
 _LETTERS16_PW = ("abcdefghijklmnop",)
 _SHORT = "AbCd" + "EfGh"
 _SHORT_PW = ("abcdefgh",)
-_WSSE_TYPE = (
-    "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0"
-    "#PasswordText"
-)
+# WS-Security's password type: a long URI ending in `#PasswordText`, on a synthetic host.
+_WSSE_TYPE = "http://docs.example.org/wss/2004/01/username-token-profile-1.0#PasswordText"
 SECRET_KEYS = (
     "password", "db_password", "adminPassword", "DB_PASSWORD", "passwd", "pwd", "api_key",
     "apiKey", "x-api-key", "client_secret", "secret", "access_token", "refresh_token", "token",
