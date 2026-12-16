@@ -7,6 +7,16 @@ change the configuration or the command line.
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-16
+
+Passwords where they used to be missed. The password of a URL is replaced when its user holds an
+`@`, wherever it is written again in the request and in every URL of a list written without
+spaces; an email address written after a URL's port or a list item is replaced whole; with the
+`URL` rule on, the values inside a URL are replaced where they are written again; a password in
+XML is replaced when its element has attributes, a namespace prefix or a CDATA section, or when
+a `key` or `name` attribute names it; and credentials of letters only after an `Authorization`
+name are replaced.
+
 ### Fixed
 
 - The password of a URL reached the provider in three cases: when the user held an `@`
@@ -698,7 +708,8 @@ it has not run in production yet. Read the threat model before relying on it.
   offline), non-root, with no configuration inside.
 - Documentation: usage, deployment, architecture, threat model, evaluation.
 
-[Unreleased]: https://github.com/jcjmenez/aliasgate/compare/v0.20.0...HEAD
+[Unreleased]: https://github.com/jcjmenez/aliasgate/compare/v0.21.0...HEAD
+[0.21.0]: https://github.com/jcjmenez/aliasgate/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/jcjmenez/aliasgate/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/jcjmenez/aliasgate/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/jcjmenez/aliasgate/compare/v0.17.0...v0.18.0
