@@ -136,7 +136,21 @@ None needed: the slice uses no provider shape or library API beyond those the co
 
 ## Decisions made while implementing
 
-(Filled in while implementing.)
+None changes a decision taken with the maintainer or made while writing this spec. Recorded for
+the pull request:
+
+- **The timing inputs are a test of their own**, `test_a_long_key_is_read_in_linear_time`:
+  `test_adversarial_input_is_scanned_in_linear_time` calls `detect`, which takes no key. Its keys
+  are of a million characters (full-width letters, `%25` repeated, `\u005c` repeated, letters with
+  an invisible character between them).
+- **More tests than listed**: `test_a_path_under_a_pwd_key_in_another_form_is_no_secret` (under
+  `pwd` a path is no secret, which only the decoded name tells) and, in `tests/test_engine.py`,
+  `test_a_key_that_names_an_ssn_only_as_written_reads_a_value_found_only_decoded`; the
+  `Authorization` test also has the key in bold letters.
+- **The generators reach their case.** Counted with a probe `@given` at 2,000 examples: 433 keys
+  of the changed property's generator, and 939 of the new property's, name an SSN or a secret
+  only decoded.
+- **No other expectation changes**: the tests of `main` pass on the new code (7,533 passed).
 
 ## Dependencies to add
 
@@ -242,8 +256,9 @@ invisible and other characters are built with `chr` and the helpers of `tests/te
   lists of this file, written in one of the forms at a drawn position, gives every span the
   key written plainly gives, for a bare SSN, a password and letters; its generator is checked to
   reach keys that name an SSN or a secret.
-- `test_adversarial_input_is_scanned_in_linear_time` gains `detect_keyed` under a key of
-  full-width letters, of `%25` repeated and of `\u005c` repeated.
+- `test_a_long_key_is_read_in_linear_time`: `detect_keyed` under a key of a million
+  characters, full-width letters, `%25` repeated and `\u005c` repeated (see "Decisions
+  made while implementing").
 
 `tests/test_engine.py`
 

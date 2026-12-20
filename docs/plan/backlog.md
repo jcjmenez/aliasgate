@@ -311,10 +311,16 @@ rule detector, the engine or the gateway with a mocked upstream):
   URL absorbs. The probe candidate `url-password-repeated` sent 120 of 120 requests on `main`,
   and with `URL` enabled 16 of its 64 controls too; none after the slice.
   An ML name first written only inside a URL is still no entity: the URL beats it anyway.
-- **A key read as written.** `detect_keyed` receives the key as the request writes it, so a key
+- **A key read as written. Cut into [slice 46](slice-46-keys-read-decoded.md)** (2026-12-20).
+  `detect_keyed` received the key as the request writes it, so a key
   with an invisible character (`s\u200bsn`, or a soft hyphen), in full-width letters
   (`ｐａｓｓｗｏｒｄ`) or with a percent escape (`api%5Fkey`) names no SSN or secret, and the
-  value under it is sent. Texts are read in those forms since slices 29, 31 and 33.
+  value under it was sent. Texts are read in those forms since slices 29, 31 and 33. The probe
+  candidates `ssn-key-in-another-form` and `secret-key-in-another-form` (keys in eight forms)
+  sent 480 of 480 and 378 of 504 requests on `main` (480 and 252 with the ML layer); none
+  after the slice, which reads a key as written and decoded. Still open: a key written with
+  superscript or circled letters or with letters of another script that look Latin, which a
+  text is not read in either.
 - **An XML element with attributes. Cut into
   [slice 45](slice-45-named-secret-leftovers.md)** (2026-12-15), with a namespace prefix
   (WS-Security's `<wsse:Password Type="…">`), a CDATA section, and an element named by a `key` or
@@ -438,6 +444,11 @@ these, each fails closed or only slows down):
   `DictionaryDetector` takes 36 ms per 10 KB with 5,000 varied terms (a regex trie would make
   it linear in the text); parsing, `prepare_request`, `apply`, encoding and restoring run on
   the event loop.
+- **A long key over many values** (found while specifying slice 46). The rules read the key
+  of every value again, so the cost is the length of the key times the number of values under
+  it: one key of 100 KB over 200 values took 0.2 to 2.3 s of `detect_keyed` on v0.21.0, and
+  1.2 to 8.9 s after slice 46, which also decodes it (full-width letters are the slowest).
+  Reading each distinct key once per request needs a change of the `KeyedDetector` contract.
 - Read but not reproduced: the non-streamed `unresolved_placeholders` count includes the text
   of `thinking` blocks, the streamed one does not; `aliasgate.eval` compares round trips on the
   text as written, not decoded; the OpenAI stream error path drops `raw_fields`, and

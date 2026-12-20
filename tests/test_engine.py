@@ -3374,6 +3374,23 @@ def test_keys_that_name_no_ssn_give_the_output_without_keys(
     assert engine.pseudonymize(texts, keys=dict.fromkeys(indexes, key)).texts == plain.texts
 
 
+def test_a_bare_ssn_under_a_key_in_another_form_is_replaced_wherever_it_appears() -> None:
+    # Slice 46: the key is read as a text is read; the message names no SSN keyword.
+    texts = ["Is 078051120 still on file?", "078051120"]
+    batch = _rules_engine().pseudonymize(texts, keys={1: full_width("ssn")})
+    assert batch.texts == ("Is [NATIONAL_ID_1] still on file?", "[NATIONAL_ID_1]")
+
+
+def test_a_key_that_names_an_ssn_only_as_written_reads_a_value_found_only_decoded() -> None:
+    # Slice 46: `ssn` U+200B `number` names an SSN as written, `ssnnumber` does not, and the
+    # value is read only in its decoded form, which the engine reads under the same key.
+    zwsp = chr(0x200B)
+    batch = _rules_engine().pseudonymize(
+        ["078" + zwsp + "051120"], keys={0: "ssn" + zwsp + "number"}
+    )
+    assert batch.texts == ("[NATIONAL_ID_1]",)
+
+
 # A dictionary term inside an email, a secret or an IBAN (slice 37) -----------------------------
 
 _INSIDE_TERMS = [Term("Quintanova", "ORG"), Term("West", "ORG"), Term("Lote 4111", "PROJECT")]

@@ -7,6 +7,13 @@ change the configuration or the command line.
 
 ## [Unreleased]
 
+### Fixed
+
+- A US SSN without hyphens, or a password, key or token, under an object key that names it
+  reached the provider when the key was written with an escape (`api%5Fkey`, `&#115;sn`), an
+  invisible character, or full-width or bold letters (`{"ｓｓｎ": "078051120"}`): the key is
+  now read as a text is read, as written and decoded (slice 46).
+
 ## [0.21.0] - 2026-12-16
 
 Passwords where they used to be missed. The password of a URL is replaced when its user holds an

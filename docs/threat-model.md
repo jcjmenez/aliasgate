@@ -83,12 +83,16 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    (`612 345 678-4111 1111 1111 1111`, read as part of a longer number), and one written with
    dashes inside and joined to another number by a dash (`078–05–1120–5`). A US SSN without
    hyphens is found in a text that names an SSN keyword and as the value of an object key that
-   names one (`{"ssn": "078051120"}` in tool-call arguments); still sent as written is one
-   anywhere else, such as under a key that names no SSN or in the examples of a tool schema.
+   names one (`{"ssn": "078051120"}` in tool-call arguments), also when the key is written
+   with an escape, an invisible character or letters in another form (`{"ｓｓｎ": …}`,
+   `customer%5Fssn`, slice 46); still sent as written is one anywhere else, such as under a
+   key that names no SSN, under one written with superscript or circled letters or with
+   letters of another script that look Latin, or in the examples of a tool schema.
    Keys and tokens are found by their prefix, a URL's password by its place in the URL, `Bearer`
    and `Basic` credentials after the word (slice 42), and a password, a key or a token by the name
    it is written under, in a text (`Password=…;`, `DB_PASSWORD=…`, `"password": "…"`,
-   `Authorization: Token …`) or as the value of an object key (slice 43); still sent as written are
+   `Authorization: Token …`) or as the value of an object key (slice 43), the key read as
+   written and decoded (`api%5Fkey`, `ｐａｓｓｗｏｒｄ`, slice 46); still sent as written are
    an unquoted value of letters only (`DB_PASSWORD=postgres`) or a number after such a name, a
    value after a space (`--password value`, `the password is …`) or a YAML or INI passphrase
    without quotes, the part of an unquoted value after a `&`, a `,` or a bracket, a value that is

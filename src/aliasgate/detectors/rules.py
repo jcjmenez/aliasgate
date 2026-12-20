@@ -23,6 +23,7 @@ from aliasgate.detectors.checksums import (
     luhn_valid,
     us_ssn_plausible,
 )
+from aliasgate.escapes import decode
 from aliasgate.types import (
     CREDIT_CARD,
     EMAIL,
@@ -739,6 +740,15 @@ def _named_secret(text: str, start: int, end: int, name: str) -> list[tuple[int,
     return _credentials(text, start, end, name)
 
 
+def _key_names(key: str) -> tuple[str, ...]:
+    """The key decoded as the engine reads a text (architecture §4.6: escapes decoded, invisible
+    characters removed, other forms read as ASCII), then as the request writes it; the key
+    once when both are the same. Removing an invisible character can join two words of a key
+    (`ssn` U+200B `number`), so a key names a value when either reading does (slice 46)."""
+    read = decode(key).text
+    return (key,) if read == key else (read, key)
+
+
 def _keyed_secret(text: str, key: str) -> list[tuple[int, int]]:
     """The secrets of a value whose key names one (`_named_secret`)."""
     return _named_secret(text, 0, len(text), key)
@@ -998,12 +1008,13 @@ class RuleDetector:
     the keyword is, and, through `detect_keyed`, in a value whose key names an SSN
     (`names_ssn`). A secret is also found by its name: the value of a field of the text whose
     name names a secret (`names_secret`), and, through `detect_keyed`, a value whose key names
-    one. Every rule reads the Unicode hyphens as "-", and the rules for numbers (IBAN,
-    card, identifiers, phone numbers) read the dashes as "-" too; but for phone numbers, they
-    also read each dash as a space. They also read a `+` between two letters or digits as a
-    space, with the dashes read either way, phone numbers only between two digits and in a
-    number that starts with a plus sign. A phone number is also found where it shares a run of
-    digit groups with other numbers.
+    one. A key names an SSN or a secret when it does as written or decoded as the engine reads
+    a text (architecture §4.6). Every rule reads the Unicode hyphens as "-", and the rules for
+    numbers (IBAN, card, identifiers, phone numbers) read the dashes as "-" too; but for phone
+    numbers, they also read each dash as a space. They also read a `+` between two letters or
+    digits as a space, with the dashes read either way, phone numbers only between two digits
+    and in a number that starts with a plus sign. A phone number is also found where it shares
+    a run of digit groups with other numbers.
     """
 
     name = "rules"
@@ -1031,7 +1042,8 @@ class RuleDetector:
 
     def detect_keyed(self, text: str, key: str) -> list[Span]:
         """The spans of `detect`, bare SSNs too when `key` names an SSN, and the value as a
-        `SECRET` when `key` names a secret (`names_secret`) and the value is one."""
+        `SECRET` when `key` names a secret (`names_secret`) and the value is one, read under
+        that name; `key` names one when it does as written or decoded (`escapes.decode`)."""
         return self._detect(text, key)
 
     def detect(self, text: str) -> list[Span]:
@@ -1043,6 +1055,7 @@ class RuleDetector:
         return self._detect(text, None)
 
     def _detect(self, text: str, key: str | None) -> list[Span]:
+        names = () if key is None else _key_names(key)
         text = text.translate(_PLAIN)
         numbers = text.translate(_DASHES)
         separated = text.translate(_DASH_SPACES)
@@ -1088,16 +1101,17 @@ class RuleDetector:
                     _scan_pem(text), passwords, _scan_named_secrets(text)
                 )
             )
-            if key is not None and names_secret(key):
+            name = next((name for name in names if names_secret(name)), None)
+            if name is not None:
                 spans.extend(
                     Span(start, end, SECRET, _SECRET_SCORE, _SOURCE, PRIORITY_RULE)
-                    for start, end in _keyed_secret(text, key)
+                    for start, end in _keyed_secret(text, name)
                 )
         spans.extend(
             Span(start, end, PHONE, _PHONE_SCORE, _SOURCE, PRIORITY_RULE)
             for start, end in self._phones(text, numbers)
         )
-        keyed = key is not None and names_ssn(key)
+        keyed = any(names_ssn(name) for name in names)
         if self._bare_ssns and (keyed or _SSN_KEYWORD.search(text) is not None):
             spans.extend(
                 Span(start, end, NATIONAL_ID, _SSN_SCORE, _SOURCE, PRIORITY_RULE)
