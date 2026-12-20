@@ -105,6 +105,15 @@ the values of decision 4. Two nits:
   in `max_request_bytes` would hold one worker thread for days on the branch (more than a day
   already on `main`); detection fails closed. Added to the backlog §11 entry of decision 2.
 
+A second review, of the fix (4b519bf): no blocker, no concern. `detect_keyed` gives every span
+`main` gives, by construction, and the engine merges the added ones into them. One nit, left:
+under a key whose two readings name two secrets, the credential that the `Authorization` reading
+finds after a scheme word stays an entity of its own (slice 43), so a common word
+(`{"password" + full-width Authorization: "hunter two"}` makes `two` one) is replaced wherever
+the request writes it, and a request is rejected where the audit finds it and propagation does
+not reach. Nothing is forwarded, and `main` does the same under `{"Authorization": "Token two"}`;
+`test_a_value_read_under_two_readings_of_its_key_is_replaced_whole` records it.
+
 ## Found while specifying (2026-12-20, synthetic data)
 
 **Rules.** On `main`, `RuleDetector.detect_keyed` found no bare SSN under `s` U+200B `sn`,
