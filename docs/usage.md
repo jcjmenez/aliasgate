@@ -583,6 +583,10 @@ others), the full-width forms that Chinese, Japanese and Korean input methods ty
 networks use for bold or monospace text (`𝟒𝟏𝟏𝟏 𝟏𝟏𝟏𝟏 𝟏𝟏𝟏𝟏 𝟏𝟏𝟏𝟏`), and the Latin ligatures of
 text copied from a PDF (`ﬁona.ﬂores@example.org`), also when a page writes them escaped
 (`&#65300;`). Each text is read with them as ASCII, as the provider's model reads it.
+So is the key of an object in tool-call arguments, tool inputs, input examples and metadata:
+a key written with an escape, an invisible character or letters in another form
+(`{"ｓｓｎ": "078051120"}`, `{"api%5Fkey": "…"}`, `customer&#95;ssn`) names an SSN or a
+secret as the key written plainly does.
 Superscripts (`²`), circled numbers (`①`), Roman numerals, `º` and letters of other scripts that
 look Latin (a Cyrillic `а`) are read as written.
 

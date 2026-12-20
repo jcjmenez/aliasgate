@@ -16,12 +16,15 @@ from aliasgate.detectors.rules import (
     _SPACES,
     DEFAULT_RULE_TYPES,
     RuleDetector,
+    _keyed_secret,
     _national_lengths,
     names_secret,
     names_ssn,
 )
+from aliasgate.escapes import decode
 from aliasgate.resolve import resolve_overlaps
 from aliasgate.types import PRIORITY_RULE, Span
+from test_forms import MATH_BOLD, full_width, mathematical
 
 DETECTOR = RuleDetector()
 WITH_URL = RuleDetector(enabled_types=DEFAULT_RULE_TYPES | {"URL"})
@@ -803,7 +806,46 @@ def test_bare_ssns_under_an_ssn_key_are_not_reported_when_national_ids_are_disab
     assert detector.detect_keyed("078051120", "ssn") == []
 
 
-_KEYS = st.one_of(st.sampled_from(SSN_KEYS + OTHER_KEYS), st.text(max_size=12))
+_ZWSP, _SHY = chr(0x200B), chr(0x00AD)
+
+
+def _key_forms(key: str, at: int) -> dict[str, str]:
+    """The key written in each form the engine reads in a text (architecture §4.6): an invisible
+    character before its character at `at`, all of it full-width or its letters in bold, that
+    character as a percent escape, an HTML character reference or a JSON escape written as six
+    characters, or a percent-encoded U+200B before it (slice 46)."""
+    head, char, tail = key[:at], key[at], key[at + 1 :]
+    return {
+        "zwsp": head + _ZWSP + char + tail,
+        "soft-hyphen": head + _SHY + char + tail,
+        "full-width": full_width(key),
+        "bold": mathematical(key, MATH_BOLD),
+        "percent": f"{head}%{ord(char):02X}{tail}",
+        "reference": f"{head}&#{ord(char)};{tail}",
+        "json-escape": f"{head}{chr(92)}u{ord(char):04x}{tail}",
+        "percent-zwsp": f"{head}%E2%80%8B{char}{tail}",
+    }
+
+
+_KEY_FORM_NAMES = sorted(_key_forms("ab", 1))
+
+
+def _keys_in_a_form(keys: list[str]) -> st.SearchStrategy[str]:
+    """A key of `keys` written in one of the forms of `_key_forms`, at a drawn position."""
+    return st.sampled_from([key for key in keys if key]).flatmap(
+        lambda key: st.builds(
+            lambda at, form: _key_forms(key, at)[form],
+            st.integers(0, len(key) - 1),
+            st.sampled_from(_KEY_FORM_NAMES),
+        )
+    )
+
+
+_KEYS = st.one_of(
+    st.sampled_from(SSN_KEYS + OTHER_KEYS),
+    _keys_in_a_form(SSN_KEYS + OTHER_KEYS),
+    st.text(max_size=12),
+)
 _NUMBER_TEXTS = st.one_of(_PLAUSIBLE_SSNS, st.text(alphabet="0123456789 -SsNn:x", max_size=24))
 
 
@@ -814,8 +856,10 @@ def test_detect_keyed_holds_every_span_of_detect_and_no_more_under_other_keys(
     plain = DETECTOR.detect(text)
     keyed = DETECTOR.detect_keyed(text, key)
     assert set(plain) <= set(keyed)
-    # Since slice 43 a key that names a secret adds its value (approved by the maintainer).
-    if not names_ssn(key) and not names_secret(key):
+    # Since slice 43 a key that names a secret adds its value, and since slice 46 a key names
+    # one as written or decoded (both approved by the maintainer).
+    readings = (key, decode(key).text)
+    if not any(names_ssn(name) or names_secret(name) for name in readings):
         assert keyed == plain
 
 
@@ -2967,3 +3011,173 @@ def test_sixteen_letters_unquoted_under_another_name_stay(name: str) -> None:
     # Only an Authorization name makes 16 letters a credential; elsewhere slice 43's decision 2
     # holds: an unquoted value of letters reads as code or prose.
     assert _found(DETECTOR, name + "=" + _LETTERS, "SECRET") == []
+
+
+# --- An object key read as a text is read (slice 46) --------------------------------------------
+
+
+def _forms_of(*keys: tuple[str, int]) -> dict[str, str]:
+    return {f"{key}-{name}": form for key, at in keys for name, form in _key_forms(key, at).items()}
+
+
+SSN_KEY_FORMS = _forms_of(("ssn", 1), ("customer_ssn", 10), ("SSN", 1), ("socialSecurityNumber", 3))
+# A percent escape of a percent sign, and an HTML reference written escaped: two levels.
+SSN_KEY_FORMS |= {"percent-escaped-percent": "%2573sn", "escaped-reference": "&amp;#115;sn"}
+SECRET_KEY_FORMS = _forms_of(
+    ("password", 4), ("api_key", 3), ("client_secret", 9), ("pwd", 1), ("GITHUB_TOKEN", 6)
+)
+OTHER_KEY_FORMS = _forms_of(("note", 1), ("order_id", 5), ("tin", 1), ("tax_id", 3))
+
+
+@pytest.mark.parametrize("key", list(SSN_KEY_FORMS.values()), ids=list(SSN_KEY_FORMS))
+def test_a_key_in_another_form_names_an_ssn(key: str) -> None:
+    for value in ("078051120", "078 05 1120"):
+        assert _keyed(DETECTOR, value, key, "NATIONAL_ID") == [value]
+
+
+@pytest.mark.parametrize("key", list(SECRET_KEY_FORMS.values()), ids=list(SECRET_KEY_FORMS))
+def test_a_key_in_another_form_names_a_secret(key: str) -> None:
+    for value in (_PASSWORD, _HEX, "tangerine" + "harbor"):
+        assert _keyed(DETECTOR, value, key, "SECRET") == [value]
+
+
+@pytest.mark.parametrize(
+    "key",
+    [full_width("Authorization"), mathematical("Authorization", MATH_BOLD), "A%75thorization"],
+    ids=["full-width", "bold", "percent"],
+)
+def test_an_authorization_key_in_another_form_gives_the_credentials_without_the_scheme(
+    key: str,
+) -> None:
+    assert _keyed(DETECTOR, "Token " + _LETTERS, key, "SECRET") == [_LETTERS]
+
+
+def test_a_key_that_names_an_ssn_only_as_written_still_names_one() -> None:
+    # Removing the invisible character joins the words: `ssnnumber` names no SSN.
+    key = "ssn" + _ZWSP + "number"
+    assert not names_ssn(decode(key).text)
+    assert _keyed(DETECTOR, "078051120", key, "NATIONAL_ID") == ["078051120"]
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "expected"),
+    [
+        ("password" + full_width("Authorization"), "tangerine" + "harbor", ["tangerineharbor"]),
+        ("password" + full_width("Authorization"), "hunter two", ["hunter two", "two"]),
+        ("Authorization" + full_width("Password"), "Token super" + "secret", ["supersecret"]),
+        ("Authorization" + full_width("Password"), "Bearer super" + "secret", ["supersecret"]),
+        # The value repeats the key read decoded, which names it, but not the key as written.
+        ("xPass" + _ZWSP + "word", "xPassword", ["xPassword"]),
+    ],
+    ids=["authorization-folded", "two-words", "token", "bearer", "repeats-the-decoded-key"],
+)
+def test_a_key_whose_two_readings_name_a_secret_reads_the_value_under_both(
+    key: str, value: str, expected: list[str]
+) -> None:
+    # Found by the security review: read under the decoded key only, each value was sent.
+    assert _keyed(DETECTOR, value, key, "SECRET") == expected
+
+
+def test_a_value_that_repeats_its_key_is_no_secret() -> None:
+    assert _keyed(DETECTOR, "xPassword", "xPassword", "SECRET") == []
+    assert _keyed(DETECTOR, "xPassword", full_width("xPassword"), "SECRET") == []
+
+
+def test_a_path_under_a_pwd_key_in_another_form_is_no_secret() -> None:
+    for key in ("pwd", full_width("pwd"), "p%77d"):
+        assert _keyed(DETECTOR, "/srv/app", key, "SECRET") == []
+        assert _keyed(DETECTOR, _PASSWORD, key, "SECRET") == [_PASSWORD]
+
+
+@pytest.mark.parametrize("key", list(OTHER_KEY_FORMS.values()), ids=list(OTHER_KEY_FORMS))
+def test_a_key_in_another_form_that_names_nothing_gives_the_spans_of_detect(key: str) -> None:
+    for value in ("078051120", _PASSWORD, "Ana " + _PASSWORD + " 078 05 1120"):
+        assert DETECTOR.detect_keyed(value, key) == DETECTOR.detect(value)
+
+
+_PLAIN_KEYS = [key for key in SSN_KEYS + OTHER_KEYS + SECRET_NAMES + NOT_SECRET_NAMES if key]
+
+
+@given(
+    st.sampled_from(_PLAIN_KEYS).flatmap(
+        lambda key: st.tuples(
+            st.just(key), st.integers(0, len(key) - 1), st.sampled_from(_KEY_FORM_NAMES)
+        )
+    ),
+    st.sampled_from(["078051120", "078 05 1120", _PASSWORD, _LETTERS, "Token " + _LETTERS]),
+)
+def test_a_key_in_any_form_names_at_least_what_it_names_written_plainly(
+    drawn: tuple[str, int, str], value: str
+) -> None:
+    key, at, form = drawn
+    written = _key_forms(key, at)[form]
+    assert decode(written).text == key
+    assert set(DETECTOR.detect_keyed(value, key)) <= set(DETECTOR.detect_keyed(value, written))
+
+
+_NAMES = [name for name in SECRET_NAMES + NOT_SECRET_NAMES + SSN_KEYS if name.isascii() and name]
+_FOLDS = st.sampled_from([full_width, lambda name: mathematical(name, MATH_BOLD)])
+# A name of these lists joined to another, one of them in folded letters, in any order: the two
+# readings of such a key may name two different secrets (found by the security review of slice
+# 46). The other name is an Authorization name half the time, which reads a value differently
+# from every other name.
+_OTHER_NAMES = st.one_of(
+    st.sampled_from(["Authorization", "authorization", "Proxy-Authorization"]),
+    st.sampled_from(_NAMES),
+)
+_ORDERS = (
+    lambda name, other, fold: fold(name) + other,
+    lambda name, other, fold: name + fold(other),
+    lambda name, other, fold: fold(other) + name,
+    lambda name, other, fold: other + fold(name),
+)
+_MIXED_KEYS = st.builds(
+    lambda order, name, other, fold: order(name, other, fold),
+    st.sampled_from(_ORDERS),
+    st.sampled_from(_NAMES),
+    _OTHER_NAMES,
+    _FOLDS,
+)
+_KEYED_VALUES = st.sampled_from(
+    [
+        "tangerine" + "harbor",
+        "hunter two",
+        "Token super" + "secret",
+        "Bearer super" + "secret",
+        "Token " + _LETTERS,
+        _LETTERS,
+        _PASSWORD,
+        "/srv/app",
+        "078051120",
+    ]
+)
+
+
+@given(st.one_of(_MIXED_KEYS, _keys_in_a_form(_NAMES)), _KEYED_VALUES)
+def test_every_reading_of_a_key_that_names_a_secret_gives_its_secrets(key: str, value: str) -> None:
+    keyed = {
+        (span.start, span.end)
+        for span in DETECTOR.detect_keyed(value, key)
+        if span.entity_type == "SECRET"
+    }
+    for name in (key, decode(key).text):
+        if names_secret(name):
+            assert set(_keyed_secret(value, name)) <= keyed
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        full_width("a") * 1_000_000,
+        "%25" * 300_000 + "41",
+        (chr(92) + "u005c") * 150_000 + "ssn",
+        (_ZWSP + "a") * 500_000,
+    ],
+    ids=["full-width", "percent-chain", "backslash-chain", "invisible"],
+)
+def test_a_long_key_is_read_in_linear_time(key: str) -> None:
+    started = time.perf_counter()
+    DETECTOR.detect_keyed("078051120", key)
+    # Reading a key is linear, at most MAX_LEVELS times (well under 2 s here); the bound sits
+    # far above it, as in test_adversarial_input_is_scanned_in_linear_time.
+    assert time.perf_counter() - started < 15.0

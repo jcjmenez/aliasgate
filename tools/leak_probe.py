@@ -1051,6 +1051,29 @@ def _candidates() -> tuple[Candidate, ...]:
             keys=("Authorization", "proxy_authorization"),
             shapes=("flat", "nested"),
         ),
+        Candidate(
+            "ssn-key-in-another-form",
+            "a US SSN without hyphens under a key that names an SSN in another form: an "
+            "invisible character, full-width or bold letters, or an escape inside it",
+            _SSN_FORMS,
+            places=OBJECT_PLACES,
+            keys=_SSN_KEYS_IN_ANOTHER_FORM,
+            shapes=("flat", "nested"),
+        ),
+        Candidate(
+            "secret-key-in-another-form",
+            "a password, key or token under a key that names it in another form: an invisible "
+            "character, full-width or bold letters, or an escape inside it",
+            (
+                Form("mixed", _PASSWORD, _PW),
+                Form("letters", "tangerine" + "harbor", ("tangerineharbor",)),
+                Form("hex", _HEX, _HEX_PW),
+                Form("token-control", _token(""), _TOKEN, control=True),
+            ),
+            places=OBJECT_PLACES,
+            keys=_SECRET_KEYS_IN_ANOTHER_FORM,
+            shapes=("flat", "nested"),
+        ),
     )
 
 
@@ -1132,6 +1155,44 @@ SECRET_KEYS = (
 
 
 _BASIC = (_basic()[:16].casefold(),)
+
+_FULL_WIDTH = str.maketrans({chr(code): chr(code + 0xFEE0) for code in range(0x21, 0x7F)})
+_BOLD = str.maketrans(
+    {
+        **{chr(ord("A") + index): chr(0x1D400 + index) for index in range(26)},
+        **{chr(ord("a") + index): chr(0x1D41A + index) for index in range(26)},
+    }
+)
+
+
+def _key_forms(key: str, split: int) -> tuple[str, ...]:
+    """The key in the forms the engine reads in a text (architecture 4.6): an invisible
+    character before its character at `split`, full-width or bold letters, and that character
+    as a percent escape, an HTML character reference, a JSON escape that the request's own
+    JSON does not decode, or a percent-encoded invisible character before it."""
+    head, char, tail = key[:split], key[split], key[split + 1 :]
+    return (
+        head + _ZWSP + char + tail,
+        head + _SHY + char + tail,
+        key.translate(_FULL_WIDTH),
+        key.translate(_BOLD),
+        f"{head}%{ord(char):02X}{tail}",
+        f"{head}&#{ord(char)};{tail}",
+        f"{head}{chr(92)}u{ord(char):04x}{tail}",
+        f"{head}%E2%80%8B{char}{tail}",
+    )
+
+
+_SSN_KEYS_IN_ANOTHER_FORM = tuple(
+    form
+    for key, split in (("ssn", 1), ("customer_ssn", 10), ("socialSecurityNumber", 3))
+    for form in _key_forms(key, split)
+)
+_SECRET_KEYS_IN_ANOTHER_FORM = tuple(
+    form
+    for key, split in (("password", 4), ("api_key", 3), ("client_secret", 9))
+    for form in _key_forms(key, split)
+)
 
 
 CANDIDATES: dict[str, Candidate] = {candidate.name: candidate for candidate in _candidates()}
