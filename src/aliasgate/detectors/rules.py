@@ -742,8 +742,8 @@ def _named_secret(text: str, start: int, end: int, name: str) -> list[tuple[int,
 
 def _key_names(key: str) -> tuple[str, ...]:
     """The key decoded as the engine reads a text (architecture §4.6: escapes decoded, invisible
-    characters removed, other forms read as ASCII), then as the request writes it; the key
-    once when both are the same. Removing an invisible character can join two words of a key
+    characters removed, other forms read as ASCII) and as the request writes it; the key once
+    when both are the same. Removing an invisible character can join two words of a key
     (`ssn` U+200B `number`), so a key names a value when either reading does (slice 46)."""
     read = decode(key).text
     return (key,) if read == key else (read, key)
@@ -1041,9 +1041,9 @@ class RuleDetector:
         self._phone_regions = regions if PHONE in enabled else ()
 
     def detect_keyed(self, text: str, key: str) -> list[Span]:
-        """The spans of `detect`, bare SSNs too when `key` names an SSN, and the value as a
-        `SECRET` when `key` names a secret (`names_secret`) and the value is one, read under
-        that name; `key` names one when it does as written or decoded (`escapes.decode`)."""
+        """The spans of `detect`, bare SSNs too when `key` names an SSN, and the secrets of the
+        value under each reading of `key` that names a secret (`names_secret`): the key as
+        written and decoded (`escapes.decode`)."""
         return self._detect(text, key)
 
     def detect(self, text: str) -> list[Span]:
@@ -1101,12 +1101,15 @@ class RuleDetector:
                     _scan_pem(text), passwords, _scan_named_secrets(text)
                 )
             )
-            name = next((name for name in names if names_secret(name)), None)
-            if name is not None:
-                spans.extend(
-                    Span(start, end, SECRET, _SECRET_SCORE, _SOURCE, PRIORITY_RULE)
-                    for start, end in _keyed_secret(text, name)
-                )
+            # Read under each reading of the key that names a secret: two readings may name
+            # different ones (`password` and an `Authorization` in full-width letters), and the
+            # engine merges the secrets that overlap (slice 46, after the security review).
+            spans.extend(
+                Span(start, end, SECRET, _SECRET_SCORE, _SOURCE, PRIORITY_RULE)
+                for name in names
+                if names_secret(name)
+                for start, end in _keyed_secret(text, name)
+            )
         spans.extend(
             Span(start, end, PHONE, _PHONE_SCORE, _SOURCE, PRIORITY_RULE)
             for start, end in self._phones(text, numbers)

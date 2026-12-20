@@ -62,11 +62,11 @@ These follow from the decisions above or from the existing contracts. They are b
   two words: `ssn` U+200B `number` names an SSN as written (its words are `ssn` and `number`),
   and `ssnnumber`, its decoded form, names none. Reading only the decoded form would send a value
   under such a key that only its decoded form lets the rules read (`078` U+200B `051120`).
-- **The decoded name is the one a secret is read under.** When the decoded key names a secret, it
-  is the name `_keyed_secret` gets, as the provider's model reads it: under `Ａｕｔｈｏｒｉｚａｔｉｏｎ`
-  only the credentials after the scheme word are replaced, and a value that repeats the key
-  as read is the key's name, not a secret. The key as written is used only when its decoded
-  form names none.
+- **Each reading that names a secret is a name the value is read under** (decision 4, after
+  the security review; this spec first read it under the decoded key only, and under the key as
+  written only when the decoded one named none). Under `Ａｕｔｈｏｒｉｚａｔｉｏｎ` only the
+  credentials after the scheme word are replaced, since the key as written names nothing; under
+  a key whose two readings both name a secret, the value gives the secrets of both.
 - **The key is decoded as a text is**: `escapes.decode(key)` with its defaults, up to
   `MAX_LEVELS` levels. The request's own JSON decoded one level already, so a JSON escape inside
   a key is a second level, as in a text (`"s\\u0073n"` in the body).
@@ -77,6 +77,33 @@ These follow from the decisions above or from the existing contracts. They are b
   `escapes` imports only `forms` and `invisible`: no cycle.
 - **The key itself is unchanged.** It is a label slot (slice 21), replaced only where it holds a
   detected value; a key in another form is forwarded as written, as any other key.
+
+## Decisions taken with the maintainer after the security review (2026-12-20)
+
+4. **A value is read under every reading of its key that names a secret.** Read under the
+   decoded key only, a value that `main` replaced was sent when both readings name a secret and
+   read the value differently: `{"passwordＡｕｔｈｏｒｉｚａｔｉｏｎ": "tangerineharbor"}` (under the
+   decoded `Authorization` name, letters alone are a scheme word), `"hunter two"` there (only
+   `two` was replaced), and `{"AuthorizationＰａｓｓｗｏｒｄ": "Token supersecret"}` (under
+   the decoded name the value is written as the name of a secret). The spans of both readings
+   are reported and the engine merges the secrets that overlap, so the keyed path gives every
+   span `main` gives. So `{"xPass" U+200B "word": "xPassword"}` is replaced, as on `main`.
+   Rejected: the same but for a value that repeats the decoded key, the one case that would stay
+   below `main` (harmless: the key, forwarded as written, already holds the text); keeping the
+   decoded reading first and recording such keys as a residual risk.
+
+## Found by the security review (2026-12-20, synthetic data)
+
+No blocker. One concern, settled by decision 4: under a key whose two readings both name a
+secret, but end differently (`authorization` and another name) or the value repeats the decoded
+key, the first version (34b43c2) reported fewer spans than `main`. Reproduced on both trees with
+the values of decision 4. Two nits:
+- `_key_names` decodes the key on every keyed call, also when neither `SECRET` nor `NATIONAL_ID`
+  is enabled, and twice per value whose text has a decoded form. Left: both types are on by
+  default, and with both off the cost is one reading of the key per value.
+- A key of a million full-width letters over the about 1.7 million one-character items that fit
+  in `max_request_bytes` would hold one worker thread for days on the branch (more than a day
+  already on `main`); detection fails closed. Added to the backlog §11 entry of decision 2.
 
 ## Found while specifying (2026-12-20, synthetic data)
 
@@ -175,8 +202,8 @@ None.
 - `_key_names(key) -> tuple[str, ...]`: the key decoded (`escapes.decode(key).text`), then as
   written; the key alone when both are the same.
 - `RuleDetector._detect(text, key)`:
-  - the value is a `SECRET` under the first of `_key_names(key)` that names a secret
-    (`names_secret`), and `_keyed_secret` reads it under that name;
+  - the value gives the secrets `_keyed_secret` reads in it under each of `_key_names(key)`
+    that names a secret (`names_secret`), decision 4;
   - a bare SSN is read when any of `_key_names(key)` names an SSN (`names_ssn`);
   - without a key, nothing changes.
 - The docstrings of `RuleDetector` and `detect_keyed` say that a key names a value when it does
@@ -248,8 +275,13 @@ invisible and other characters are built with `chr` and the helpers of `tests/te
   full-width and with a percent escape, `Token` and 20 letters; the scheme word stays.
 - `test_a_key_that_names_an_ssn_only_as_written_still_names_one`: `ssn` U+200B `number`, with
   the value plain and with an invisible character inside it read through the engine.
-- `test_a_value_that_repeats_its_key_read_decoded_is_no_secret`: `xPass` U+200B `word` with the
-  value `xPassword`.
+- After the security review (decision 4), in place of a test that a value repeating its key
+  read decoded is no secret: `test_a_key_whose_two_readings_name_a_secret_reads_the_value_under_both`
+  (the reproductions of decision 4 and `xPass` U+200B `word` with `xPassword`),
+  `test_a_value_that_repeats_its_key_is_no_secret` (plain and full-width), and the property
+  `test_every_reading_of_a_key_that_names_a_secret_gives_its_secrets`, over keys of a name and
+  another in folded letters, in any order, half the time an `Authorization` name, and over the
+  forms of the names; at 100 examples it fails on 34b43c2 with 9 seeds of 10.
 - `test_a_key_in_another_form_that_names_nothing_gives_the_spans_of_detect`: the forms of `note`,
   `order_id`, `tin` and `tax_id`.
 - Property `test_a_key_in_any_form_names_at_least_what_it_names_written_plainly`: a key of the
@@ -264,6 +296,9 @@ invisible and other characters are built with `chr` and the helpers of `tests/te
 
 - `test_a_bare_ssn_under_a_key_in_another_form_is_replaced_wherever_it_appears`: the SSN under
   `ｓｓｎ` and in a message that names no keyword get one placeholder.
+- After the security review: `test_a_value_read_under_two_readings_of_its_key_is_replaced_whole`:
+  `hunter two` under `password` and a full-width `Authorization` is one secret, and its
+  credential `two` stays an entity of its own (slice 43).
 
 `tests/proxy/test_app_keys_read_decoded.py`
 
@@ -275,10 +310,12 @@ invisible and other characters are built with `chr` and the helpers of `tests/te
 
 **Mutation** (`tools/mutants.py`):
 - `_key_names` returns the key as written only; returns the decoded key only; returns the two
-  readings the other way round;
+  readings the other way round (equivalent after decision 4: every reading is read);
 - `escapes.decode` called with `json_only=True`; with `surface=True`;
 - the SSN check reads the key as written only;
-- `_keyed_secret` gets the key as written whatever reading named the secret.
+- `_keyed_secret` gets the key as written whatever reading named the secret;
+- after the security review: only the first reading that names a secret is read (34b43c2);
+  only the reading as written is read for a secret.
 
 ## Acceptance checklist
 

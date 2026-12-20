@@ -448,7 +448,10 @@ these, each fails closed or only slows down):
   of every value again, so the cost is the length of the key times the number of values under
   it: one key of 100 KB over 200 values took 0.2 to 2.3 s of `detect_keyed` on v0.21.0, and
   1.2 to 8.9 s after slice 46, which also decodes it (full-width letters are the slowest).
-  Reading each distinct key once per request needs a change of the `KeyedDetector` contract.
+  At the extreme, a key of a million full-width letters over the about 1.7 million
+  one-character items that fit in `max_request_bytes` would hold one worker thread for days
+  (more than a day before slice 46); detection fails closed, and has no time limit. Reading
+  each distinct key once per request needs a change of the `KeyedDetector` contract.
 - Read but not reproduced: the non-streamed `unresolved_placeholders` count includes the text
   of `thinking` blocks, the streamed one does not; `aliasgate.eval` compares round trips on the
   text as written, not decoded; the OpenAI stream error path drops `raw_fields`, and

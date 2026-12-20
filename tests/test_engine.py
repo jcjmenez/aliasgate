@@ -3391,6 +3391,17 @@ def test_a_key_that_names_an_ssn_only_as_written_reads_a_value_found_only_decode
     assert batch.texts == ("[NATIONAL_ID_1]",)
 
 
+def test_a_value_read_under_two_readings_of_its_key_is_replaced_whole() -> None:
+    # Slice 46, after the security review: `password` as written gives the whole value and
+    # `Authorization` decoded its credential after the scheme word; the engine merges them into
+    # one secret, and the credential stays an entity of its own, as a secret's inner values do
+    # since slice 43, so it is replaced wherever else the request writes it.
+    batch = _rules_engine().pseudonymize(
+        ["hunter two", "two hunters"], keys={0: "password" + full_width("Authorization")}
+    )
+    assert batch.texts == ("[SECRET_1]", "[SECRET_2] hunters")
+
+
 # A dictionary term inside an email, a secret or an IBAN (slice 37) -----------------------------
 
 _INSIDE_TERMS = [Term("Quintanova", "ORG"), Term("West", "ORG"), Term("Lote 4111", "PROJECT")]

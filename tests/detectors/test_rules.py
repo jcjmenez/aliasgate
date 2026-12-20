@@ -16,6 +16,7 @@ from aliasgate.detectors.rules import (
     _SPACES,
     DEFAULT_RULE_TYPES,
     RuleDetector,
+    _keyed_secret,
     _national_lengths,
     names_secret,
     names_ssn,
@@ -3058,9 +3059,28 @@ def test_a_key_that_names_an_ssn_only_as_written_still_names_one() -> None:
     assert _keyed(DETECTOR, "078051120", key, "NATIONAL_ID") == ["078051120"]
 
 
-def test_a_value_that_repeats_its_key_read_decoded_is_no_secret() -> None:
+@pytest.mark.parametrize(
+    ("key", "value", "expected"),
+    [
+        ("password" + full_width("Authorization"), "tangerine" + "harbor", ["tangerineharbor"]),
+        ("password" + full_width("Authorization"), "hunter two", ["hunter two", "two"]),
+        ("Authorization" + full_width("Password"), "Token super" + "secret", ["supersecret"]),
+        ("Authorization" + full_width("Password"), "Bearer super" + "secret", ["supersecret"]),
+        # The value repeats the key read decoded, which names it, but not the key as written.
+        ("xPass" + _ZWSP + "word", "xPassword", ["xPassword"]),
+    ],
+    ids=["authorization-folded", "two-words", "token", "bearer", "repeats-the-decoded-key"],
+)
+def test_a_key_whose_two_readings_name_a_secret_reads_the_value_under_both(
+    key: str, value: str, expected: list[str]
+) -> None:
+    # Found by the security review: read under the decoded key only, each value was sent.
+    assert _keyed(DETECTOR, value, key, "SECRET") == expected
+
+
+def test_a_value_that_repeats_its_key_is_no_secret() -> None:
     assert _keyed(DETECTOR, "xPassword", "xPassword", "SECRET") == []
-    assert _keyed(DETECTOR, "xPassword", "xPass" + _ZWSP + "word", "SECRET") == []
+    assert _keyed(DETECTOR, "xPassword", full_width("xPassword"), "SECRET") == []
 
 
 def test_a_path_under_a_pwd_key_in_another_form_is_no_secret() -> None:
@@ -3093,6 +3113,56 @@ def test_a_key_in_any_form_names_at_least_what_it_names_written_plainly(
     written = _key_forms(key, at)[form]
     assert decode(written).text == key
     assert set(DETECTOR.detect_keyed(value, key)) <= set(DETECTOR.detect_keyed(value, written))
+
+
+_NAMES = [name for name in SECRET_NAMES + NOT_SECRET_NAMES + SSN_KEYS if name.isascii() and name]
+_FOLDS = st.sampled_from([full_width, lambda name: mathematical(name, MATH_BOLD)])
+# A name of these lists joined to another, one of them in folded letters, in any order: the two
+# readings of such a key may name two different secrets (found by the security review of slice
+# 46). The other name is an Authorization name half the time, which reads a value differently
+# from every other name.
+_OTHER_NAMES = st.one_of(
+    st.sampled_from(["Authorization", "authorization", "Proxy-Authorization"]),
+    st.sampled_from(_NAMES),
+)
+_ORDERS = (
+    lambda name, other, fold: fold(name) + other,
+    lambda name, other, fold: name + fold(other),
+    lambda name, other, fold: fold(other) + name,
+    lambda name, other, fold: other + fold(name),
+)
+_MIXED_KEYS = st.builds(
+    lambda order, name, other, fold: order(name, other, fold),
+    st.sampled_from(_ORDERS),
+    st.sampled_from(_NAMES),
+    _OTHER_NAMES,
+    _FOLDS,
+)
+_KEYED_VALUES = st.sampled_from(
+    [
+        "tangerine" + "harbor",
+        "hunter two",
+        "Token super" + "secret",
+        "Bearer super" + "secret",
+        "Token " + _LETTERS,
+        _LETTERS,
+        _PASSWORD,
+        "/srv/app",
+        "078051120",
+    ]
+)
+
+
+@given(st.one_of(_MIXED_KEYS, _keys_in_a_form(_NAMES)), _KEYED_VALUES)
+def test_every_reading_of_a_key_that_names_a_secret_gives_its_secrets(key: str, value: str) -> None:
+    keyed = {
+        (span.start, span.end)
+        for span in DETECTOR.detect_keyed(value, key)
+        if span.entity_type == "SECRET"
+    }
+    for name in (key, decode(key).text):
+        if names_secret(name):
+            assert set(_keyed_secret(value, name)) <= keyed
 
 
 @pytest.mark.parametrize(
