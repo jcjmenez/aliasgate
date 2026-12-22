@@ -6,9 +6,10 @@ Each candidate is a set of synthetic values written in the forms a backlog item 
 probe builds the gateway in process from real settings (the default rules and a dictionary of
 three synthetic terms), mocks both upstreams with respx, sends every form in every place the
 candidate names (pasted text, a tool result, OpenAI tool-call arguments and metadata, an
-Anthropic tool input and input examples, tool schema values, the citations and the audio
-transcript of an earlier answer) and reads what reaches the mocked upstream. A request leaks
-when the upstream body, read as `readings` reads it, still holds a fragment that identifies the
+Anthropic tool input and input examples, tool schema values, the grammar of a custom tool,
+Anthropic metadata, the citations and the audio transcript of an earlier answer, the query string
+of the request) and reads what reaches the mocked upstream. A request leaks when the upstream
+body or query string, read as `readings` reads it, still holds a fragment that identifies the
 value; a request the gateway rejects reaches no upstream and does not leak. Controls are the
 plain forms the gateway already finds: a control that leaks means the probe itself is broken,
 and the exit status is 1.
@@ -34,7 +35,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 import httpx
 import respx
@@ -165,12 +166,15 @@ def _texts(value: Json) -> Iterator[str]:
 
 def readings(body: bytes) -> list[str]:
     """Every string, key and number of a JSON body, folded, at each of `LEVELS` levels of
-    decoded escapes."""
+    decoded escapes, also without its backslashes, which a regular expression puts before
+    punctuation."""
     parsed = json.loads(body, parse_int=_Number, parse_float=_Number, parse_constant=_Number)
     views = []
     for text in _texts(parsed):
         for _ in range(LEVELS):
             views.append(fold(text))
+            if "\\" in text:
+                views.append(fold(text.replace("\\", "")))
             text = decode(text)
     return views
 
@@ -188,7 +192,8 @@ def recoverable(fragments: Iterable[str], body: bytes) -> bool:
 class Place:
     """Where a value goes in a request. `kind` says what `build` takes: a text, an object that
     holds the value, or the properties of a tool schema. `build` returns None when the place
-    cannot hold it."""
+    cannot hold it. A place of kind `query` holds a text in the request's query string, and
+    `build` gives the body sent with it."""
 
     name: str
     route: str
@@ -250,6 +255,18 @@ def _openai_schema(properties: dict[str, Any]) -> Body:
 def _anthropic_schema(properties: dict[str, Any]) -> Body:
     tool = {"name": "lookup", "input_schema": {"type": "object", "properties": properties}}
     return _anthropic([{"role": "user", "content": "Hi"}], tools=[tool])
+
+
+def _openai_grammar(syntax: str, definition: str) -> Body:
+    grammar = {"syntax": syntax, "definition": definition}
+    custom = {"name": "lookup", "format": {"type": "grammar", "grammar": grammar}}
+    return _openai(
+        [{"role": "user", "content": "Hi"}], tools=[{"type": "custom", "custom": custom}]
+    )
+
+
+def _anthropic_metadata(metadata: dict[str, Any]) -> Body:
+    return _anthropic([{"role": "user", "content": "Hi"}], metadata=metadata)
 
 
 def _answered(answer: dict[str, Any]) -> list[dict[str, Any]]:
@@ -335,6 +352,32 @@ PLACES: dict[str, Place] = {
         Place("anthropic-input-examples", "anthropic", "object", _anthropic_examples),
         Place("openai-schema", "openai", "schema", _openai_schema),
         Place("anthropic-schema", "anthropic", "schema", _anthropic_schema),
+        Place(
+            "openai-grammar-lark",
+            "openai",
+            "text",
+            lambda t: _openai_grammar("lark", f'start: "{t}"'),
+        ),
+        # A regular expression escapes the punctuation and the spaces of the value.
+        Place(
+            "openai-grammar-regex",
+            "openai",
+            "text",
+            lambda t: _openai_grammar("regex", f"^{re.escape(t)}$"),
+        ),
+        Place("anthropic-metadata", "anthropic", "object", _anthropic_metadata),
+        Place(
+            "openai-query",
+            "openai",
+            "query",
+            lambda _: _openai([{"role": "user", "content": "Hi"}]),
+        ),
+        Place(
+            "anthropic-query",
+            "anthropic",
+            "query",
+            lambda _: _anthropic([{"role": "user", "content": "Hi"}]),
+        ),
         Place("openai-annotation", "openai", "text", _openai_annotation),
         Place("openai-transcript", "openai", "text", _openai_transcript),
         Place("anthropic-citation", "anthropic", "text", _anthropic_citation),
@@ -348,6 +391,8 @@ OBJECT_PLACES = (
     "anthropic-input-examples",
 )
 SCHEMA_PLACES = ("openai-schema", "anthropic-schema")
+GRAMMAR_PLACES = ("openai-grammar-lark", "openai-grammar-regex")
+QUERY_PLACES = ("openai-query", "anthropic-query")
 
 # How an object place holds a value under a key.
 SHAPES: dict[str, Callable[[str, Json], dict[str, Any]]] = {
@@ -368,7 +413,7 @@ class Form:
     readable in the upstream body is a leak). A control is a form the gateway already finds."""
 
     name: str
-    value: str | int
+    value: str | int | dict[str, Any]
     fragments: tuple[str, ...]
     control: bool = False
 
@@ -400,6 +445,7 @@ class Case:
     control: bool
     fragments: tuple[str, ...]
     body: Body
+    query: str = ""
 
 
 def _schema(value: Json, keywords: tuple[str, ...]) -> dict[str, Any]:
@@ -410,7 +456,7 @@ def _schema(value: Json, keywords: tuple[str, ...]) -> dict[str, Any]:
 
 
 def _bodies(candidate: Candidate, place: Place, value: Json) -> Iterator[Body | None]:
-    if place.kind == "text":
+    if place.kind in ("text", "query"):
         if isinstance(value, str):
             yield place.build(value)
     elif place.kind == "object":
@@ -436,6 +482,7 @@ def cases(candidate: Candidate) -> list[Case]:
             places = candidate.control_places
         for name in places:
             place = PLACES[name]
+            query = f"note={quote(str(form.value))}" if place.kind == "query" else ""
             for body in _bodies(candidate, place, form.value):
                 if body is not None:
                     built.append(
@@ -447,6 +494,7 @@ def cases(candidate: Candidate) -> list[Case]:
                             form.control,
                             form.fragments,
                             body,
+                            query,
                         )
                     )
     return built
@@ -1074,6 +1122,48 @@ def _candidates() -> tuple[Candidate, ...]:
             keys=_SECRET_KEYS_IN_ANOTHER_FORM,
             shapes=("flat", "nested"),
         ),
+        Candidate(
+            "key-in-a-schema-value",
+            "a value as the key of an object inside the examples, default, enum or const of a "
+            "tool schema, or under a key of that object that names an SSN or a secret",
+            (
+                Form("email-key", {_MAIL: "approved"}, _MAIL_READ),
+                Form("dni-key", {"orders": [{dni: 2}]}, _DNI),
+                Form("person-key", {"Ana María López": {"vip": True}}, _PERSON),
+                Form("ssn-under-a-key", {"ssn": "078051120"}, _SSN),
+                Form("password-under-a-key", {"password": _PASSWORD}, _PW),
+                Form("email-control", {"mail": _MAIL}, _MAIL_READ, control=True),
+            ),
+            places=SCHEMA_PLACES,
+            schema_keywords=(("examples",), ("default",), ("enum",), ("const",)),
+        ),
+        Candidate(
+            "grammar-and-metadata",
+            "a value in the grammar of an OpenAI custom tool, or in Anthropic metadata as a value "
+            "or a key",
+            (
+                Form("email", _MAIL, _MAIL_READ),
+                Form("card", card, _CARD),
+                Form("dni", dni, _DNI),
+                Form("person", "Ana María López", _PERSON),
+                Form("email-key", {_MAIL: "x"}, _MAIL_READ),
+                Form("control", _MAIL, _MAIL_READ, control=True),
+            ),
+            places=(*GRAMMAR_PLACES, "anthropic-metadata"),
+            control_places=("openai-metadata",),
+        ),
+        Candidate(
+            "query-string",
+            "a value in the query string of the request",
+            (
+                Form("email", _MAIL, _MAIL_READ),
+                Form("card", card, _CARD),
+                Form("person", "Ana María López", _PERSON),
+                Form("control", _MAIL, _MAIL_READ, control=True),
+            ),
+            places=QUERY_PLACES,
+            control_places=("openai-text", "anthropic-text"),
+        ),
     )
 
 
@@ -1095,6 +1185,8 @@ def _token(middle: str) -> str:
     return "sk-" + middle + "Ab1x" * 6
 
 
+_MAIL = "ana.vidal@example.org"
+_MAIL_READ = ("ana.vidal",)
 # A synthetic password, assembled so that no URL with credentials is written in the source.
 _PASSWORD = "Zq7v" + "Px3L" + "m9Kd"
 _PW = ("zq7vpx3lm9kd",)
@@ -1252,6 +1344,12 @@ def _anthropic_answer(request: httpx.Request) -> httpx.Response:
     return httpx.Response(200, json=body)
 
 
+def _sent(case: Case, request: httpx.Request) -> bool:
+    """Whether the value can be read in the body or the query string of an upstream request."""
+    query = json.dumps(request.url.query.decode("ascii")).encode()
+    return recoverable(case.fragments, request.content) or recoverable(case.fragments, query)
+
+
 async def run(
     selected: Sequence[Case], settings: Settings, pseudonymizer: Pseudonymizer
 ) -> list[Outcome]:
@@ -1272,11 +1370,10 @@ async def run(
                 for case in selected:
                     route = routes[case.route]
                     before = route.call_count
-                    response = await gw.post(paths[case.route], json=case.body)
+                    target = paths[case.route] + (f"?{case.query}" if case.query else "")
+                    response = await gw.post(target, json=case.body)
                     forwarded = route.call_count > before
-                    readable = forwarded and recoverable(
-                        case.fragments, route.calls.last.request.content
-                    )
+                    readable = forwarded and _sent(case, route.calls.last.request)
                     outcomes.append(Outcome(case, response.status_code, forwarded, readable))
     return outcomes
 

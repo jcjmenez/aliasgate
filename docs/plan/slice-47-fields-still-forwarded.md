@@ -69,7 +69,8 @@ Slice 46 (merged). No open pull request.
   already turns that error into `400 malformed_request`. So nothing new is needed in the engine
   or the proxy, a value detected elsewhere is refused there too (until now by the audit, with
   500), and a text shaped like a placeholder (`[A_1]`, a `LITERAL`) is refused as well, since it
-  would come back changed.
+  would come back changed. *Changed while implementing: the audit also searches the unescaped
+  reading (see "Decisions made while implementing").*
 - **Unescaping reads `\s` as a space and a backslash before any character that is not an ASCII
   letter or digit as that character.** Every other escape (`\d`, `\n`, `\x40`) stays as written.
 - **`policy.tool_definitions: false` leaves the grammar unread**, like every other part of a tool
@@ -85,7 +86,39 @@ Slice 46 (merged). No open pull request.
   are the client's text (AGENTS.md rule 2). The usage table gives the list.
 - **The value of a listed parameter is not searched.** Its characters hold no address, no
   separator and no escape, but a word fits (`beta=quintanova`). Same residual risk as a value in a
-  forwarded header (threat model, 9).
+  forwarded header (threat model, 9). A number fits too (`beta=078-05-1120`).
+
+## Decisions made while implementing
+
+None changes a decision taken with the maintainer or made while writing this spec. Recorded for
+the pull request:
+
+- **The security reviewer has an item for invariant 8** (`.claude/agents/security-reviewer.md`):
+  `tests/test_agents.py` requires one per invariant of the threat model. The file was not listed
+  above.
+- **`skip_under` of Anthropic metadata depends on the policy.** The prototype always left a string
+  under a `user_id` key unread, so with the default policy a nested one
+  (`{"account": {"user_id": …}}`) was forwarded. It is now read, as "Specification" says.
+- **The leak audit searches the unescaped reading of a grammar** (blocker of the security review).
+  The audit finds values the engine does not, such as `STRAUSS-WERKE` for a dictionary term
+  `Strauß-Werke`, and it rejected that grammar as written and forwarded it with its escapes
+  (`STRAUSS\-WERKE`). `PreparedRequest(readings=)` and `readings()` report the unescaped grammars,
+  whatever `policy.tool_definitions` says, and `audit_outbound(readings=)` searches them like the
+  strings of the body. Both arguments are optional and default to none, so no other caller
+  changes. Rejected: reading every string of the body without backslashes, which would reject
+  messages in Markdown that are forwarded today and needs its own measure (backlog §9).
+- **An example with a JSON type as its password is refused** (`{"password": "string"}` next to
+  `"type": "string"`, `500 leak_audit_failed`), as in `input_examples` since slice 43. It follows
+  from decision 4, leaks nothing, and is in the usage guide, the CHANGELOG and backlog §9.
+- **The generators reach their case.** Counted at 2,000 examples: 374 query strings are
+  forwardable (the first generator gave 4, and was replaced), 668 grammars have two readings; and
+  of 1,000 schemas, 73 hold an object with keys under a value keyword.
+- **Time on adversarial input**, one megabyte each: 31 ms to unescape a grammar of backslashes,
+  12 ms to check a query; an object of 100,000 keys inside a `default` takes 0.8 s and 100,000
+  nested objects 0.4 s, with the walk that tool-call arguments already use.
+- **The other expectations hold**: the tests of `main`, with only the new argument of
+  `slots_for_schema_values` passed, fail in the 11 tests of "Changed by this slice" and in the one
+  that compares the usage table of `main` with the errors of the branch.
 
 ## Found while specifying (2026-12-22, synthetic data)
 
@@ -105,8 +138,11 @@ applications on a macOS machine, 12 with an object inside a schema value: readin
 its values under them, adds no detection.
 
 **Grammars.** The 7 distinct `.lark` files of installed packages: 1 gives a detection (decision
-2). A rule named `password`, `token` or `secret` with a pattern or a rule after it gives none in
-the forms tried; `api_key: "sk-" /[a-z0-9]+/` gives one.
+2). A rule or a terminal named `token`, `password`, `secret`, `api_key` or `access_token` is read
+as a secret when `WORD+`, `/\w+/` or a quoted string of a few characters (`"abc"`, `"pw-" WORD`)
+follows it, and is not when a plain name (`WORD`), a group or a pattern that starts with a bracket
+(`/[a-z0-9]+/`) does (measured while implementing; the first draft of this file said that none of
+these forms was).
 
 **Existing tests.** On the prototype, with the new argument of `slots_for_schema_values` passed,
 12 tests of 7,685 fail, all of them expectations of the decisions above ("Changed by this
@@ -135,6 +171,7 @@ None.
 - `src/aliasgate/dialects/anthropic_messages.py`: schema positions, `metadata`.
 - `src/aliasgate/proxy/query.py` (new), `src/aliasgate/proxy/errors.py`,
   `src/aliasgate/proxy/app.py`.
+- `src/aliasgate/audit.py`: `audit_outbound(readings=)` (added while implementing).
 - `tools/leak_probe.py`: three candidates, their places, a query string per case, regex escapes
   in the oracle.
 - `tests/dialects/test_base.py`, `tests/dialects/test_openai_chat.py`,
@@ -298,6 +335,12 @@ Synthetic values only. Secret-shaped values are assembled at run time.
 
 `tests/proxy/test_invariants.py`: only listed query parameters reach the upstream (invariant 8).
 
+Added while implementing: a value that only the audit finds in a grammar is refused with and without
+its escapes, under both values of `tool_definitions` (`test_app_fields_still_forwarded.py`,
+`tests/test_audit.py`, `tests/dialects/test_openai_chat.py`); a property name that an example
+repeats as a key fails the audit; a terminal named like a secret is refused and under another name
+is not.
+
 `tests/test_leak_probe.py`: the query string of a case reaches the upstream and is read; a value
 with regex escapes is read.
 
@@ -310,7 +353,9 @@ with regex escapes is read.
 - metadata is collected before `user_id` is removed; `skip_under` is always `user_id`, or never;
   a metadata of another shape is left;
 - the query is matched by prefix, by any part, with any value, without a length limit, ignoring
-  case; the check comes after the body is read; it runs on the passthrough route.
+  case; the check comes after the body is read; it runs on the passthrough route;
+- the audit ignores the readings; the proxy passes none; the dialect reports them only under the
+  policy, or reports the grammars as written.
 
 ## Acceptance checklist
 

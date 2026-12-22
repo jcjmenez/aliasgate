@@ -296,6 +296,7 @@ def test_tool_descriptions_then_schema_values_are_slots_and_names_and_property_n
         "query description",
         "response format description",
         "enum value",
+        "start: WORD",
     ]
 
 
@@ -335,6 +336,7 @@ def test_slot_order_is_messages_then_prediction_then_tools_then_request_fields()
         "query description",
         "response format description",
         "enum value",
+        "start: WORD",
         "stop text",
         "ticket",
         "T-0001",
@@ -347,7 +349,11 @@ def test_fields_outside_the_slots_are_never_touched() -> None:
     original = copy.deepcopy(body)
     prepared = DIALECT.prepare_request(body, Policy())
     texts = prepared.texts()
-    new_texts = [f"[SLOT_{number}]" for number in range(1, len(texts) + 1)]
+    # The grammar refuses any other text (slice 47).
+    new_texts = [
+        text if text == "start: WORD" else f"[SLOT_{number}]"
+        for number, text in enumerate(texts, start=1)
+    ]
     prepared.apply(new_texts)
     written = dict(zip(texts, new_texts, strict=True))
     for key in ("model", "temperature"):
@@ -628,6 +634,149 @@ def test_a_tool_without_a_parameters_object_gives_no_schema_slot(tool: Any) -> N
     original = copy.deepcopy(body)
     assert _texts(body) == []
     assert body == original
+
+
+def test_two_equal_keys_of_a_schema_value_name_the_position_of_the_schema() -> None:
+    schema = {"properties": {"p": {"default": {"ACME": True, "Acme": True}}}}
+    tools = [{"type": "custom", "custom": {"name": "c"}}, {"function": {"parameters": schema}}]
+    functions = [{"name": "f"}, {"name": "g", "parameters": schema}]
+    response_format = {"type": "json_schema", "json_schema": {"schema": schema}}
+    for fields, where in (
+        ({"tools": tools}, "tools[1].function.parameters"),
+        ({"functions": functions}, "functions[1].parameters"),
+        ({"response_format": response_format}, "response_format.json_schema.schema"),
+    ):
+        prepared = DIALECT.prepare_request(copy.deepcopy({"messages": [], **fields}), Policy())
+        with pytest.raises(MalformedRequestError) as excinfo:
+            prepared.apply(["[ORG_1]", "[ORG_1]"])
+        assert str(excinfo.value) == f"{where}: two keys of one object would become the same"
+
+
+# The grammar of a custom tool (slice 47)
+
+BACKSLASH = chr(92)
+
+
+def _custom(definition: Any) -> dict[str, Any]:
+    grammar = {"syntax": "regex", "definition": definition}
+    return {"type": "custom", "custom": {"format": {"type": "grammar", "grammar": grammar}}}
+
+
+def _grammar_body(*definitions: Any) -> dict[str, Any]:
+    return {"messages": [], "tools": [_custom(d) for d in definitions], "stop": "stop"}
+
+
+def _escaped(text: str) -> str:
+    """The text with each `~` as a backslash, so that no escape is written in this file."""
+    return text.replace("~", BACKSLASH)
+
+
+@pytest.mark.parametrize(
+    ("definition", "unescaped"),
+    [
+        ("ana~.vidal@example~.org", "ana.vidal@example.org"),
+        ("078~-05~-1120", "078-05-1120"),
+        ("4111~ 1111~s1111", "4111 1111 1111"),
+        ("~~s", "~s"),
+        ("~~~.", "~."),
+        ("a~_b", "a_b"),
+        ("~\n.", "\n."),
+        ("~" + chr(0xE9), chr(0xE9)),
+        ("[0-9]~d~.~n~x40", "[0-9]~d.~n~x40"),
+    ],
+)
+def test_a_grammar_is_read_as_written_then_without_its_escapes(
+    definition: str, unescaped: str
+) -> None:
+    written, read = _escaped(definition), _escaped(unescaped)
+    prepared = DIALECT.prepare_request(_grammar_body(written), Policy())
+    assert prepared.texts() == [written, read, "stop"]
+    assert prepared.labels() == {0, 1}
+    assert prepared.keys() == {}
+
+
+@pytest.mark.parametrize("definition", ["start: WORD", "~d~n~x40", "", "ends in ~"])
+def test_a_grammar_that_reads_the_same_without_escapes_gives_one_slot(definition: str) -> None:
+    written = _escaped(definition)
+    assert _texts(_grammar_body(written)) == [written, "stop"]
+
+
+def test_the_grammars_of_every_custom_tool_come_after_the_schema_values() -> None:
+    body = _grammar_body("first", "second")
+    function = {"name": "f", "parameters": {"title": "schema title"}}
+    body["tools"].insert(1, {"type": "function", "function": function})
+    body["response_format"] = {"json_schema": {"schema": {"title": "response title"}}}
+    assert _texts(body) == ["schema title", "response title", "first", "second", "stop"]
+
+
+def test_with_tool_definitions_off_a_grammar_is_not_read() -> None:
+    body = _grammar_body("start: WORD")
+    original = copy.deepcopy(body)
+    assert _texts(body, Policy(tool_definitions=False)) == ["stop"]
+    assert body == original
+
+
+@pytest.mark.parametrize(
+    "tool",
+    [
+        _custom(5),
+        _custom(["start: WORD"]),
+        {"type": "custom", "custom": "c"},
+        {"type": "custom", "custom": {"format": "f"}},
+        {"type": "custom", "custom": {"format": {"type": "grammar", "grammar": "g"}}},
+        {"type": "custom", "custom": {"format": {"type": "grammar", "grammar": {}}}},
+        "a tool",
+    ],
+)
+def test_a_grammar_of_another_shape_gives_no_slot(tool: Any) -> None:
+    assert _texts({"messages": [], "tools": [tool]}) == []
+
+
+@pytest.mark.parametrize("changed", [0, 1])
+def test_a_grammar_refuses_a_changed_text_naming_the_position_and_no_text(changed: int) -> None:
+    body = _grammar_body("start: WORD", _escaped("ana~.vidal@example~.org"))
+    original = copy.deepcopy(body)
+    prepared = DIALECT.prepare_request(body, Policy())
+    texts = prepared.texts()
+    texts[1 + changed] = "[EMAIL_1]"
+    with pytest.raises(MalformedRequestError) as excinfo:
+        prepared.apply(texts)
+    assert str(excinfo.value) == (
+        "tools[1].custom.format.grammar.definition: "
+        "a detected value cannot be replaced in a grammar"
+    )
+    assert body["tools"] == original["tools"]
+
+
+@pytest.mark.parametrize("tool_definitions", [True, False])
+def test_an_unescaped_grammar_is_reported_for_the_audit_whatever_the_policy(
+    tool_definitions: bool,
+) -> None:
+    body = _grammar_body(_escaped("ana~.vidal"), "start: WORD", _escaped("a~sb"), 7)
+    body["tools"].append("a tool")
+    prepared = DIALECT.prepare_request(body, Policy(tool_definitions=tool_definitions))
+    assert prepared.readings() == ("ana.vidal", "a b")
+
+
+_GRAMMARS = st.text(alphabet=st.sampled_from(BACKSLASH + "sd.-@ a1[]"))
+
+
+@given(_GRAMMARS, _GRAMMARS | st.text(), st.data())
+def test_property_a_grammar_takes_its_own_texts_and_refuses_any_other(
+    definition: str, other: str, data: st.DataObject
+) -> None:
+    body = _grammar_body(definition)
+    original = copy.deepcopy(body)
+    prepared = DIALECT.prepare_request(body, Policy())
+    texts = prepared.texts()
+    prepared.apply(texts)
+    assert body == original
+    index = data.draw(st.sampled_from(sorted(prepared.labels())))  # the grammar's slots
+    if other != texts[index]:
+        texts[index] = other
+        with pytest.raises(MalformedRequestError):
+            prepared.apply(texts)
+        assert body == original
 
 
 @pytest.mark.parametrize("json_schema", [None, "a schema", ["title"]])
@@ -1011,6 +1160,7 @@ def test_argument_and_metadata_keys_and_schema_values_are_the_only_label_slots()
         "cc",
         "query",
         "enum value",
+        "start: WORD",
         "ticket",
     ]
 

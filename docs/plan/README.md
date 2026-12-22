@@ -58,7 +58,7 @@ Read [AGENTS.md](../../AGENTS.md) first. Its rules apply to every slice.
 | 44 | [slice-44-url-passwords.md](slice-44-url-passwords.md) | A URL password written again after the URL | 43 | done |
 | 45 | [slice-45-named-secret-leftovers.md](slice-45-named-secret-leftovers.md) | A named secret in XML with attributes, and credentials of letters only after an `Authorization` name | 44 | done |
 | 46 | [slice-46-keys-read-decoded.md](slice-46-keys-read-decoded.md) | A key that names an SSN or a secret, read as a text is read | 45 | done |
-| 47 | [slice-47-fields-still-forwarded.md](slice-47-fields-still-forwarded.md) | Keys inside schema values, custom tool grammars, Anthropic metadata and the query string | 46 | planned |
+| 47 | [slice-47-fields-still-forwarded.md](slice-47-fields-still-forwarded.md) | Keys inside schema values, custom tool grammars, Anthropic metadata and the query string | 46 | done |
 
 Slices 02 and 03 can be done in either order. Slices 09 and 11 can be done any time after 04.
 The first usable end-to-end product exists after slice 06; the first one worth deploying, after

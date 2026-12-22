@@ -51,6 +51,14 @@ def test_a_surface_left_in_a_field_no_dialect_processes_is_found() -> None:
     assert result == AuditResult(leaked_entities=1, leaked_types=("PERSON",))
 
 
+def test_a_value_in_another_reading_of_a_string_is_found() -> None:
+    body = _clean_body()
+    mapping = _mapping(("ORG", "Strau" + chr(0xDF) + "-Werke"))
+    assert audit_outbound(body, mapping, min_length=3).leaked_entities == 0
+    result = audit_outbound(body, mapping, min_length=3, readings=["x", "^STRAUSS%2DWERKE$"])
+    assert result == AuditResult(1, ("ORG",))
+
+
 def test_leaked_types_are_sorted_and_deduplicated() -> None:
     mapping = _mapping(("PERSON", "Juan Pérez"), ("ORG", "ACME Corporation"), ("PERSON", "Alice"))
     body = {"a": "Alice and Juan Pérez", "b": {"c": "ACME Corporation", "d": "Juan Pérez"}}

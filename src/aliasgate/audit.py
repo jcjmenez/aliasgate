@@ -5,6 +5,7 @@ import re
 import unicodedata
 from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass
+from itertools import chain
 
 from aliasgate.escapes import decode
 from aliasgate.mapping import Entity, Mapping, normalize_key
@@ -29,6 +30,7 @@ def audit_outbound(
     *,
     min_length: int,
     whole_fields: Collection[str] = (),
+    readings: Iterable[str] = (),
 ) -> AuditResult:
     """Search every string value, every key and every number of the outbound JSON payload for
     the entities of the mapping.
@@ -47,6 +49,7 @@ def audit_outbound(
     When the payload is an object, the string value of each top-level field named in
     `whole_fields` is not searched: the field holds an entity only when the `normalize_key` of
     its value equals the entity's key. Its key, and every other value, are searched as above.
+    `readings` are other readings of strings the payload holds, searched like them.
     """
     entities = [
         entity
@@ -57,7 +60,7 @@ def audit_outbound(
         return AuditResult(0, ())
     payload, whole_keys = _split_whole(payload, whole_fields)
     whole = {entity.key for entity in entities} & whole_keys
-    strings = [view for value in _strings(payload) for view in _forms(value)]
+    strings = [view for value in chain(_strings(payload), readings) for view in _forms(value)]
     folded = [_fold(text) for text in strings]
     # One alternation per side finds whether any entity may occur, in one pass per string.
     # Only when one may is each entity searched on its own, to decide and count. Capitalised

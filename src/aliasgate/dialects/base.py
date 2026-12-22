@@ -71,10 +71,10 @@ class Slot:
 
 
 class PreparedRequest:
-    """The ordered slots of one request body, the finalizers that complete writing it, and the
-    names the body forwards unchanged."""
+    """The ordered slots of one request body, the finalizers that complete writing it, the names
+    the body forwards unchanged, and other readings of the strings it forwards unchanged."""
 
-    __slots__ = ("_finalizers", "_identifiers", "_slots", "_tool_names")
+    __slots__ = ("_finalizers", "_identifiers", "_readings", "_slots", "_tool_names")
 
     def __init__(
         self,
@@ -83,11 +83,13 @@ class PreparedRequest:
         *,
         identifiers: Iterable[str] = (),
         tool_names: Iterable[str] = (),
+        readings: Iterable[str] = (),
     ) -> None:
         self._slots = list(slots)
         self._finalizers = list(finalizers)
         self._tool_names = frozenset(tool_names)
         self._identifiers = frozenset(identifiers) | self._tool_names
+        self._readings = tuple(readings)
 
     def identifiers(self) -> frozenset[str]:
         """The names the request forwards unchanged: its tool and function names, and the
@@ -97,6 +99,10 @@ class PreparedRequest:
     def tool_names(self) -> frozenset[str]:
         """The request's tool and function names, as written."""
         return self._tool_names
+
+    def readings(self) -> tuple[str, ...]:
+        """Other readings of strings the request forwards unchanged, for the leak audit."""
+        return self._readings
 
     def texts(self) -> list[str]:
         """The current value of every slot, in slot order."""
@@ -241,35 +247,21 @@ def _index_number_slot(arr: list[Any], index: int, text: str, key: str | None = 
     return _number_slot(partial(arr.__getitem__, index), partial(arr.__setitem__, index), text, key)
 
 
-# A child of a container: its value, a string slot and a number slot on it, and its key.
-type _Child = tuple[Any, Callable[[], Slot], Callable[[str], Slot], str | None]
+# A child of a container: its value, a slot on it, and its key.
+type _Child = tuple[Any, Callable[[], Slot], str | None]
 
 
 def _children(container: dict[str, Any] | list[Any]) -> Iterator[_Child]:
     if isinstance(container, dict):
         for key in list(container):
-            yield (
-                container[key],
-                partial(key_slot, container, key),
-                partial(_key_number_slot, container, key),
-                key,
-            )
+            yield container[key], partial(key_slot, container, key), key
     else:
         for index, item in enumerate(container):
-            yield (
-                item,
-                partial(index_slot, container, index),
-                partial(_index_number_slot, container, index),
-                None,
-            )
+            yield item, partial(index_slot, container, index), None
 
 
-def _value_slots(
-    container: dict[str, Any] | list[Any], *, numbers: bool = False
-) -> Iterator[tuple[Slot, str | None, bool]]:
-    """Every string value as a slot, with the dict key holding it (None for a list item) and
-    False; with `numbers`, every number that `number_text` reads too, as a number slot, with
-    True.
+def _value_slots(container: dict[str, Any] | list[Any]) -> Iterator[tuple[Slot, str | None]]:
+    """Every string value as a slot, with the dict key holding it (None for a list item).
 
     Depth-first, dicts in insertion order, lists in index order. Iterative, so deeply nested
     input cannot exhaust the interpreter stack.
@@ -280,11 +272,9 @@ def _value_slots(
         if child is None:
             stack.pop()
             continue
-        value, make_slot, make_number_slot, key = child
+        value, make_slot, key = child
         if isinstance(value, str):
-            yield make_slot(), key, False
-        elif numbers and (text := number_text(value)) is not None:
-            yield make_number_slot(text), key, True
+            yield make_slot(), key
         elif isinstance(value, dict | list):
             stack.append(_children(value))
 
@@ -292,13 +282,13 @@ def _value_slots(
 def slots_for_json_strings(container: dict[str, Any] | list[Any]) -> list[Slot]:
     """A slot for every string VALUE reachable in the container, depth-first, dicts in insertion
     order, lists in index order. Keys and numbers are never slots."""
-    return [slot for slot, _, _ in _value_slots(container)]
+    return [slot for slot, _ in _value_slots(container)]
 
 
 def slots_for_key_strings(container: dict[str, Any] | list[Any], key: str) -> list[Slot]:
     """A slot for every string stored directly under `key` in any dict reachable from the
     container, in the order of `slots_for_json_strings`. Other strings are never slots."""
-    return [slot for slot, holder, _ in _value_slots(container) if holder == key]
+    return [slot for slot, holder in _value_slots(container) if holder == key]
 
 
 def slots_for_string_list(items: list[Any], where: str) -> list[Slot]:
@@ -456,7 +446,7 @@ _SCHEMA_ARRAYS: Final = frozenset({"items", "prefixItems", "allOf", "anyOf", "on
 
 
 def _label(slot: Slot) -> Slot:
-    return Slot(slot.get, slot.set, label=True)
+    return dataclasses.replace(slot, label=True)
 
 
 def _subschemas(key: str, value: object) -> Iterator[dict[str, Any]]:
@@ -485,7 +475,9 @@ def _walk_schema[T](
             yield step
 
 
-def _schema_steps(schema: dict[str, Any]) -> Iterator[Slot | dict[str, Any]]:
+def _schema_steps(
+    schema: dict[str, Any], finalizers: list[Callable[[], None]], where: str
+) -> Iterator[Slot | dict[str, Any]]:
     """The slots of one schema object's own keywords, and its subschemas, in key order."""
     for key in list(schema):
         value = schema[key]
@@ -498,12 +490,11 @@ def _schema_steps(schema: dict[str, Any]) -> Iterator[Slot | dict[str, Any]]:
             elif (text := number_text(value)) is not None:
                 yield _key_number_slot(schema, key, text)
             elif isinstance(value, dict | list):
-                # A string under `description` is already a slot as a tool description; a
-                # number there is not.
-                yield from (
-                    _label(slot)
-                    for slot, at, number in _value_slots(value, numbers=True)
-                    if number or at != "description"
+                # A string under `description` is already a slot as a tool description; its key
+                # and a number there are not.
+                yield from map(
+                    _label,
+                    slots_for_keys_and_strings(value, finalizers, where, skip_under="description"),
                 )
         else:
             yield from _subschemas(key, value)
@@ -533,23 +524,29 @@ def schema_names(schema: object) -> Iterator[str]:
         yield from _walk_schema(schema, _name_steps)
 
 
-def slots_for_schema_values(schema: object) -> list[Slot]:
+def slots_for_schema_values(
+    schema: object, finalizers: list[Callable[[], None]], where: str
+) -> list[Slot]:
     """The slots of one JSON Schema: `title` and `$comment` strings as text slots, and the
     strings and numbers of `enum`, `const`, `default` and `examples` as label slots,
     depth-first, each schema object in key order.
 
-    Numbers are read as `number_text` gives them and written back only when their text
-    changes, then as a string. Only the keywords that hold subschemas are followed, so a
-    property named like a keyword is a schema. Keys, structural keywords (`type`, `pattern`,
-    `required`, `$ref`...), booleans, nulls, floats with a fraction, a `title` or `$comment`
-    that is not a string, and strings stored directly under `description` inside a value are
-    never slots. A
-    schema or subschema that is not an object gives no slot and raises nothing. Iterative, so
-    deeply nested input cannot exhaust the interpreter stack.
+    An object or an array under one of those four keywords gives the slots of
+    `slots_for_keys_and_strings`, all of them labels: the keys of its objects too, renamed by
+    the steps appended to `finalizers`, which name the position `where`; and each value with
+    the key of the member that holds it. A string stored directly under `description` in there
+    is no slot. Numbers are read as `number_text` gives them and written back only when their
+    text changes, then as a string.
+
+    Only the keywords that hold subschemas are followed, so a property named like a keyword is
+    a schema. The keys of a schema, structural keywords (`type`, `pattern`, `required`,
+    `$ref`...), booleans, nulls, floats with a fraction, and a `title` or `$comment` that is not
+    a string are never slots. A schema or subschema that is not an object gives no slot and
+    raises nothing. Iterative, so deeply nested input cannot exhaust the interpreter stack.
     """
     if not isinstance(schema, dict):
         return []
-    return list(_walk_schema(schema, _schema_steps))
+    return list(_walk_schema(schema, partial(_schema_steps, finalizers=finalizers, where=where)))
 
 
 def restore_all_strings(value: Any, mapping: Mapping) -> Any:

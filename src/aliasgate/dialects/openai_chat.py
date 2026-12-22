@@ -1,7 +1,8 @@
 """OpenAI Chat Completions, `POST /v1/chat/completions`, non-streaming (architecture §6).
 
-Request shapes checked on 2026-11-17 against the types of openai-python 3.52.0, and on
-2026-11-24 against openai-python 3.58.0 for the request fields read since slice 20.
+Request shapes checked on 2026-11-17 against the types of openai-python 3.52.0, on 2026-11-24
+against openai-python 3.58.0 for the request fields read since slice 20, and on 2026-12-22
+against the API reference for the grammar of a custom tool.
 
 Slot order, which placeholder numbering follows:
 
@@ -13,15 +14,20 @@ Slot order, which placeholder numbering follows:
 3. if the policy says so, every `description` string inside `tools`, then inside the legacy
    `functions`, then inside `response_format`; then the schema values (`title`, `$comment`,
    `enum`, `const`, `default`, `examples`) of each tool's `function.parameters`, of each
-   legacy function's `parameters`, then of `response_format.json_schema.schema`;
+   legacy function's `parameters`, then of `response_format.json_schema.schema`; then each
+   tool's `custom.format.grammar.definition`, as written, and again without its regular
+   expression escapes when that is another text;
 4. `stop`: the string, or each string of the list;
 5. each `metadata` key, then its value, in key order;
 6. `prompt_cache_key`.
 
-Keys of tool-call arguments and of `metadata` are label slots, and are renamed in place. So are
-the numbers of tool-call arguments (integers and floats with an integral value, replaced by a
-string only when their text changes) and the `enum`, `const`, `default` and `examples` strings
-and numbers of schemas; schema keys never are.
+Keys of tool-call arguments, of `metadata` and of the objects inside `enum`, `const`, `default`
+and `examples` are label slots, and are renamed in place. So are the numbers of tool-call
+arguments (integers and floats with an integral value, replaced by a string only when their text
+changes) and the strings and numbers of those four keywords; no other key of a schema is a slot.
+
+A grammar is a label too, and its slots only check: a placeholder cannot stand in a grammar, so
+setting one to another text raises MalformedRequestError, and the request is refused.
 
 With the policy's `strip_user_location`, `web_search_options.user_location` is removed. Under
 every policy, each message loses its `annotations`, and its `audio` object keeps only its `id`:
@@ -35,7 +41,8 @@ message's `tool_calls[].function.name`, `tool_calls[].custom.name` and `function
 the `name` of a `function` message, `tool_choice.function.name`, `tool_choice.custom.name` and
 the top-level `function_call.name`), and as further identifiers the property names and
 `required` entries of each tool's `function.parameters`, each legacy function's `parameters`
-and `response_format.json_schema.schema`. Values that are not strings are ignored.
+and `response_format.json_schema.schema`. Values that are not strings are ignored. It reports the
+unescaped reading of each grammar too, whatever the policy, for the leak audit.
 
 Answers are restored by `restore_response` and `OpenAIChatStreamTransformer`. The arguments of
 a tool call (`function.arguments`, `custom.input` and the legacy `function_call.arguments`) are
@@ -48,6 +55,7 @@ the provider does that.
 """
 
 import json
+import re
 from collections.abc import Callable
 from functools import partial
 from typing import Any, Final
@@ -76,6 +84,9 @@ from aliasgate.stream import StreamRestorer
 _USER_IDENTIFIERS: Final = ("user", "safety_identifier")
 _TEXT_PARTS: Final = frozenset({"text", "refusal"})  # the part type is also the text's key
 _TOOL_DEFINITIONS: Final = ("tools", "functions")
+# `\s`, which stands for a space, and a backslash before anything but an ASCII letter or digit,
+# which stands for that character.
+_ESCAPED: Final = re.compile(r"\\(?:(s)|([^0-9A-Za-z]))")
 
 
 def _object(value: object, where: str) -> dict[str, Any]:
@@ -86,6 +97,24 @@ def _object(value: object, where: str) -> dict[str, Any]:
 
 def _write_json(obj: dict[str, Any], key: str, value: dict[str, Any] | list[Any]) -> None:
     obj[key] = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _unescaped(definition: str) -> str:
+    """The grammar without the escapes that split a value written in a regular expression."""
+    return _ESCAPED.sub(lambda match: " " if match[1] else match[2], definition)
+
+
+def _fixed_slot(text: str, where: str) -> Slot:
+    """A label slot on a text that no placeholder can replace: `set` takes that text only, and
+    raises MalformedRequestError naming `where`, and nothing of the text, for any other."""
+
+    def check(value: str) -> None:
+        if value != text:
+            raise MalformedRequestError(
+                f"{where}: a detected value cannot be replaced in a grammar"
+            )
+
+    return Slot(lambda: text, check, label=True)
 
 
 class _Collector:
@@ -213,23 +242,33 @@ class _Collector:
             response_format = _object(response_format, "response_format")
             self.slots.extend(slots_for_key_strings(response_format, "description"))
         self.schema_values(body)
+        self.grammars(body)
 
     def schema_values(self, body: dict[str, Any]) -> None:
         """The schema values of each tool's parameters, then of each legacy function's, then
         of the response format's schema. A schema of another shape gives none."""
-        tools = body.get("tools")
-        for tool in tools if isinstance(tools, list) else ():
+        for index, tool in enumerate(_items(body.get("tools"))):
             if isinstance(tool, dict) and isinstance(function := tool.get("function"), dict):
-                self.slots.extend(slots_for_schema_values(function.get("parameters")))
-        functions = body.get("functions")
-        for function in functions if isinstance(functions, list) else ():
+                self.schema(function.get("parameters"), f"tools[{index}].function.parameters")
+        for index, function in enumerate(_items(body.get("functions"))):
             if isinstance(function, dict):
-                self.slots.extend(slots_for_schema_values(function.get("parameters")))
+                self.schema(function.get("parameters"), f"functions[{index}].parameters")
         response_format = body.get("response_format")
         if isinstance(response_format, dict):
             json_schema = response_format.get("json_schema")
             if isinstance(json_schema, dict):
-                self.slots.extend(slots_for_schema_values(json_schema.get("schema")))
+                self.schema(json_schema.get("schema"), "response_format.json_schema.schema")
+
+    def schema(self, schema: object, where: str) -> None:
+        self.slots.extend(slots_for_schema_values(schema, self.finalizers, where))
+
+    def grammars(self, body: dict[str, Any]) -> None:
+        """The grammar of each custom tool, as written, then unescaped when that is another
+        text. A tool of another shape gives none."""
+        for index, definition in _grammars(body):
+            where = f"tools[{index}].custom.format.grammar.definition"
+            readings = dict.fromkeys((definition, _unescaped(definition)))
+            self.slots.extend(_fixed_slot(reading, where) for reading in readings)
 
     def request_fields(self, body: dict[str, Any]) -> None:
         """`stop`, the `metadata` keys and values and `prompt_cache_key`, in that order."""
@@ -255,7 +294,7 @@ class _Collector:
 
 
 def _name(holder: object, *path: str) -> list[str]:
-    """The string at `holder[path[0]][path[1]]...`, as a list of zero or one names."""
+    """The string at `holder[path[0]][path[1]]...`, as a list of zero or one strings."""
     value = holder
     for key in path:
         value = value.get(key) if isinstance(value, dict) else None
@@ -264,6 +303,18 @@ def _name(holder: object, *path: str) -> list[str]:
 
 def _items(value: object) -> list[Any]:
     return value if isinstance(value, list) else []
+
+
+def _grammars(body: dict[str, Any]) -> list[tuple[int, str]]:
+    """The grammar of each custom tool that has one, with the tool's index."""
+    path = ("custom", "format", "grammar", "definition")
+    tools = enumerate(_items(body.get("tools")))
+    return [(index, definition) for index, tool in tools for definition in _name(tool, *path)]
+
+
+def _grammar_readings(body: dict[str, Any]) -> list[str]:
+    unescaped = ((definition, _unescaped(definition)) for _, definition in _grammars(body))
+    return [reading for definition, reading in unescaped if reading != definition]
 
 
 def _tool_names(body: dict[str, Any]) -> list[str]:
@@ -371,6 +422,7 @@ class OpenAIChatDialect:
             collector.finalizers,
             identifiers=_schema_identifiers(body),
             tool_names=_tool_names(body),
+            readings=_grammar_readings(body),
         )
 
     def restore_response(self, body: dict[str, Any], mapping: Mapping, tools: ToolRestore) -> int:

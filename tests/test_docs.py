@@ -61,7 +61,7 @@ def test_every_gateway_error_is_built_by_a_function_of_the_errors_module() -> No
         and node.func.id == "GatewayError"
     ]
     assert calls == []
-    assert len(_gateway_errors()) == 11
+    assert len(_gateway_errors()) == 12
 
 
 def _exposed_metrics() -> dict[str, str]:

@@ -164,8 +164,13 @@ inside an object and the rules read a bare SSN in a value whose key names an SSN
 forwards the 42 in tool schemas, which it leaves. Still open after it:
 
 - A US SSN without hyphens in a text that names no keyword, under a key that names none (`tin`,
-  `tax_id`, `order_id`), under an object named like an SSN (`{"ssn": {"value": …}}`), or in the
-  `examples`, `default`, `enum` or `const` of a tool schema property.
+  `tax_id`, `order_id`), under an object named like an SSN (`{"ssn": {"value": …}}`), or directly
+  in the `examples`, `default`, `enum` or `const` of a tool schema property.
+  [Slice 47](slice-47-fields-still-forwarded.md) (2026-12-22) reads the keys of an object in there
+  (`"examples": [{"ssn": …}]`) and leaves the property's own name, `ssn` with a `default`: 42 of 42
+  and 72 of 72 requests of the candidates `ssn-under-a-key` and `ssn-in-tool-schema`. Direction:
+  give the value the property's name as its key, for SSNs first; for secrets it needs a measure of
+  false positives, since a `default` under a property `token` is often a word (`none`, `auto`).
 
 Found while implementing [slice 36](slice-36-plus-in-prose.md) (2026-12-07): an IBAN can take the
 word after it when the word makes the candidate pass the mod-97 check (`ES91 2100 0418 4502 0005
@@ -294,7 +299,19 @@ prototype forwards none. Still open after it:
   - the part of an unquoted value after a `&`, a `,` or a bracket, and `$NAME` under a key, which
     is read as a shell variable although JSON data is never expanded;
   - Ruby's `=>` and Go's `:=`;
-  - the `default`, `examples`, `enum` and `const` of a tool schema property named like a secret.
+  - the `default`, `examples`, `enum` and `const` of a tool schema property named like a secret
+    (a key of an object in there is read since slice 47).
+- **A JSON type as the value of a secret** (found by the security review of slice 47).
+  `{"username": "string", "password": "string"}`, the example that API tools generate, makes
+  `string` a secret, and the audit then finds it in every `"type": "string"`: the request gets
+  `500 leak_audit_failed`, in an Anthropic `input_examples` entry since slice 43 and in a schema's
+  `examples` or `default` since slice 47. Nothing leaks. Direction: read the names of JSON types
+  (`string`, `integer`, `number`, `boolean`) under such a key as the placeholders of slice 43.
+- **Markdown escapes** (found while fixing its blocker). A backslash before punctuation, as
+  Markdown converters write it (`ana.vidal\@example\.org`, `078\-05\-1120`), is not decoded in a
+  text, by the detectors or by the audit; slice 47 reads it only in the grammar of a custom tool.
+  An email and an SSN written so in a message, alone or next to the same value written plainly,
+  were sent in 4 of 4 requests. It needs a probe candidate and a measure of false positives.
 - `Bearer` credentials shorter than 16 characters (RFC 6750's own example has 15) without an
   `Authorization` name before them.
 - npm (`npm_`), PyPI (`pypi-`), SendGrid (`SG.`) and other providers' prefixes, each verified
@@ -395,7 +412,14 @@ unescaped (`Ana "La Jefa" Ruiz`), so the client gets invalid JSON. Nothing leaks
 the streamed path needs the same care.
 
 **Found by the audit of 2026-12-12** (reproduced through the gateway with a mocked upstream,
-HTTP 200 and the value in the forwarded body):
+HTTP 200 and the value in the forwarded body). **All four cut into
+[slice 47](slice-47-fields-still-forwarded.md)** (2026-12-22): its probe candidates
+`key-in-a-schema-value`, `grammar-and-metadata` and `query-string` sent 40 of 40, 13 of 13 and 6 of
+6 requests on `main`, and none after the slice, which replaces the keys and the metadata and
+refuses the grammars and the query strings. Still open after it: a value a grammar builds from
+pieces (`4{1}1{3}`, `[.]` or `\x2E` for a dot, `"ana" "@"`); a word as the value of `api-version` or
+`beta`; the schema keyword `pattern`, a regular expression like a grammar, and the keywords outside
+slice 22's table; and a setting that adds query parameters, if a deployment needs one.
 
 - **Keys inside schema values.** Slice 22 makes the strings and numbers of `enum`, `const`,
   `default` and `examples` label slots, but not the keys of an object inside them:

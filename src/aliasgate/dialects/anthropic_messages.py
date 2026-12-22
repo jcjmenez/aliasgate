@@ -16,12 +16,15 @@ Slot order, which placeholder numbering follows:
    `description` string inside `output_config.format`; then the schema values (`title`,
    `$comment`, `enum`, `const`, `default`, `examples`) of each tool's `input_schema`, then of
    `output_config.format.schema`;
-4. each string of `stop_sequences`.
+4. each string of `stop_sequences`;
+5. each `metadata` key, then its value, in key order. With the policy's
+   `strip_user_identifiers`, `metadata.user_id` is removed before; without it, a string under a
+   `user_id` key is forwarded and is no slot.
 
-Keys of `tool_use` inputs and of `input_examples` are label slots, and are renamed in place. So
-are their numbers (integers and floats with an integral value, replaced by a string only when
-their text changes) and the `enum`, `const`, `default` and `examples` strings and numbers of
-schemas; schema keys never are.
+Keys of `tool_use` inputs, of `input_examples`, of `metadata` and of the objects inside `enum`,
+`const`, `default` and `examples` are label slots, and are renamed in place. So are their numbers
+(integers and floats with an integral value, replaced by a string only when their text changes)
+and the strings and numbers of those four keywords; no other key of a schema is a slot.
 
 With the policy's `strip_user_location`, every tool loses its `user_location`. Under every
 policy, each walked `text` block (in `system`, in a message's content, in a tool result's
@@ -186,13 +189,15 @@ class _Collector:
     def schema_values(self, body: dict[str, Any]) -> None:
         """The schema values of each tool's `input_schema`, then of the output format's
         schema. Server tools have none, and a schema of another shape gives none."""
-        tools = body.get("tools")
-        for tool in tools if isinstance(tools, list) else ():
+        for index, tool in enumerate(_items(body.get("tools"))):
             if isinstance(tool, dict):
-                self.slots.extend(slots_for_schema_values(tool.get("input_schema")))
+                self.schema(tool.get("input_schema"), f"tools[{index}].input_schema")
         config = body.get("output_config")
         if isinstance(config, dict) and isinstance(output_format := config.get("format"), dict):
-            self.slots.extend(slots_for_schema_values(output_format.get("schema")))
+            self.schema(output_format.get("schema"), "output_config.format.schema")
+
+    def schema(self, schema: object, where: str) -> None:
+        self.slots.extend(slots_for_schema_values(schema, self.finalizers, where))
 
     def input_examples(self, definitions: list[Any]) -> None:
         """Every key and string of each tool's `input_examples`, except the strings under a
@@ -216,6 +221,19 @@ class _Collector:
         if not isinstance(value, list):
             raise MalformedRequestError("stop_sequences: expected a list")
         self.slots.extend(slots_for_string_list(value, "stop_sequences"))
+
+    def metadata(self, body: dict[str, Any]) -> None:
+        """Every key, string and number of `metadata`, except the strings under a `user_id` key
+        when the policy forwards the user identifiers."""
+        metadata = body.get("metadata")
+        if metadata is None:
+            return
+        skip_under = None if self.policy.strip_user_identifiers else "user_id"
+        self.slots.extend(
+            slots_for_keys_and_strings(
+                _object(metadata, "metadata"), self.finalizers, "metadata", skip_under=skip_under
+            )
+        )
 
 
 def _items(value: object) -> list[Any]:
@@ -292,6 +310,7 @@ class AnthropicMessagesDialect:
         collector.stop_sequences(body)
         if policy.strip_user_identifiers:
             _strip_user_id(body)
+        collector.metadata(body)
         if policy.strip_user_location:
             _strip_user_location(body)
         return PreparedRequest(

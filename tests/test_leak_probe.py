@@ -118,6 +118,11 @@ def test_readings_decode_a_json_document_inside_a_string() -> None:
     assert probe.recoverable(("078051120",), _body(arguments))
 
 
+def test_readings_read_a_value_a_regular_expression_escapes() -> None:
+    body = _body("^ana" + BACKSLASH + ".vidal@example" + BACKSLASH + ".org$")
+    assert probe.recoverable(("ana.vidal@example.org",), body)
+
+
 def test_recoverable_is_true_when_any_fragment_is_readable() -> None:
     body = _body("Ask Ana [PERSON_1] López about it.")
     assert probe.recoverable(("anamaría", "lópez"), body)
@@ -306,6 +311,29 @@ def test_a_found_value_is_replaced_and_a_missed_one_leaks(settings: Settings) ->
         ("found", "anthropic-input", 200, False),
     ]
     assert all(outcome.forwarded for outcome in outcomes)
+
+
+def test_a_place_of_kind_query_puts_the_value_in_the_query_string_only() -> None:
+    candidate = probe.Candidate(
+        "c", "x", (probe.Form("bare", "a b@c", ("ab@c",)),), places=probe.QUERY_PLACES
+    )
+    built = probe.cases(candidate)
+    assert [(case.route, case.query) for case in built] == [
+        ("openai", "note=a%20b%40c"),
+        ("anthropic", "note=a%20b%40c"),
+    ]
+    assert not any(probe.recoverable(case.fragments, _body(case.body)) for case in built)
+
+
+def _openai_body() -> dict[str, Any]:
+    return {"model": "gpt-example", "messages": [{"role": "user", "content": "Hi"}]}
+
+
+def test_a_value_in_the_query_string_of_a_forwarded_request_leaks(settings: Settings) -> None:
+    case = probe.Case("c", "p", "openai", "f", False, ("true",), _openai_body(), "beta=true")
+    missed = probe.Case("c", "p", "openai", "f", False, ("false",), _openai_body(), "beta=true")
+    outcomes = asyncio.run(probe.run([case, missed], settings, build_pseudonymizer(settings)))
+    assert [(o.status, o.leaked) for o in outcomes] == [(200, True), (200, False)]
 
 
 class _Failing(Pseudonymizer):

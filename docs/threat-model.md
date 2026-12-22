@@ -44,8 +44,9 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    the parts of a hyphenated organisation name (`Yang` of `Yang-Clark Ltd`); words shorter than
    `min_propagation_length`; and, in lower case, the words of an organisation that a detector
    returns in lower case. The ML layer does not read label slots, the keys of tool-call
-   arguments, tool inputs, input examples and metadata: a name that only that layer would find,
-   written only in such a key, is sent as written. A name the ML layer finds in the text is
+   arguments, tool inputs, input examples and metadata, the values of tool and output schemas with
+   the keys of the objects in them, and the grammars of custom tools: a name that only that layer
+   would find, written only there, is sent as written. A name the ML layer finds in the text is
    still replaced in a key by propagation, and dictionary terms and rule-detected values are
    found in keys too. A value written with JSON string escapes, percent escapes or HTML
    character references inside a text (a tool result written by `json.dumps`,
@@ -55,7 +56,9 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    separates, and a number or a dictionary term written with a Unicode hyphen or dash
    (`078–05–1120`, `Ana‑María López`). Still sent as written are other encodings (base64,
    quoted-printable, escapes that JSON does not define such as `\x41`, `\U0001F600` or
-   `\N{...}`), a named reference written without its `;`, a phone number written with `+` for
+   `\N{...}`), a backslash before punctuation as Markdown writes it (`078\-05\-1120`,
+   `ana.vidal\@example\.org`; read only in the grammar of a custom tool), a named reference written
+   without its `;`, a phone number written with `+` for
    its spaces outside a URL query, a form body or a percent-encoded text that does not start with
    a plus sign, national or after an exit code (`tel=612+345+678`, `tel=0034+612+345+678`), a US
    SSN written so in a text that names no keyword and not under a key that names one
@@ -83,11 +86,12 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    (`612 345 678-4111 1111 1111 1111`, read as part of a longer number), and one written with
    dashes inside and joined to another number by a dash (`078–05–1120–5`). A US SSN without
    hyphens is found in a text that names an SSN keyword and as the value of an object key that
-   names one (`{"ssn": "078051120"}` in tool-call arguments), also when the key is written
-   with an escape, an invisible character or letters in another form (`{"ｓｓｎ": …}`,
-   `customer%5Fssn`, slice 46); still sent as written is one anywhere else, such as under a
-   key that names no SSN, under one written with superscript or circled letters or with
-   letters of another script that look Latin, or in the examples of a tool schema.
+   names one (`{"ssn": "078051120"}` in tool-call arguments or in an example of a tool schema), also
+   when the key is written with an escape, an invisible character or letters in another form
+   (`{"ｓｓｎ": …}`, `customer%5Fssn`, slice 46); still sent as written is one anywhere else, such as
+   under a key that names no SSN, under one written with superscript or circled letters or with
+   letters of another script that look Latin, or directly in the `examples`, `default`, `enum` or
+   `const` of a schema property, whatever the property's name (`"ssn": {"default": …}`).
    Keys and tokens are found by their prefix, a URL's password by its place in the URL, `Bearer`
    and `Basic` credentials after the word (slice 42), and a password, a key or a token by the name
    it is written under, in a text (`Password=…;`, `DB_PASSWORD=…`, `"password": "…"`,
@@ -101,18 +105,18 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    joined by `_`, `ACME_2024_PASSWORD`; `Summer2024-Secret` and `ADMINPASSWORD` are replaced), a
    name outside the list (`pass`,
    `auth`, `credentials`, `githubToken`, `password1`, Spanish names), Ruby's `=>` and Go's `:=`,
-   the values of a tool schema, `Bearer` credentials shorter than 16 characters without an
-   `Authorization` name, credentials of fewer than 16 letters unquoted in a text after an
-   `Authorization` scheme word (`Authorization: Token AbCdEfGh`; quoted, under a key or of 16
-   letters or more they are replaced since slice 45), and a value of letters with `_`, `-` or
-   `.` there, a password in XML that the rules do not read (a nested `<value>` element, a name
-   and a value in sibling elements: a property list's `<key>Password</key><string>…</string>`,
-   Hadoop's `<name>…</name><value>…</value>`, `web.xml`'s `<param-name>` and `<param-value>`;
-   text mixed with a CDATA section or several sections, a comment inside the element, an
-   attribute value holding `>`, curly, doubled or missing quotes around an attribute value, an
-   element with an empty or placeholder `value` attribute and a content, an end tag in another
-   case than its start tag, a `<param>` of several words, the content of an element named only
-   by XAML's `x:Name`), an `Authorization` value whose first
+   a value directly in a schema property (`"password": {"default": …}`), `Bearer` credentials
+   shorter than 16 characters without an `Authorization` name, credentials of fewer than 16 letters
+   unquoted in a text after an `Authorization` scheme word (`Authorization: Token AbCdEfGh`; quoted,
+   under a key or of 16 letters or more they are replaced since slice 45), and a value of letters
+   with `_`, `-` or `.` there, a password in XML that the rules do not read (a nested `<value>`
+   element, a name and a value in sibling elements: a property list's
+   `<key>Password</key><string>…</string>`, Hadoop's `<name>…</name><value>…</value>`, `web.xml`'s
+   `<param-name>` and `<param-value>`; text mixed with a CDATA section or several sections, a
+   comment inside the element, an attribute value holding `>`, curly, doubled or missing quotes
+   around an attribute value, an element with an empty or placeholder `value` attribute and a
+   content, an end tag in another case than its start tag, a `<param>` of several words, the content
+   of an element named only by XAML's `x:Name`), an `Authorization` value whose first
    word holds a digit and is no known scheme, followed by 15 letters or fewer
    (`OAuth2 AbCdEfGh`; the first word is replaced), and the credential of an `Authorization`
    value with a line break after its scheme word, written again elsewhere (the value is
@@ -173,14 +177,13 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    placeholder beyond the tolerant pattern. The user then sees a placeholder. This is a visible
    failure, not a leak; it is counted in metrics.
 9. **Fields forwarded unchanged.** The gateway pseudonymises the request fields that carry
-   text for the model, message names, stop sequences and OpenAI `metadata` included, the keys of the
-   objects that hold data (tool-call arguments, tool inputs, input examples and metadata), the
-   numbers of those objects, and the schema values of tool and output schemas (`title`,
-   `$comment`, `enum`, `const`, `default`, `examples`, numbers included). Some fields are sent
-   as they are ([usage](usage.md#fields-forwarded-unchanged)): tool and function names,
-   property names, ids, the keys of objects that are not data, numbers outside the objects
-   that hold data, the keys of an object inside a schema value (`examples: [{"<key>": …}]`), the
-   grammar of an OpenAI custom tool, and Anthropic `metadata` other than `user_id`. A value
+   text for the model, message names, stop sequences and `metadata` included, the keys of the
+   objects that hold data (tool-call arguments, tool inputs, input examples, metadata and the
+   objects inside a schema value), the numbers of those objects, and the schema values of tool and
+   output schemas (`title`, `$comment`, `enum`, `const`, `default`, `examples`, numbers included).
+   Some fields are sent as they are ([usage](usage.md#fields-forwarded-unchanged)): tool and
+   function names, property names, ids, the keys of objects that are not data, and numbers outside
+   the objects that hold data. A value
    detected elsewhere in the request that also appears in one of them,
    as a value, a key or a number, written plainly, with `+` for its spaces, with another hyphen
    or dash, with invisible characters inside it, in another form of its digits or letters, with
@@ -200,9 +203,13 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    The values of the request headers the gateway forwards (architecture §7) pass neither the
    engine nor the leak audit: a customer value an application puts in `x-client-request-id`,
    `idempotency-key` or a header named in `upstreams.forward_headers` is sent as written. Neither
-   does the client's query string, which the gateway forwards
-   ([usage](usage.md#41-azure-openai)): a value in it is sent even when the request holds it
-   elsewhere.
+   do the values of the two query parameters it forwards, `api-version` and `beta` (invariant 8):
+   up to 64 letters, digits, `.`, `-` and `_`, which hold no email address but do hold a word, a
+   card or an SSN (`beta=quintanova`, `beta=078-05-1120`), and a key. The grammar of an OpenAI
+   custom tool is never changed: a request whose grammar holds a detected value is refused, but
+   under `policy.tool_definitions: false` only when the value is detected elsewhere in the
+   request, and a value the grammar builds from pieces
+   (`4{1}1{3}`, `[.]` or `\x2E` for a dot, `"ana" "@"`) is not detected and is sent.
 10. **A front proxy writing into a forwarded header.** The gateway tells request headers apart
     by name. The headers an authenticating proxy adds under its own names (the session cookie,
     the user's name, email and address, `X-Forwarded-Access-Token`) are not forwarded, but a
@@ -224,6 +231,8 @@ Every change must preserve these. Each has at least one automated test once its 
 7. Of the client's request headers, only those on the allow list or named in
    `upstreams.forward_headers` are forwarded upstream, and the gateway sends no cookie of its
    own (architecture §7).
+8. On a route the gateway pseudonymises, a request whose query string holds anything but the
+   listed parameters is not forwarded (architecture §7).
 
 ## Reporting
 
