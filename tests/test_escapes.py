@@ -1,13 +1,15 @@
 import html
 import json
+import string
 import time
+from itertools import pairwise
 from urllib.parse import quote, quote_plus
 
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from aliasgate.escapes import MAX_LEVELS, decode
+from aliasgate.escapes import MAX_LEVELS, decode, decodings
 from aliasgate.forms import folded, holds_folded
 from aliasgate.invisible import holds_invisible, visible
 from test_forms import DIGIT_FORMS, digits_in, full_width, ligatures
@@ -758,3 +760,168 @@ def test_finding_queries_and_form_bodies_takes_linear_time(text: str) -> None:
     start = time.perf_counter()
     decode(text)
     assert time.perf_counter() - start < 5.0
+
+
+# A backslash before punctuation or a space (slice 48) ---------------------------------------
+
+_BS = chr(92)
+_PUNCTUATION = string.punctuation + " "
+
+
+def _unescaped(text: str) -> str:
+    return decode(text, unescaped=True).text
+
+
+@pytest.mark.parametrize("mark", _PUNCTUATION)
+def test_a_backslash_before_punctuation_or_a_space_is_removed_when_asked(mark: str) -> None:
+    # `c` after the mark, so that a decoded backslash starts no other escape.
+    text = "a" + _BS + mark + "c"
+    assert _unescaped(text) == "a" + mark + "c"
+    # JSON defines three of them; without `unescaped` the others stay as written.
+    assert decode(text).text == ("a" + mark + "c" if mark in _BS + '"/' else text)
+
+
+@pytest.mark.parametrize("after", ["a", "d", "x41", "N", "7", "é", "\n", "\t", "\u00a0", "¿", ""])
+def test_a_backslash_before_anything_else_stays_as_written(after: str) -> None:
+    text = "x" + _BS + after
+    assert _unescaped(text) == text
+    assert decodings(text) == (decode(text),)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (_BS * 2 + "_", "_"),
+        (_BS * 4 + ".", "."),
+        ("%5C_", "_"),
+        ("&#92;_", "_"),
+        (_BS + "u005c_", "_"),
+        (_BS + "%40", "@"),
+        (_BS + "&amp;", "&"),
+        ("Jos" + _BS + "u00e9" + _BS + "_P", "José_P"),
+        # The sequence decodes first: the backslash is one before a letter, and stays.
+        ("7" + _BS + "&ntilde;x", "7" + _BS + "ñx"),
+        ("7" + _BS + "&#241;x", "7" + _BS + "ñx"),
+        ("7" + _BS + "%C3%B1x", "7" + _BS + "ñx"),
+        ("7" + _BS + "%50x", "7" + _BS + "Px"),
+        ("7" + _BS + "% &" + _BS + "& &x", "7% && &x"),
+    ],
+)
+def test_a_backslash_before_punctuation_decodes_with_the_other_kinds(
+    text: str, expected: str
+) -> None:
+    assert _unescaped(text) == expected
+
+
+def test_a_removed_backslash_is_in_the_range_of_the_character_after_it() -> None:
+    decoded = decode("ana" + _BS + "_v", unescaped=True)
+    assert decoded.text == "ana_v"
+    assert [decoded.original(i, i + 1) for i in range(5)] == [
+        (0, 1),
+        (1, 2),
+        (2, 3),
+        (3, 5),
+        (5, 6),
+    ]
+    assert [decoded.inside_escape(i) for i in range(7)] == [i == 4 for i in range(7)]
+
+
+def test_json_only_and_surface_remove_the_backslash_too_when_asked() -> None:
+    text = "a" + _BS + "_b%40\u200b"
+    assert decode(text, json_only=True, unescaped=True).text == "a_b%40\u200b"
+    assert decode(text, surface=True, unescaped=True).text == "a_b@\u200b"
+
+
+@pytest.mark.parametrize(
+    ("text", "forms"),
+    [
+        ("plain", [("plain", False)]),
+        ("a%40b", [("a@b", False)]),
+        ("a" + _BS + "_b", [("a" + _BS + "_b", False), ("a_b", True)]),
+        ("a" + _BS + "n" + _BS + "_b", [("a\n" + _BS + "_b", False), ("a\n_b", True)]),
+    ],
+    ids=["nothing", "escapes", "backslashes", "both"],
+)
+def test_decodings_give_the_form_with_its_backslashes_then_the_one_without_them(
+    text: str, forms: list[tuple[str, bool]]
+) -> None:
+    assert [(decoded.text, decoded.unescaped) for decoded in decodings(text)] == forms
+
+
+@st.composite
+def _with_backslashes(draw: st.DrawFn) -> tuple[str, str]:
+    """A text without escapes, and the same with a backslash before some of its punctuation."""
+    plain = draw(
+        st.text(
+            st.one_of(
+                st.characters(codec="utf-8", exclude_characters="\\%&+"),
+                st.sampled_from([mark for mark in _PUNCTUATION if mark not in "\\%&+"]),
+            )
+        )
+    )
+    places = draw(st.sets(st.integers(0, max(len(plain) - 1, 0))))
+    written = "".join(
+        _BS + char if index in places and char in _PUNCTUATION else char
+        for index, char in enumerate(plain)
+    )
+    return plain, written
+
+
+@settings(max_examples=300)
+@given(_with_backslashes())
+def test_a_text_with_backslashes_before_its_punctuation_reads_as_without_them(
+    texts: tuple[str, str],
+) -> None:
+    plain, written = texts
+    decoded = decodings(written)[-1]
+    assert decoded.text == folded(visible(plain))
+    for index, character in enumerate(decoded.text):
+        start, end = decoded.original(index, index + 1)
+        assert character in folded(written[start:end])
+
+
+_BACKSLASH_PIECES = st.sampled_from(
+    [
+        _BS,
+        _BS,
+        "_",
+        ".",
+        " ",
+        "%",
+        "5C",
+        "40",
+        "&",
+        "#92;",
+        "amp;",
+        "n",
+        "u005c",
+        '"',
+        "a",
+        "\u200b",
+    ]
+)
+
+
+@settings(max_examples=500)
+@given(st.lists(_BACKSLASH_PIECES, max_size=24).map("".join))
+def test_the_ranges_without_backslashes_are_in_order_and_cover_every_visible_character(
+    text: str,
+) -> None:
+    decoded = decode(text, unescaped=True)
+    ranges = [decoded.original(i, i + 1) for i in range(len(decoded.text))]
+    assert all(start < end for start, end in ranges)
+    assert all(before[1] <= after[0] for before, after in pairwise(ranges))
+    covered = {position for start, end in ranges for position in range(start, end)}
+    assert all(text[i] == "\u200b" for i in range(len(text)) if i not in covered)
+    assert decoded.changed == (decoded.text != text)
+
+
+@pytest.mark.parametrize(
+    "unit",
+    [_BS, _BS + ".", _BS * 8 + "_", _BS + "&amp;", _BS + "%5C", "%5C", "a" + _BS + "| "],
+)
+def test_reading_backslashes_takes_linear_time(unit: str) -> None:
+    text = unit * (1_000_000 // len(unit))
+    start = time.perf_counter()
+    decodings(text)
+    assert time.perf_counter() - start < 10.0

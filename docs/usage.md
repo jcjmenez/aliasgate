@@ -378,12 +378,11 @@ not) and HTML character references (numeric ones, and named ones written with th
 reads a `+` between two letters or digits as a space in a text that holds a percent escape and
 inside a URL query or a form body (`?iban=ES91+2100+…`, `who=Juan+Ruiz+Gil&lang=es`); such a value
 is replaced and restores with its `+`, with a placeholder of its own. A
-value found in either form is replaced whole, escapes included (`{"customer": "[PERSON_1]"}`,
+value found in any form is replaced whole, escapes included (`{"customer": "[PERSON_1]"}`,
 `?who=[PERSON_1]`), and a document nested inside another, or encoded twice, is decoded up to
 eight levels. A text without `\`, `%` or `&` is read once, as before. Base64, quoted-printable
-(`=C3=A9`), escapes JSON does not define (`\x41`), a backslash before punctuation as Markdown writes
-it (`078\-05\-1120`) and a named reference without its `;` are read
-as written. Elsewhere, in prose, code or the `key=value` pairs of a log line, the rules for
+(`=C3=A9`), escapes JSON does not define before a letter or a digit (`\x41`) and a named reference
+without its `;` are read as written. Elsewhere, in prose, code or the `key=value` pairs of a log line, the rules for
 numbers still read a `+` between two letters or digits as a space
 (`Wire it to ES91+2100+…`, `card=4111+1111+1111+1111`), a phone number only when it starts with
 a plus sign (`tel=+34+612+345+678`), and dictionary terms accept one between their words; such a
@@ -391,6 +390,11 @@ value restores with its `+`, with a placeholder of its own. An email address and
 keep their `+` (`ana+billing@mail.example.com` is one address). A phone
 number written with `+` that does not start with a plus sign, national or after an exit code
 (`612+345+678`, `0034+612+345+678`), is read as written, since a sum could be one.
+
+A text that holds a backslash before ASCII punctuation or a space is also read without it, as
+Markdown converters, regular expressions and shells write it: `vidal\_ortiz@example.org`,
+`078\-05\-1120`, `\(415\) 555\-2671` and `/home/Ana\ María\ López` are the values without
+backslashes, and are replaced backslashes included.
 
 ### 6.1 Entity types
 
@@ -649,10 +653,11 @@ gateway refuses to start and names the install command.
   so a `window_words` the model cannot take stops the gateway before it serves a request.
 - **`cache_entries`** (4096). Conversations resend their history, so results are cached per
   text, in memory only, holding spans and no text. 0 disables the cache.
-- **Texts with escapes are read twice.** A text that holds JSON escapes, percent escapes or
+- **Texts with escapes are read more than once.** A text that holds JSON escapes, percent escapes or
   HTML character references, such as pasted code, a JSON document with line breaks, an HTML
   page or a text with percent-encoded links, is read as written and decoded (section 6), so the
-  model runs twice on it. The cache serves both forms when the history is resent.
+  model runs twice on it, and once more when it also holds backslashes before punctuation or
+  spaces. The cache serves every form when the history is resent.
 
 Measured on an Apple M5 Pro CPU: about 1.5 GB of resident memory per process, about 7 s to
 start with the model cached, and about 140 ms for 200 words. One inference runs at a time per
@@ -768,7 +773,12 @@ Set `detection.org_tokens: false` (or `ALIASGATE_DETECTION__ORG_TOKENS=false`) t
   (`José Pérez`, `ana.lopez@example.org`), and it is the same entity as the plain value
   elsewhere in the request. It is not encoded again where the model writes it into a link or an
   HTML page: `?who=[PERSON_1]` comes back as `?who=José Pérez`. A detected `URL` comes back
-  exactly as written, its percent escapes and references included.
+  as written, its percent escapes and references included, without backslashes.
+- **Backslashes before punctuation do not come back.** `vidal\_ortiz@example.org` in a Markdown
+  document is restored as `vidal_ortiz@example.org`, which a tool can use as an address. A tool that
+  edits the document by its exact text does not find the escaped text, and a password that really
+  holds a backslash before a punctuation character or a space comes back without it. Only a value
+  that is none without its backslashes (`token: user\_id`) comes back as written.
 - **Aliases are linked.** A dictionary term and its aliases reach the model as one number with
   variant letters (`[ORG_1]`, `[ORG_1_B]`), and each is restored as written. A model may write
   the placeholder of another variant, such as `[ORG_1]` where the user wrote `Globex`; the user
@@ -991,7 +1001,8 @@ is searched in every case. A term is never found in front of `'t` that ends a wo
 is not reported for `Don`. Each string that holds JSON escapes, percent escapes or HTML
 character references is also searched with them decoded, so `mar\u00eda@example.com`,
 `mar%C3%ADa%40example.com` or `mar&iacute;a&#64;example.com` in a field the gateway forwards
-unchanged is found for `maría@example.com`. A value written with another hyphen or dash is
+unchanged is found for `maría@example.com`, and so is `maría@example\.com`, as the `pattern` of a
+schema writes it. A value written with another hyphen or dash is
 found too (`Ana–María López` for `Ana-María López`), and so is one with invisible characters
 inside it (`Ana María Ló\u200bpez`) or written in another form of its digits or letters
 (`𝐀𝐧𝐚 𝐌𝐚𝐫í𝐚 𝐋ó𝐩𝐞𝐳`, `٤١١١ ١١١١ ١١١١ ١١١١`), and so is one written with `+` for its spaces

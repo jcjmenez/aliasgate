@@ -20,6 +20,11 @@ change the configuration or the command line.
   replaced. Anthropic `metadata` other than `user_id` is replaced, keys and values, as OpenAI's
   is. A value in the grammar of an OpenAI custom tool, also with the escapes of a regular
   expression, no longer leaves (see Changed).
+- A value written with a backslash before its punctuation or its spaces reached the provider, whole
+  or in part: `vidal\_ortiz@example.org`, `078\-05\-1120` or `\(415\) 555\-2671`, as Markdown
+  converters and regular expressions write them, and `/home/Ana\ María\ López`, as a shell does. Every
+  text, every object key and every string the leak audit checks is now also read without those
+  backslashes (slice 48).
 
 ### Changed
 
@@ -38,6 +43,12 @@ change the configuration or the command line.
   is rejected with `500 leak_audit_failed`, as an Anthropic `input_examples` entry already was: the
   value under `password` is a secret, and the schema holds the same word as a type. Write
   `<password>`, `***` or `password` as the example's value (slice 47).
+- A detected value written with a backslash before its punctuation or its spaces is restored without
+  it: `vidal\_ortiz@example.org` comes back as `vidal_ortiz@example.org`. A password that really holds
+  such a backslash comes back without it too. Only a value that is none without its backslashes
+  (`token: user\_id`) comes back as written (slice 48).
+- A request with such backslashes is read twice, by the ML layer too, and its placeholders may skip
+  numbers (`[EMAIL_1]`, then `[EMAIL_4]`) (slice 48).
 
 ## [0.21.0] - 2026-12-16
 

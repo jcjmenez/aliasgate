@@ -2,7 +2,8 @@
 (architecture §4.6): its decoded form, and the range of the text each character of that form
 came from. JSON string escapes, percent escapes and HTML character references are decoded, a `+`
 read as a space where forms write it so, runs of invisible characters removed, and characters
-written in another form read as ASCII, together, level after level."""
+written in another form read as ASCII, together, level after level; and, on request, a backslash
+before punctuation or a space removed, as Markdown and shells write it (slice 48)."""
 
 import re
 from bisect import bisect_right
@@ -44,15 +45,34 @@ _INVISIBLE_SEQUENCE: Final = f"|(?P<invisible>{ANY_INVISIBLE}+)"
 # A character written in another form, which decodes to its ASCII form (slice 33).
 _FOLDED_SEQUENCE: Final = f"|(?P<folded>{ANY_FOLDED})"
 
-_JSON_ONLY: Final = re.compile(_JSON_SEQUENCE)
-_ENCODED: Final = re.compile(_JSON_SEQUENCE + _ENCODED_SEQUENCE)
-_ENCODED_WITH_PLUS: Final = re.compile(_JSON_SEQUENCE + _ENCODED_SEQUENCE + _PLUS_SEQUENCE)
-_READ: Final = re.compile(
-    _JSON_SEQUENCE + _ENCODED_SEQUENCE + _INVISIBLE_SEQUENCE + _FOLDED_SEQUENCE
+# A backslash before any other ASCII punctuation, as Markdown writes it, or before a space, as a
+# shell does; it decodes to that character (slice 48). Before a % or an & that starts a sequence,
+# that sequence decodes first: `\&ntilde;` is a backslash before a letter, `\%40` one before an @.
+_PUNCTUATION_SEQUENCE: Final = (
+    r"|\\(?P<mark>[ !#$'()*+,\-.:;<=>?@\[\]^_`{|}~]"
+    r"|%(?![0-9A-Fa-f]{2})|&(?!#[0-9]|#[xX][0-9A-Fa-f]|[A-Za-z][A-Za-z0-9]{1,31};))"
 )
-_READ_WITH_PLUS: Final = re.compile(
-    _JSON_SEQUENCE + _ENCODED_SEQUENCE + _PLUS_SEQUENCE + _INVISIBLE_SEQUENCE + _FOLDED_SEQUENCE
-)
+
+
+def _compiled(unescaped: bool) -> tuple[re.Pattern[str], ...]:
+    """The patterns `_pattern` chooses from, which remove a backslash before punctuation or a space
+    when `unescaped` and leave it otherwise."""
+    escapes = _JSON_SEQUENCE + (_PUNCTUATION_SEQUENCE if unescaped else "")
+    encoded = escapes + _ENCODED_SEQUENCE
+    seen = _INVISIBLE_SEQUENCE + _FOLDED_SEQUENCE
+    return tuple(
+        re.compile(pattern)
+        for pattern in (
+            escapes,
+            encoded,
+            encoded + _PLUS_SEQUENCE,
+            encoded + seen,
+            encoded + _PLUS_SEQUENCE + seen,
+        )
+    )
+
+
+_PATTERNS: Final = {unescaped: _compiled(unescaped) for unescaped in (False, True)}
 _PERCENT_ESCAPE: Final = re.compile(r"%[0-9A-Fa-f]{2}")
 # Where forms write a space as +, in a level without percent escapes (slice 34).
 _FORM: Final = re.compile(
@@ -130,6 +150,7 @@ class Decoded:
 
     text: str = field(repr=False)  # the decoded form; the text itself when nothing decoded
     _levels: tuple[_Level, ...] = field(default=(), repr=False)
+    unescaped: bool = False  # whether a backslash before punctuation or a space was removed too
 
     @property
     def changed(self) -> bool:
@@ -228,6 +249,8 @@ def _characters(match: re.Match[str]) -> list[_Item]:
         return [] if 0xD800 <= value <= 0xDFFF else [(start, end, chr(value))]
     if kind == "letter":
         return [(start, end, _SIMPLE[match["letter"]])]
+    if kind == "mark":
+        return [(start, end, match["mark"])]
     if kind == "percent":
         return _percent_run(match["percent"], start)
     if kind == "plus":
@@ -269,14 +292,15 @@ def _spaces(text: str) -> _Spaces:
     return _Spaces(False, tuple(start for start, _ in runs), tuple(end for _, end in runs))
 
 
-def _pattern(text: str, json_only: bool, surface: bool) -> re.Pattern[str]:
+def _pattern(text: str, json_only: bool, surface: bool, unescaped: bool) -> re.Pattern[str]:
     """The sequences one level of `text` decodes."""
+    escapes, encoded, encoded_with_plus, read, read_with_plus = _PATTERNS[unescaped]
     if json_only:
-        return _JSON_ONLY
+        return escapes
     plus = "+" in text
     if surface:
-        return _ENCODED_WITH_PLUS if plus else _ENCODED
-    return _READ_WITH_PLUS if plus else _READ
+        return encoded_with_plus if plus else encoded
+    return read_with_plus if plus else read
 
 
 def _may_decode(text: str, json_only: bool, surface: bool) -> bool:
@@ -293,7 +317,9 @@ def _may_decode(text: str, json_only: bool, surface: bool) -> bool:
     )
 
 
-def _decode_level(text: str, json_only: bool, surface: bool) -> tuple[str, _Level] | None:
+def _decode_level(
+    text: str, json_only: bool, surface: bool, unescaped: bool
+) -> tuple[str, _Level] | None:
     """One level: every sequence replaced by its character, every `+` that the level reads as a
     space replaced by one, every run of invisible characters removed and every character written
     in another form read as ASCII unless kept, or None if none decodes."""
@@ -306,7 +332,7 @@ def _decode_level(text: str, json_only: bool, surface: bool) -> tuple[str, _Leve
     length = 0  # of the decoded form so far
     # Only a level that holds a + matches one, so `spaces` is set wherever it is read.
     spaces = _spaces(text) if "+" in text else None
-    for match in _pattern(text, json_only, surface).finditer(text):
+    for match in _pattern(text, json_only, surface, unescaped).finditer(text):
         if match.lastgroup == "plus" and spaces is not None and not spaces.hold(match.start()):
             continue  # a + outside a URL query or a form body stays as written
         # A sequence that stays as written is copied with the text that follows it.
@@ -326,20 +352,33 @@ def _decode_level(text: str, json_only: bool, surface: bool) -> tuple[str, _Leve
     return "".join(pieces), _Level(tuple(decoded_at), tuple(starts), tuple(ends), tuple(widths))
 
 
-def decode(text: str, *, json_only: bool = False, surface: bool = False) -> Decoded:
+def decode(
+    text: str, *, json_only: bool = False, surface: bool = False, unescaped: bool = False
+) -> Decoded:
     """The decoded form of a text: its JSON string escapes and, unless `json_only`, its percent
     escapes and HTML character references decoded, a `+` between two letters or digits read as a
     space in a percent-encoded level, a URL query or a form body, and, unless `surface` (the form
-    a span's
-    surface keeps), its invisible characters removed and its characters written in another form
-    read as ASCII, level after level, at most MAX_LEVELS times, while a level decodes
-    anything."""
+    a span's surface keeps), its invisible characters removed and its characters written in
+    another form read as ASCII, level after level, at most MAX_LEVELS times, while a level decodes
+    anything. With `unescaped`, each level also removes the backslash before an ASCII punctuation
+    character or a space."""
     levels: list[_Level] = []
     current = text
     while len(levels) < MAX_LEVELS and _may_decode(current, json_only, surface):
-        decoded = _decode_level(current, json_only, surface)
+        decoded = _decode_level(current, json_only, surface, unescaped)
         if decoded is None:
             break
         current, level = decoded
         levels.append(level)
-    return Decoded(current, tuple(levels))
+    return Decoded(current, tuple(levels), unescaped)
+
+
+def decodings(text: str) -> tuple[Decoded, ...]:
+    """The forms a text is read in besides as written (architecture §4.6): decoded with each
+    backslash before punctuation or a space kept, which may be the text itself, then with it
+    removed too, only when that reads otherwise."""
+    kept = decode(text)
+    if not kept.changed and "\\" not in text:
+        return (kept,)
+    unescaped = decode(text, unescaped=True)
+    return (kept,) if unescaped.text == kept.text else (kept, unescaped)

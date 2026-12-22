@@ -646,3 +646,29 @@ def test_a_person_written_with_plus_between_words_in_an_unread_field_is_reported
     mapping = _mapping(("PERSON", "Juan Ruiz Gil"))
     result = audit_outbound({"x_note": "Ask Juan+Ruiz+Gil today"}, mapping, min_length=3)
     assert result.leaked_entities == 1
+
+
+# A backslash before punctuation or a space (slice 48) ---------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "^ana" + chr(92) + ".vidal@example" + chr(92) + ".org$",
+        "ana.vidal" + chr(92) * 2 + "@example.org",
+        "ana.vidal%5C@example.org",
+    ],
+    ids=["regular-expression", "nested", "percent-escaped-backslash"],
+)
+def test_an_entity_written_with_backslashes_in_an_unread_field_is_reported(text: str) -> None:
+    mapping = Mapping()
+    mapping.assign("EMAIL", "ana.vidal@example.org")
+    assert audit_outbound({"pattern": text}, mapping, min_length=3).leaked_types == ("EMAIL",)
+    assert audit_outbound({text: 1}, mapping, min_length=3).leaked_types == ("EMAIL",)
+
+
+def test_an_entity_that_only_a_kept_backslash_bounds_is_reported() -> None:
+    mapping = Mapping()
+    mapping.assign("ORG", "Quintanova")
+    text = chr(92) + "nQuintanova" + chr(92) + "_"
+    assert audit_outbound([text], mapping, min_length=3).leaked_entities == 1

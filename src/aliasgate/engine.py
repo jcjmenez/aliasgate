@@ -13,7 +13,7 @@ from typing import Final
 
 from aliasgate.common_words import COMMON_WORDS, ROLE_WORDS
 from aliasgate.detectors.literal import LiteralDetector
-from aliasgate.escapes import Decoded, decode
+from aliasgate.escapes import Decoded, decode, decodings
 from aliasgate.mapping import Entity, Mapping, normalize_key
 from aliasgate.names import is_person, name_parts, name_words
 from aliasgate.orgs import OrgWord, OrgWordKind, bare_name, org_words
@@ -51,6 +51,8 @@ _PROPAGATION_SOURCE = "propagation"
 # found it ("propagation" for propagated ones).
 type _Occurrence = tuple[Span, Entity]
 type _Family = tuple[str, int]  # the type and number that an entity and its variants share
+# The resolved spans of a text, and those that become entities without an occurrence (step 1).
+type _Detected = tuple[list[Span], list[Span]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +75,16 @@ class PseudonymizedBatch:
     texts: tuple[str, ...]
     mapping: Mapping
     stats: BatchStats
+
+
+@dataclass(frozen=True, slots=True)
+class _Reading:
+    """What steps 1 to 3 give for one reading of a batch, in its own coordinates."""
+
+    mapping: Mapping
+    created: list[tuple[Entity, ...]]  # the entities that the walk of each text created, in order
+    detected: list[_Detected]
+    occurrences: list[list[_Occurrence]]
 
 
 class DetectionError(Exception):
@@ -130,7 +142,9 @@ class Pseudonymizer:
     numbers that overlap become one span, before overlaps are resolved (architecture §3.3). Every
     text is read as written and with its JSON escapes, percent escapes and HTML character
     references decoded; a value found in either form is replaced in the text as written and gets
-    the decoded surface, a URL excepted (architecture §4.6). A text stored under a key is also
+    the decoded surface, a URL excepted (architecture §4.6). A batch that holds a backslash before
+    punctuation or a space is read twice, as it is and without them, and every value of either
+    reading is replaced (architecture §4.7). A text stored under a key is also
     read with that key by the detectors that implement `KeyedDetector` (architecture §4.1).
     """
 
@@ -149,7 +163,12 @@ class Pseudonymizer:
             raise ValueError("min_propagation_length must be at least 1")
         self._detectors: tuple[Detector, ...] = (LiteralDetector(), *detectors)
         self._contextual: tuple[Detector, ...] = tuple(contextual)
-        self._allow_keys = frozenset(normalize_key(term) for term in allow_list) - {""}
+        terms = tuple(allow_list)
+        self._allow_keys = frozenset(normalize_key(term) for term in terms) - {""}
+        # For the reading without backslashes, which also reads the entries without them.
+        self._plain_allow_keys = self._allow_keys | (
+            frozenset(normalize_key(_without_backslashes(term)) for term in terms) - {""}
+        )
         self._propagate = propagate
         self._min_propagation_length = min_propagation_length
         self._person_tokens = person_tokens
@@ -226,20 +245,77 @@ class Pseudonymizer:
             raise ValueError("labels must be indexes of the texts")
         if not all(0 <= index < len(batch) for index in keys):
             raise ValueError("keys must be indexes of the texts")
-        every = self.detectors
-        seconds = dict.fromkeys((detector.name for detector in every), 0.0)
+        seconds = dict.fromkeys((detector.name for detector in self.detectors), 0.0)
         # The keys a contextual detector never reports on its own.
         dropped = ROLE_WORDS | {normalize_key(name) for name in tool_names if "_" in name}
+        identifier_keys = frozenset(normalize_key(name) for name in identifiers) - {""}
+
+        def read(
+            texts: tuple[str, ...],
+            text_keys: abc.Mapping[int, str],
+            allow_keys: frozenset[str],
+            known: abc.Mapping[int, _Detected],
+        ) -> _Reading:
+            return self._read(
+                texts,
+                text_keys,
+                allow_keys,
+                known,
+                label_indexes,
+                dropped,
+                identifier_keys,
+                seconds,
+            )
+
+        written = read(batch, keys, self._allow_keys, {})
+        forms = [_unescaped_or_none(text) for text in batch]
+        plain_keys = {index: _without_backslashes(key) for index, key in keys.items()}
+        if not any(forms) and plain_keys == dict(keys):
+            return written.mapping, written.occurrences, seconds
+        # The batch as it would be without its backslashes (architecture §4.7). A text that is the
+        # same there keeps what was detected in it.
+        plain = read(
+            tuple(
+                text if form is None else form.text for text, form in zip(batch, forms, strict=True)
+            ),
+            plain_keys,
+            self._plain_allow_keys,
+            {
+                index: detected
+                for index, detected in enumerate(written.detected)
+                if forms[index] is None and plain_keys.get(index) == keys.get(index)
+            },
+        )
+        mapping, occurrences = _unite(batch, forms, written, plain)
+        if self._propagate:
+            self._search_again(mapping, batch, occurrences)
+        return mapping, occurrences, seconds
+
+    def _read(
+        self,
+        batch: tuple[str, ...],
+        keys: abc.Mapping[int, str],
+        allow_keys: frozenset[str],
+        known: abc.Mapping[int, _Detected],
+        labels: frozenset[int],
+        dropped: frozenset[str],
+        identifier_keys: frozenset[str],
+        seconds: dict[str, float],
+    ) -> _Reading:
+        """Steps 1 to 3 on one reading of the batch; `known` holds the texts already detected."""
         # The decoded form of each text that holds escapes or encodings, None for the others,
         # which are processed exactly as before (architecture §4.6).
         forms = [_decoded_or_none(text) for text in batch]
         detected = [
-            self._detect(
+            known[index]
+            if index in known
+            else self._detect(
                 text,
                 forms[index],
-                self._detectors if index in label_indexes else every,
+                self._detectors if index in labels else self.detectors,
                 seconds,
                 dropped,
+                allow_keys,
                 keys.get(index),
             )
             for index, text in enumerate(batch)
@@ -259,9 +335,9 @@ class Pseudonymizer:
                 batch,
                 forms,
                 resolved,
-                self._allow_keys,
+                allow_keys,
                 self._min_propagation_length,
-                frozenset(normalize_key(name) for name in identifiers) - {""},
+                identifier_keys,
                 persons=self._person_tokens,
                 orgs=self._org_tokens,
             )
@@ -269,8 +345,10 @@ class Pseudonymizer:
             else None
         )
         occurrences: list[list[_Occurrence]] = []
+        created: list[tuple[Entity, ...]] = []
         for index, (text, (spans, inside)) in enumerate(zip(batch, detected, strict=True)):
             found = []
+            known_entities = len(mapping)
             # By start, so that numbering follows the text; an absorbed span is an entity that is
             # audited and propagated, but is replaced only as part of the value around it.
             walk = sorted(
@@ -291,11 +369,12 @@ class Pseudonymizer:
             occurrences.append(found)
             if linker is not None and self._propagate:
                 linker.find_words(index)
+            created.append(mapping.entities()[known_entities:])
         if self._propagate:
             self._propagate_entities(mapping, batch, forms, occurrences)
         for found in occurrences:
             found.sort(key=lambda occurrence: occurrence[0].start)
-        return mapping, occurrences, seconds
+        return _Reading(mapping, created, detected, occurrences)
 
     def _detect(
         self,
@@ -304,8 +383,9 @@ class Pseudonymizer:
         detectors: tuple[Detector, ...],
         seconds: dict[str, float],
         dropped: frozenset[str],
+        allow_keys: frozenset[str],
         key: str | None,
-    ) -> tuple[list[Span], list[Span]]:
+    ) -> _Detected:
         """Step 1 on both forms of a text (architecture §4.6), in its own coordinates: the
         resolved spans, and the spans of a higher layer that a secret, an email or an IBAN
         absorbed, which become entities without an occurrence (§3.3)."""
@@ -330,7 +410,7 @@ class Pseudonymizer:
             span
             for span, contextual in found
             if not (contextual and normalize_key(_surface(text, span)) in dropped)
-            and self._keep(span, text)
+            and _keep(span, text, allow_keys)
         )
         detected = list(kept)
         # A placeholder already in the text is a literal: no value that holds it is kept as an
@@ -423,12 +503,6 @@ class Pseudonymizer:
             spans.extend((span, contextual) for span in found)
         return spans
 
-    def _keep(self, span: Span, text: str) -> bool:
-        if span.entity_type == LITERAL:
-            return True
-        key = normalize_key(_surface(text, span))
-        return bool(key) and key not in self._allow_keys
-
     def _propagate_entities(
         self,
         mapping: Mapping,
@@ -469,6 +543,209 @@ class Pseudonymizer:
                     _propagate_decoded(entity, pattern, text, masked, taken, found)
                 if len(found) == count:
                     break
+
+    def _search_again(
+        self, mapping: Mapping, texts: tuple[str, ...], occurrences: list[list[_Occurrence]]
+    ) -> None:
+        """Search the forms of each text that has any for every entity of both readings, with
+        the occurrences blanked, until a pass finds nothing new: an entity of one reading may be
+        written where only the other reads it."""
+        patterns = [
+            (entity, build_term_pattern(entity.surface))
+            for entity in sorted(mapping.entities(), key=lambda entity: -len(entity.surface))
+            if entity.entity_type != LITERAL and len(entity.key) >= self._min_propagation_length
+        ]
+        for text, found in zip(texts, occurrences, strict=True):
+            if not any(form.changed for form in decodings(text)):
+                continue
+            taken = _Occupied((span.start, span.end) for span, _ in found)
+            count = -1
+            while len(found) != count:
+                count = len(found)
+                blanked = _blanked(text, [span for span, _ in found])
+                for form in (Decoded(blanked), *decodings(blanked)):  # as the audit reads it
+                    for entity, pattern in patterns:
+                        for match in pattern.finditer(form.text):
+                            start, end = form.original(match.start(), match.end())
+                            _propagate(entity, start, end, match.group(), taken, found)
+            found.sort(key=lambda occurrence: occurrence[0].start)
+
+
+class _Copies:
+    """The entities of one reading of a batch in the mapping of both readings."""
+
+    def __init__(
+        self, mapping: Mapping, reading: _Reading, written: Mapping, any_case: Collection[str]
+    ) -> None:
+        self._mapping = mapping
+        self._reading = reading
+        self._written = written  # the mapping of the batch as it is
+        self._any_case = any_case  # the keys that a reading searches in lower case too
+        self._families: dict[_Family, Entity] = {}
+        self._by_key: dict[str, Entity] = {}
+
+    def _spellings(self, index: int, text: str, form: Decoded | None) -> list[tuple[Entity, str]]:
+        """The entity of each value detected in a form of a text, and how the text writes it,
+        without backslashes. Its key may be another than the entity's: a URL keeps its percent
+        escapes, and a + read as a space stays one (architecture §4.6)."""
+        if form is None:
+            return []
+        return [
+            (entity, self._spelling(text, _moved(occurrence, form)))
+            for occurrence, entity in self._reading.occurrences[index]
+            if occurrence.source != _PROPAGATION_SOURCE and entity.entity_type != LITERAL
+        ]
+
+    def _spelling(self, text: str, span: Span) -> str:
+        return _plain(text[span.start : span.end], url=span.entity_type == URL)
+
+    def values(self, index: int, text: str, form: Decoded | None) -> set[str]:
+        """The keys of the values that the reading found in a text, however it writes them."""
+        created = {entity.key for entity in self._reading.created[index]}
+        return created | {normalize_key(s) for _, s in self._spellings(index, text, form)}
+
+    def add(self, index: int, text: str, form: Decoded | None, values: Collection[str]) -> None:
+        """Copy the entities that the walk of a text created, in order, with their families.
+
+        One written with backslashes becomes two when the reading without them has the value too,
+        `values`: the value without them, which its occurrences get and restore, and the value as
+        written, which is only searched for. A placeholder is the one the text writes, whatever way
+        the reading reads it, and a value that the text writes in another way than its entity is an
+        entity of its own."""
+        if form is not None:
+            for span, _ in self._reading.occurrences[index]:
+                if span.entity_type == LITERAL:
+                    self._placeholder(text, _moved(span, form))
+        spellings = self._spellings(index, text, form)
+        first: dict[str, str] = {}
+        for entity, spelling in spellings:
+            if normalize_key(spelling) == entity.key:
+                first.setdefault(entity.key, spelling)
+        for entity in self._reading.created[index]:
+            if entity.entity_type == LITERAL:
+                if form is None:
+                    self._mapping.assign(LITERAL, entity.surface, key=entity.key)
+                continue
+            family = _family(entity)
+            root = self._families.get(family)
+            if root is not None and root.entity_type != entity.entity_type:
+                root = None  # its key is an entity of another type in the other reading
+            surface = first.get(entity.key, entity.surface)
+            plain = _plain(surface, url=entity.entity_type == URL)
+            copy = self._assign(entity, plain if normalize_key(plain) in values else surface, root)
+            self._families.setdefault(family, copy)
+            self._by_key[entity.key] = copy
+            self._assign(entity, entity.surface, None)
+        for entity, spelling in spellings:
+            self._assign(entity, spelling, None)
+
+    def _assign(self, entity: Entity, surface: str, variant_of: Entity | None) -> Entity:
+        key = normalize_key(surface)
+        capitalised = entity.capitalised and key not in self._any_case
+        written = self._written.get(key)
+        # A word searched only capitalised is searched by its surface: where the two spellings
+        # differ in more than their case, it must be the one of the text as written.
+        if (
+            capitalised
+            and written is not None
+            and not build_term_pattern(surface).fullmatch(written.surface)
+        ):
+            surface = written.surface
+        return self._mapping.assign(
+            entity.entity_type, surface, variant_of=variant_of, capitalised=capitalised
+        )
+
+    def _placeholder(self, text: str, span: Span) -> Entity:
+        return _assign(self._mapping, span, text[span.start : span.end])
+
+    def occurrences(
+        self, index: int, text: str, form: Decoded | None, *, detected: bool
+    ) -> list[_Occurrence]:
+        """The occurrences of a text in its own coordinates, with their entities in the mapping;
+        with `detected`, only those that propagation did not add."""
+        found = []
+        for occurrence, entity in self._reading.occurrences[index]:
+            propagated = occurrence.source == _PROPAGATION_SOURCE
+            if detected and propagated:
+                continue
+            span = occurrence if form is None else _moved(occurrence, form)
+            copy: Entity | None = None
+            if span.entity_type == LITERAL:
+                copy = self._placeholder(text, span)
+            elif form is not None and not propagated:  # which restores as its entity
+                copy = self._mapping.get(normalize_key(self._spelling(text, span)))
+            if copy is None:
+                copy = self._by_key[entity.key]
+            found.append((dataclasses.replace(span, entity_type=copy.entity_type), copy))
+        return found
+
+
+def _unite(
+    texts: tuple[str, ...], forms: Sequence[Decoded | None], written: _Reading, plain: _Reading
+) -> tuple[Mapping, list[list[_Occurrence]]]:
+    """One result for a batch read as it is, `written`, and without the backslashes before its
+    punctuation and spaces, `plain`: every value of either is an entity of the mapping, and every
+    range that either replaces is replaced (architecture §4.7). Entities are numbered text by text,
+    those of `written` first, so that a text added at the end changes no number."""
+    mapping = Mapping()
+    any_case = {
+        entity.key
+        for reading in (written, plain)
+        for entity in reading.mapping.entities()
+        if not entity.capitalised
+    }
+    first = _Copies(mapping, written, written.mapping, any_case)
+    second = _Copies(mapping, plain, written.mapping, any_case)
+
+    def joined(index: int, *, detected: bool) -> list[_Occurrence]:
+        text = texts[index]
+        found = first.occurrences(index, text, None, detected=detected)
+        taken = _Bounds([span for span, _ in found])
+        # A placeholder that only the reading without backslashes gives never takes a value.
+        found += [
+            (span, entity)
+            for span, entity in second.occurrences(index, text, forms[index], detected=detected)
+            if span.entity_type != LITERAL or not taken.overlaps(span.start, span.end)
+        ]
+        return _joined(mapping, text, found)
+
+    values: set[str] = set()  # of the reading without backslashes, up to each text
+    for index, (text, form) in enumerate(zip(texts, forms, strict=True)):
+        values |= second.values(index, text, form)
+        first.add(index, text, None, values)
+        second.add(index, text, form, values)
+        joined(index, detected=True)  # numbers the values that the union builds with their text
+    return mapping, [joined(index, detected=False) for index in range(len(texts))]
+
+
+def _joined(mapping: Mapping, text: str, every: Iterable[_Occurrence]) -> list[_Occurrence]:
+    """The occurrences of a text in both readings, sorted by start. Those that overlap become one
+    over the range of them all: the one that covers it, or a new value of the type of the first in
+    the order of the layers, a placeholder last."""
+    groups: list[list[_Occurrence]] = []
+    end = 0
+    for occurrence in sorted(every, key=lambda occurrence: occurrence[0].start):
+        if groups and occurrence[0].start < end:
+            groups[-1].append(occurrence)
+        else:
+            groups.append([occurrence])
+        end = max(end, occurrence[0].end)
+    joined = []
+    for group in groups:
+        start, end = group[0][0].start, max(span.end for span, _ in group)
+        covering = [found for found in group if (found[0].start, found[0].end) == (start, end)]
+        if covering:
+            joined.append(covering[0])
+            continue
+        values = [span for span, _ in group if span.entity_type != LITERAL]
+        first_value = max(values, key=lambda span: (span.priority, span.score, -span.start))
+        surface = _plain(text[start:end], url=first_value.entity_type == URL)
+        entity = mapping.assign(first_value.entity_type, surface)
+        span = dataclasses.replace(
+            first_value, start=start, end=end, entity_type=entity.entity_type, link=None
+        )
+        joined.append((span, entity))
+    return joined
 
 
 def _propagate_decoded(
@@ -623,18 +900,56 @@ def _surface(text: str, span: Span) -> str:
     return _decoded_surface(text, span.start, span.end)
 
 
-def _masked(text: str, spans: Sequence[Span]) -> Decoded:
-    """The decoded form of a text whose spans are blanked out, in the text's coordinates."""
+def _blanked(text: str, spans: Sequence[Span]) -> str:
+    """The text with its spans blanked out."""
     pieces = list(text)
     for span in spans:
         pieces[span.start : span.end] = "\x00" * (span.end - span.start)
-    return decode("".join(pieces))
+    return "".join(pieces)
+
+
+def _masked(text: str, spans: Sequence[Span]) -> Decoded:
+    """The decoded form of a text whose spans are blanked out, in the text's coordinates."""
+    return decode(_blanked(text, spans))
 
 
 def _decoded_or_none(text: str) -> Decoded | None:
     """The decoded form of a text that holds escapes or encodings, or None."""
     decoded = decode(text)
     return decoded if decoded.changed else None
+
+
+def _unescaped_or_none(text: str) -> Decoded | None:
+    """The form of a text without the backslashes before its punctuation and spaces, or None when
+    it is its decoded form."""
+    form = decodings(text)[-1]
+    return form if form.unescaped else None
+
+
+def _without_backslashes(value: str) -> str:
+    """An object key or an allow-list entry as the reading without backslashes reads it."""
+    form = _unescaped_or_none(value)
+    return value if form is None else form.text
+
+
+def _plain(value: str, *, url: bool = False) -> str:
+    """A value without the backslashes before its punctuation and spaces, decoded as a surface is
+    (`_surface`)."""
+    return decode(value, json_only=url, surface=True, unescaped=True).text
+
+
+def _moved(span: Span, form: Decoded) -> Span:
+    """A span of a decoded form in the coordinates of its text."""
+    start, end = form.original(span.start, span.end)
+    return dataclasses.replace(span, start=start, end=end)
+
+
+def _keep(span: Span, text: str, allow_keys: frozenset[str]) -> bool:
+    """Whether a detected span has a key that the allow list does not hold."""
+    if span.entity_type == LITERAL:
+        return True
+    key = normalize_key(_surface(text, span))
+    return bool(key) and key not in allow_keys
 
 
 def _matches(pattern: re.Pattern[str], text: str, decoded: Decoded) -> list[tuple[int, int]]:

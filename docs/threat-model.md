@@ -55,11 +55,16 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    a link's `?email=ana.lopez%40example.org`) is found, since every text is also read with
    them decoded, and so is an IBAN, a card or a phone number whose groups a Unicode space
    separates, and a number or a dictionary term written with a Unicode hyphen or dash
-   (`078–05–1120`, `Ana‑María López`). Still sent as written are other encodings (base64,
-   quoted-printable, escapes that JSON does not define such as `\x41`, `\U0001F600` or
-   `\N{...}`), a backslash before punctuation as Markdown writes it (`078\-05\-1120`,
-   `ana.vidal\@example\.org`; read only in the grammar of a custom tool), a named reference written
-   without its `;`, a phone number written with `+` for
+   (`078–05–1120`, `Ana‑María López`). So is a value with a backslash before its ASCII punctuation or
+   its spaces, as Markdown, regular expressions and shells write it (`078\-05\-1120`,
+   `ana.vidal\@example\.org`, `Ana\ María\ López`, slice 48). Still sent as written are other
+   encodings (base64, quoted-printable, escapes that JSON does not define such as `\x41`,
+   `\U0001F600` or `\N{...}`), a dictionary term or an email address between the `_` of Markdown's
+   emphasis (`_Ana María López_`, `_ana.vidal@example.org_`; between `*` they are found), the part of
+   an email address before a `%2B` in a URL query (`?to=ana.vidal%2Bcrm%40example.org`), a US phone
+   number in parentheses right after a text shaped like a placeholder
+   (`[EMAIL_1] (415) 555-2671`), the end of an IP address that a card number before it reaches into
+   (`4111 1111 1111 1111 192.0.2.44`), a named reference written without its `;`, a phone number written with `+` for
    its spaces outside a URL query, a form body or a percent-encoded text that does not start with
    a plus sign, national or after an exit code (`tel=612+345+678`, `tel=0034+612+345+678`), a US
    SSN written so in a text that names no keyword and not under a key that names one
@@ -98,6 +103,8 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    it is written under, in a text (`Password=…;`, `DB_PASSWORD=…`, `"password": "…"`,
    `Authorization: Token …`) or as the value of an object key (slice 43), the key read as
    written and decoded (`api%5Fkey`, `ｐａｓｓｗｏｒｄ`, slice 46); still sent as written are
+   a value separated from its name by Markdown's marks (`**Password:** …`, `**Password**: …`) or
+   written between backquotes (`` password: `…` ``),
    an unquoted value of letters only (`DB_PASSWORD=postgres`) or a number after such a name, a
    value after a space (`--password value`, `the password is …`) or a YAML or INI passphrase
    without quotes, the part of an unquoted value after a `&`, a `,` or a bracket, a value that is
@@ -173,7 +180,9 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    address or a key glued to it absorbed, and a span inside it that was replaced before
    (`ana@example.org.4111 1111 1111 1111, then 5500 0000 0000 0004` gives
    `[EMAIL_1], then [CREDIT_CARD_2]`, and `…, then bob@example.org` gives `[EMAIL_1], then
-   [EMAIL_3]`, for the reading `ana@example.org.4111`).
+   [EMAIL_3]`, for the reading `ana@example.org.4111`). So does what is found in a value
+   written with backslashes, read with them (`_ortiz@example.org` in `vidal\_ortiz@example.org`) and as
+   written (slice 48).
 8. **Unresolved or altered placeholders.** A model may invent `[PERSON_9]` or mangle a
    placeholder beyond the tolerant pattern. The user then sees a placeholder. This is a visible
    failure, not a leak; it is counted in metrics.
@@ -188,7 +197,8 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    detected elsewhere in the request that also appears in one of them,
    as a value, a key or a number, written plainly, with `+` for its spaces, with another hyphen
    or dash, with invisible characters inside it, in another form of its digits or letters, with
-   JSON escapes, percent escapes or HTML character references, makes the leak audit reject the
+   JSON escapes, percent escapes, HTML character references or backslashes before its punctuation
+   or spaces, makes the leak audit reject the
    request, but a value detected only with `+` for its spaces does not, written plainly there
    (`card=4111+1111+1111+1111` in the text, `4111 1111 1111 1111` in a field sent as it is); a
    value that appears only there is sent unchanged. The audit compares `model` as a whole value,
