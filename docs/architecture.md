@@ -992,12 +992,14 @@ class Slot:
 
 class PreparedRequest:
     def __init__(self, slots: list[Slot], finalizers: list[Callable[[], None]], *,
-                 identifiers: Iterable[str] = (), tool_names: Iterable[str] = ()) -> None: ...
+                 identifiers: Iterable[str] = (), tool_names: Iterable[str] = (),
+                 readings: Iterable[str] = ()) -> None: ...
     def texts(self) -> list[str]: ...
     def labels(self) -> frozenset[int]: ...   # indexes of the label slots
     def keys(self) -> dict[int, str]: ...     # the key of each slot that has one, by index
     def identifiers(self) -> frozenset[str]: ...  # names forwarded unchanged, tool names included
     def tool_names(self) -> frozenset[str]: ...   # tool and function names, as written
+    def readings(self) -> tuple[str, ...]: ...    # other readings of forwarded strings (audit)
     def apply(self, new_texts: Sequence[str]) -> None: ...
 ```
 
@@ -1005,9 +1007,10 @@ A value slot inside an object carries the **key** of the member that holds it, a
 writes it, before keys are renamed; so does each item of a list that member holds, through nested
 lists, while an object inside a list starts over with its own members. Only the walk of keys and
 values (`base.slots_for_keys_and_strings`) sets it, so the slots with a key are the values and
-numbers of tool-call arguments (OpenAI), tool inputs and input examples (Anthropic) and metadata
-(OpenAI); key slots, message texts, tool results, descriptions and schema values have none. The
-proxy passes `prepared.keys()` to the engine (§4.1).
+numbers of tool-call arguments (OpenAI), tool inputs and input examples (Anthropic), metadata, and
+the objects inside a schema value (slice 47); key slots, message texts, tool results, descriptions
+and a value directly under a schema keyword have none: the name of the schema property that holds
+an `enum` or a `default` is not its key. The proxy passes `prepared.keys()` to the engine (§4.1).
 
 A prepared request also reports its **identifiers**: the names the body forwards unchanged.
 They are its tool and function names (definitions, calls in the history, the tool choice) and
@@ -1021,16 +1024,28 @@ behaviour it had before (slice 24), which fails closed.
 
 A **label slot** holds a short value written as structure rather than prose: the key of a data
 object, a number, or a schema value. Contextual detectors (the ML layer) do not run on it
-(§4.1). The keys of data objects (tool-call arguments, tool inputs, input examples and OpenAI
-`metadata`) are label slots, and their objects are renamed in place by a finaliser that keeps
-the key order. The `enum`, `const`, `default` and `examples` strings and numbers of tool and
-output schemas are label slots too; schema keys never are slots. When two keys of one object
-would become the same text (`ACME` and `Acme` both `[ORG_1]`), `apply` raises
-`MalformedRequestError` naming the object's position and no key, because merging them would
+(§4.1). The keys of data objects (tool-call arguments, tool inputs, input examples, `metadata`
+and the objects inside a schema value) are label slots, and their objects are renamed in place by
+a finaliser that keeps the key order. The strings and numbers under `enum`, `const`, `default` and
+`examples` of tool and output schemas are label slots too; no other key of a schema is a slot. When
+two keys of one object would become the same text (`ACME` and `Acme` both `[ORG_1]`), `apply`
+raises `MalformedRequestError` naming the object's position and no key, because merging them would
 lose a value.
 
+A slot can also **refuse a change** (slice 47). A placeholder cannot stand in the grammar of an
+OpenAI custom tool: in a regular expression `[EMAIL_1]` is a set of characters. So the grammar
+gives a label slot that reads it as written, and another that reads it without its regular
+expression escapes (`\.` as `.`, `\s` as a space) when that is another text; setting either to a
+different text raises `MalformedRequestError` naming the position, and the request is refused. So
+is a text shaped like a placeholder (`[A_1]`), which the engine replaces by a `LITERAL` (§4.4),
+unless it comes back the same. The prepared request also reports the unescaped **readings**,
+whatever `policy.tool_definitions` says, and the leak audit searches them like the body (§8): a
+value that only the audit finds, or that the policy leaves unread, is refused there with its
+escapes as it is without them.
+
 A **number slot** is the label slot of a JSON number inside a data object (tool-call arguments,
-tool inputs, input examples) or a schema value (`enum`, `const`, `default`, `examples`). An
+tool inputs, input examples, Anthropic `metadata`) or a schema value (`enum`, `const`, `default`,
+`examples`). An
 integer, or a float with an integral value, is read as the integer's decimal text
 (`base.number_text`: `612345678.0` reads as `612345678`). The slot writes the number back only
 when its text changes, and then as a string, so a number holding a detected value leaves as the
@@ -1040,14 +1055,14 @@ does not change: a placeholder the model writes in a tool call comes back as a s
 
 Slot order is part of the contract, because placeholder numbering follows it. The order is
 always: system content first, then messages in array order, and inside a message its name and
-then its parts in array order, then tool definitions, their input examples, output schemas and
-schema values (so adding a tool does not renumber the conversation), then the request's stop
-sequences, metadata and prompt cache key last. Schema values come after every description, so
-the slots of a request without them are unchanged. Inside tool-call arguments, tool inputs, input examples and
-metadata, each key comes right before its value (a string, a number or a nested object),
-depth-first, keys in insertion order. A key or a number that holds no detected value numbers
-nothing, so the numbering of a request changes only when a key or a number holds a detected
-value.
+then its parts in array order, then tool definitions, their input examples, output schemas,
+schema values and custom tool grammars (so adding a tool does not renumber the conversation), then
+the request's stop sequences, metadata and prompt cache key last. Schema values come after every
+description, so the slots of a request without them are unchanged. Inside tool-call arguments,
+tool inputs, input examples, metadata and the objects of a schema value, each key comes right
+before its value (a string, a number or a nested object), depth-first, keys in insertion order. A
+key or a number that holds no detected value numbers nothing, so the numbering of a request changes
+only when a key or a number holds a detected value.
 
 The **tool restore policy** decides which tool calls of an answer receive real values in their
 arguments (slice 27). It comes from `policy.tool_arguments` and is passed to every
@@ -1086,14 +1101,15 @@ proxy logs it. The client sends such placeholders back in the next request, wher
 | Tool results | yes | n/a |
 | Tool-call arguments (OpenAI `arguments`, Anthropic `tool_use` input) | yes: parse the JSON, process every key, string value and number (keys and numbers as label slots, §6), serialise with `json.dumps(obj, ensure_ascii=False, separators=(",", ":"))`; if parsing fails treat the raw string as text | for a call the tool restore policy restores (§6): `restore(..., json_escape=True)` on the raw JSON string, or plain `restore` on every key and string value when the API delivers a parsed object, never merging two keys; a number replaced in the request comes back as a string; a call it does not restore is passed through with its placeholders |
 | Message names (OpenAI `messages[].name`, except for the `function` role, where it names the function) | yes | n/a |
-| Tool definitions | with policy `tool_definitions` (default on): the strings under a `description` key, and in each tool's schema (OpenAI `function.parameters` and legacy `functions[].parameters`, Anthropic `input_schema`) the `title` and `$comment` strings, and as label slots the `enum`, `const`, `default` and `examples` strings and numbers, following only the keywords that hold subschemas; names, property names and every other keyword are never changed | n/a (a placeholder the model emits from an `enum` is restored with the tool call or the text holding it) |
-| Tool input examples (Anthropic `input_examples`) and output schemas (OpenAI `response_format`, Anthropic `output_config`) | with policy `tool_definitions`: every key, string and number of the examples (keys and numbers as label slots, pseudonymised); in the output schemas, the strings under a `description` key, the `title` and `$comment` strings, and as label slots the `enum`, `const`, `default` and `examples` strings and numbers | n/a |
+| Tool definitions | with policy `tool_definitions` (default on): the strings under a `description` key, and in each tool's schema (OpenAI `function.parameters` and legacy `functions[].parameters`, Anthropic `input_schema`) the `title` and `$comment` strings, and as label slots the strings and numbers under `enum`, `const`, `default` and `examples`, with the keys of the objects in there (slice 47), following only the keywords that hold subschemas; names, property names and every other keyword are never changed | n/a (a placeholder the model emits from an `enum` or an example is restored with the tool call or the text holding it) |
+| Grammars of custom tools (OpenAI `tools[].custom.format.grammar.definition`) | with policy `tool_definitions`: read as written and without regular expression escapes, never changed; a detected value makes the request malformed (§6) | n/a |
+| Tool input examples (Anthropic `input_examples`) and output schemas (OpenAI `response_format`, Anthropic `output_config`) | with policy `tool_definitions`: every key, string and number of the examples (keys and numbers as label slots, pseudonymised); in the output schemas, the strings under a `description` key, the `title` and `$comment` strings, and as label slots the strings and numbers under `enum`, `const`, `default` and `examples`, with the keys of the objects in there | n/a |
 | Stop sequences (OpenAI `stop`, Anthropic `stop_sequences`) | yes | yes: Anthropic `stop_sequence`, in the response and in the stream's `message_delta` |
-| OpenAI `metadata` and `prompt_cache_key` | yes: each metadata key (a label slot, pseudonymised) and its value | n/a |
+| `metadata` (OpenAI, Anthropic) and OpenAI `prompt_cache_key` | yes: each metadata key (a label slot, pseudonymised) and its value; Anthropic's also numbers and nested objects, and a `metadata` that is not an object is a malformed request (slice 47) | n/a |
 | Other keys (schema property names, `$defs` names, keywords, message fields, provider options), and numbers outside the objects above (`max_tokens`, `seed`) | never changed; a detected value in one makes the leak audit reject the request (§8) | n/a |
 | Model reasoning with provider signatures (Anthropic `thinking`, `redacted_thinking`) | passed through unchanged | passed through unchanged (the user sees placeholders in reasoning; changing it would break the signature on the next turn) |
 | Images, audio, documents, files | rejected by default (policy `unsupported_content: block`); `pass` forwards them unchanged | n/a |
-| End-user identifiers (`user`, `safety_identifier`, `metadata.user_id`) | removed by default (policy `strip_user_identifiers`) | n/a |
+| End-user identifiers (`user`, `safety_identifier`, `metadata.user_id`) | removed by default (policy `strip_user_identifiers`); without it, forwarded as they are, and so is a string under a `user_id` key at any depth of Anthropic `metadata` | n/a |
 | End-user location (`user_location` of OpenAI `web_search_options` and of Anthropic tools) | removed by default (policy `strip_user_location`) | n/a |
 | Citations and audio transcripts of earlier answers (OpenAI `messages[].annotations` and the `transcript` of `messages[].audio`, the `citations` of the Anthropic `text` blocks the dialect walks) | removed, under every policy (slice 41): an `audio` object keeps only its `id`, and an `audio` that is neither an object nor null, or whose `id` is not a string, is a malformed request | citations untouched: they point into the provider's sources (web pages, documents `pass` forwarded unchanged); the audio transcript restored (above) |
 | Log probabilities, usage, ids | untouched | untouched |
@@ -1148,20 +1164,27 @@ Foundry serves the Messages API under `/anthropic/v1/`, so its `base_url` is
   `connection`, `host` and `content-length`, and `accept-encoding`, because httpx negotiates its
   own. Response headers are returned as received, except hop-by-hop headers, `content-length`
   and `content-encoding`.
-- Request flow: parse JSON → `prepare_request` → engine (in a worker thread, with
-  `labels=prepared.labels()`, `identifiers=prepared.identifiers()` and
+- Request flow: check the query string → parse JSON → `prepare_request` → engine (in a worker
+  thread, with `labels=prepared.labels()`, `identifiers=prepared.identifiers()` and
   `tool_names=prepared.tool_names()`) → write slots → leak audit (in a worker thread, §8, with
   `model` compared whole) → forward →
   restore (whole body, or stream transformer, under the tool restore policy, §6) → respond. The
   request log line counts the tool calls the policy left as received (`unrestored_tool_calls`). A `MalformedRequestError` from
-  `apply`, two keys of one object that would become the same, gives 400 `malformed_request`
-  like one from `prepare_request`; any other exception while pseudonymising gives 500
-  `pseudonymization_failed`. Nothing is forwarded in either case.
+  `apply`, two keys of one object that would become the same or a detected value in a grammar, gives
+  400 `malformed_request` like one from `prepare_request`; any other exception while pseudonymising
+  gives 500 `pseudonymization_failed`. Nothing is forwarded in either case.
+- **Query string** (`proxy/query.py`, slice 47). On the routes the gateway pseudonymises, a query
+  string is forwarded, as written, only when each of its parts between `&` is `api-version`
+  (Azure OpenAI) or `beta` (older Anthropic SDKs), `=`, and 1 to 64 ASCII letters, digits, `.`,
+  `-` or `_`. Any other gives 400 `unsupported_query` before the body is read, with a message
+  that names no parameter, and nothing is forwarded. Neither the engine nor the leak audit reads
+  the value of a listed parameter (threat model, residual risk 9). A passthrough route forwards
+  its query string unchanged: the operator lists it as carrying no customer data.
 - **Upstream URL.** A request for path `P` is forwarded to `{base_url}{P}`, followed by the
-  client's query string. `base_url` may end in a base path, for providers that serve the API
-  below a prefix (Azure OpenAI serves it only under `/openai/v1/`). Configuration validation
-  makes plain concatenation exact, so that `{base_url}{P}` is the URL httpx sends: no query,
-  fragment, credentials, whitespace or trailing slash; path segments non-empty, in RFC 3986
+  client's query string, checked as above. `base_url` may end in a base path, for providers that
+  serve the API below a prefix (Azure OpenAI serves it only under `/openai/v1/`). Configuration
+  validation makes plain concatenation exact, so that `{base_url}{P}` is the URL httpx sends: no
+  query, fragment, credentials, whitespace or trailing slash; path segments non-empty, in RFC 3986
   path characters, with `%XX` escapes sent as written; no `.` or `..` segment, plain or
   percent-encoded, because httpx or the upstream would resolve it. The full rules are in
   [plan/slice-04-config-and-dictionary.md](plan/slice-04-config-and-dictionary.md).
@@ -1206,6 +1229,11 @@ rejects such a request instead of forwarding it. The pattern also matches some v
 keys differ, such as `İvan` for `Ivan`, and those are reported as well. A combined alternation
 of all entities decides in one pass per string whether anything leaked; each entity is
 searched on its own only to count a failure. The audit is on by default (`policy.leak_audit`).
+
+The audit also searches the readings the dialect reports (`audit_outbound(..., readings=
+prepared.readings())`, slice 47): the grammars of custom tools without their regular expression
+escapes, which `decode` does not know. Other strings are not read so: a backslash before
+punctuation, as Markdown writes it, is searched as written.
 
 The top-level `model` is compared as a whole value (`audit_outbound(..., whole_fields=
 ("model",))`, slice 24). The model id is the same whatever the text says, so a detected word
@@ -1296,4 +1324,5 @@ base URLs may carry a base path (§7).
 | A URL's password is a `SECRET` up to the last `@` of its run, and the `EMAIL` it forms with the host is dropped (slice 42); the user may hold an `@` followed by a host's characters, every URL of a run also gives the password a URL parser reads, and the email is kept after a port-like start (slice 44) | A URL parser's userinfo, which ends at the first `/`, `?` or `#`; the email rule alone; an `@` in the user only when it is an email address; any characters after a user's `@` | People paste a failing connection URL to ask why it fails, often with a `#` or `/` written unescaped in the password, which a parser would cut. The email rule missed every host without a dot (`localhost`, a container's name) and took the host with the password. A user with an `@` (an SMTP address, Azure's `app@myserver`) left the password in the text, and a URL with another `@` after its host left the password alone unfound: both were sent (slice 44's probe), and no third-party file gained a span. |
 | A value is a `SECRET` by the name of its field in a text or by its key: the names of passwords, secrets, the listed keys and tokens, `pwd`, `Authorization` and capitals ending in `_TOKEN`; an unquoted value only with a digit or a symbol; never a placeholder or the exact name of a secret; the values a secret covers stay entities (slice 43); in XML, an element named so, whatever its attributes, prefix or CDATA, or by a `key` or `name` attribute, but a documentation `param`; after an `Authorization` name, letters count quoted and under a key, and from 16 letters unquoted or alone (slice 45) | Every value after a name; any `*_key` or `*token`; `pass`, `auth`, `credentials` and Spanish names; a value that names a secret is one too; in XML, the element without attributes only; after a scheme word, letters unquoted at any length, or never; a word of letters alone always a scheme word | The reproduction forwarded 120 of 120 named and 714 of 714 keyed requests, the prototype none. In code, an unquoted value after `password:` or `token =` is a type, a docstring or a variable: 354 spans in third-party code, 21 with the filter, and propagation would replace `str` or `The` everywhere. Any `*_key` added 59 spans and any `*token` 101, the special tokens of tokenizers (`unk_token="[UNK]"`). A tool whose schema names a property `password` would fail the audit whenever a call sent the word as the value. The audit of 2026-12-12 found `<password type="string">`, WS-Security's prefixed element and `Token <letters>` sent, the last against slice 43's spec: 176 of 176 requests of slice 45's probe, 8 after it (unquoted, under 16 letters). Sixteen is slice 42's minimum for `Bearer`; prose after a scheme word (`Bearer tokens are sent`) stays. On vendor XML files the `name` forms added 24 spans, all .NET documentation comments (`<param name="token">The token…</param>`), none once a `param` of several words is left out; Struts 2's one-word `<param name="password">` is read. Azure's `SharedAccessSignature` is the one known scheme word of 16 letters or more. |
 | A key names an SSN or a secret when it does as written or decoded as a text is read (§4.6); a secret is read under every reading that names one; `names_ssn`, `names_secret` and the scans of names in a text stay as written (slice 46) | The decoded key only; the key as written only; a secret read under the decoded key only when it names one; `names_ssn` and `names_secret` reading both forms; NFKC as well; reading each distinct key once per request | The provider's model reads `ｓｓｎ` or `api%5Fkey` as the key: the reproduction forwarded 480 of 480 SSNs and 378 of 504 secrets under keys in eight forms, the prototype none. The decoded key alone loses `ssn\u200bnumber`, whose words join once the invisible character goes. The predicates also read the field names of a text, which is already read decoded. NFKC would read keys and texts differently. Reading each key once changes the `KeyedDetector` contract, and the cost it saves, a long key times the values under it, was there before (backlog §11). Of about 10 million keys of third-party JSON files, none names an SSN or a secret decoded and not as written. Read under the decoded key only, a key whose two readings name two secrets sent values `main` replaced (the security review: `password` followed by `Authorization` in full-width letters). |
+| The query string of a pseudonymised route holds listed parameters only, and any other is refused with 400; a detected value in a custom tool's grammar is refused with 400; Anthropic `metadata` and the keys of the objects inside a schema value are read as data (slice 47) | A setting that adds parameters; leaving unknown parameters out, as headers are; auditing the decoded query; replacing a value in a grammar, or leaving it to the audit; removing every `metadata` key but `user_id`; reading the schema property's name as the key of its values | A value only in one of these four was sent with HTTP 200: 59 of 59 requests of slice 47's probe, none after it. The values of an added parameter would be sent unread. A header is added by a proxy the client does not see, so it is left out; a query parameter is written by the client, which can act on the error. A placeholder in a regular expression is a set of characters, so the grammar would silently accept something else. 489 third-party JSON schemas gain no detection from their keys; 1 of 7 third-party Lark grammars is refused, for a terminal `TOKEN: /…/` read as a secret. A `default` under a property named `token` is often a word (`none`, `auto`), so reading the property's name needs its own measure. |
 | A base path in `base_url`, followed by the request path unchanged | Rewriting paths per route, or one upstream URL per endpoint | One prefix covers the known case (Azure OpenAI's `/openai`), and `{base_url}{path}` can be checked at start-up. Per-route rewriting would be a second routing table to get wrong. |

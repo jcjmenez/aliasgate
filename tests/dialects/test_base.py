@@ -559,7 +559,7 @@ def test_slots_of_strings_descriptions_and_schema_values_get_no_key() -> None:
     }
     assert {slot.key for slot in slots_for_json_strings(container)} == {None}
     assert {slot.key for slot in slots_for_key_strings(container, "description")} == {None}
-    assert {slot.key for slot in slots_for_schema_values(schema)} == {None}
+    assert {slot.key for slot in slots_for_schema_values(schema, [], "schema")} == {None}
 
 
 def test_prepared_request_keys_maps_the_index_of_each_slot_with_a_key_to_it() -> None:
@@ -700,7 +700,8 @@ _STRUCTURAL_KEYWORDS = (
 
 
 def _schema_slots(schema: object) -> list[tuple[str, bool]]:
-    return [(slot.get(), slot.label) for slot in slots_for_schema_values(schema)]
+    slots = slots_for_schema_values(schema, [], "schema")
+    return [(slot.get(), slot.label) for slot in slots]
 
 
 def test_titles_and_comments_are_text_slots_and_schema_values_are_label_slots() -> None:
@@ -747,14 +748,15 @@ def test_schema_value_slots_write_back_where_they_were_read() -> None:
         "const": "c",
         "$comment": "m",
     }
-    for number, slot in enumerate(slots_for_schema_values(schema), start=1):
-        slot.set(f"[S_{number}]")
+    finalizers: list[Any] = []
+    slots = slots_for_schema_values(schema, finalizers, "schema")
+    PreparedRequest(slots, finalizers).apply([f"[S_{n}]" for n in range(1, len(slots) + 1)])
     assert schema == {
         "title": "[S_1]",
         "enum": ["[S_2]", "[S_3]"],
-        "default": {"k": ["[S_4]"]},
-        "const": "[S_5]",
-        "$comment": "[S_6]",
+        "default": {"[S_4]": ["[S_5]"]},
+        "const": "[S_6]",
+        "$comment": "[S_7]",
     }
 
 
@@ -851,7 +853,7 @@ def test_a_property_named_like_a_keyword_is_walked_as_a_schema(name: str) -> Non
     assert _schema_slots(schema) == [("inner title", False), ("inner value", True)]
 
 
-def test_strings_under_description_inside_values_are_skipped_and_keys_are_never_slots() -> None:
+def test_strings_under_description_inside_values_are_skipped_and_every_key_is_a_label() -> None:
     schema = {
         "default": {
             "description": "already a description slot",
@@ -863,18 +865,28 @@ def test_strings_under_description_inside_values_are_skipped_and_keys_are_never_
         "const": {"key": "value"},
     }
     assert _schema_slots(schema) == [
+        ("description", True),
+        ("title", True),
         ("a title inside a value", True),
+        ("nested", True),
+        ("description", True),
+        ("list", True),
         ("item", True),
+        ("owner", True),
         ("Ana Ruiz", True),
+        ("description", True),
+        ("description", True),
         ("listed", True),
+        ("description", True),
         ("plain", True),
+        ("key", True),
         ("value", True),
     ]
 
 
 @pytest.mark.parametrize("keyword", _STRUCTURAL_KEYWORDS)
 def test_structural_keywords_are_never_slots(keyword: str) -> None:
-    assert slots_for_schema_values({keyword: "Ana Ruiz", "items": {keyword: ["Ana Ruiz"]}}) == []
+    assert _schema_slots({keyword: "Ana Ruiz", "items": {keyword: ["Ana Ruiz"]}}) == []
 
 
 @pytest.mark.parametrize(
@@ -895,7 +907,9 @@ def test_structural_keywords_are_never_slots(keyword: str) -> None:
     ],
 )
 def test_a_schema_of_the_wrong_shape_gives_no_slot_and_raises_nothing(schema: object) -> None:
-    assert slots_for_schema_values(schema) == []
+    finalizers: list[Any] = []
+    assert slots_for_schema_values(schema, finalizers, "schema") == []
+    assert finalizers == []
 
 
 def test_slots_for_schema_values_handles_deep_nesting_without_recursion() -> None:
@@ -912,6 +926,69 @@ def test_a_deep_value_inside_a_schema_value_does_not_exhaust_the_stack() -> None
     assert _schema_slots({"default": value}) == [("deep", True)]
 
 
+def test_every_object_of_a_schema_value_gives_its_keys_as_labels_and_renames_them() -> None:
+    for keyword in _VALUE_KEYWORDS:
+        value = {"a": "x", "b": [{"c": 5, "d": None}], "e": {"f": True}}
+        schema: dict[str, Any] = {"properties": {"p": {keyword: [value]}}}
+        finalizers: list[Any] = []
+        slots = slots_for_schema_values(schema, finalizers, "schema")
+        texts = [slot.get() for slot in slots]
+        assert texts == ["a", "x", "b", "c", "5", "d", "e", "f"]
+        assert all(slot.label for slot in slots)
+        PreparedRequest(slots, finalizers).apply([f"<{text}>" for text in texts])
+        renamed = {"<a>": "<x>", "<b>": [{"<c>": "<5>", "<d>": None}], "<e>": {"<f>": True}}
+        assert schema == {"properties": {"p": {keyword: [renamed]}}}
+        assert list(schema["properties"]["p"][keyword][0]) == ["<a>", "<b>", "<e>"]
+
+
+def test_a_value_inside_a_schema_value_carries_the_key_of_its_member_and_no_other_does() -> None:
+    schema: dict[str, Any] = {
+        "properties": {
+            "ssn": {
+                "title": "SSN",
+                "default": "078051120",
+                "const": 78051120,
+                "enum": ["one", ["two"]],
+                "examples": [{"ssn": ["three", [4]], "nested": {"pin": "five"}}, "six"],
+            }
+        }
+    }
+    slots = slots_for_schema_values(schema, [], "schema")
+    assert [(slot.get(), slot.key) for slot in slots] == [
+        ("SSN", None),
+        ("078051120", None),
+        ("78051120", None),
+        ("one", None),
+        ("two", None),
+        ("ssn", None),
+        ("three", "ssn"),
+        ("4", "ssn"),
+        ("nested", None),
+        ("pin", None),
+        ("five", "pin"),
+        ("six", None),
+    ]
+
+
+def test_two_equal_keys_inside_a_schema_value_raise_and_change_nothing_in_the_object() -> None:
+    inner: dict[str, Any] = {"ACME": 1.5, "Acme": 2.5}
+    finalizers: list[Any] = []
+    slots = slots_for_schema_values({"items": {"examples": [inner]}}, finalizers, "the schema")
+    with pytest.raises(MalformedRequestError) as excinfo:
+        PreparedRequest(slots, finalizers).apply(["[ORG_1]", "[ORG_1]"])
+    assert str(excinfo.value) == "the schema: two keys of one object would become the same"
+    assert inner == {"ACME": 1.5, "Acme": 2.5}
+
+
+def test_objects_nested_deep_inside_a_schema_value_do_not_exhaust_the_stack() -> None:
+    value: dict[str, Any] = {"leaf": "deep"}
+    for _ in range(5000):
+        value = {"k": value}
+    slots = _schema_slots({"default": value})
+    assert len(slots) == 5002
+    assert slots[-2:] == [("leaf", True), ("deep", True)]
+
+
 def _value_strings(value: Any) -> list[str]:
     if isinstance(value, str):
         return [value]
@@ -921,12 +998,27 @@ def _value_strings(value: Any) -> list[str]:
         return [
             text
             for key, item in value.items()
-            if not (key == "description" and isinstance(item, str))
-            for text in _value_strings(item)
+            for text in (
+                [key]
+                if key == "description" and isinstance(item, str)
+                else [key, *_value_strings(item)]
+            )
         ]
     if isinstance(value, list):
         return [text for item in value for text in _value_strings(item)]
     return []
+
+
+def _keys_and_texts(value: Any) -> list[str]:
+    """Every key, string, number and other leaf, depth-first, each key right before its value."""
+    if isinstance(value, dict):
+        return [text for key, item in value.items() for text in (key, *_keys_and_texts(item))]
+    if isinstance(value, list):
+        return ["(", *(text for item in value for text in _keys_and_texts(item)), ")"]
+    text = _number(value)
+    if text is not None:
+        return [text]
+    return [value if isinstance(value, str) else repr(value)]
 
 
 _KEYWORD_NAMES = (*_TEXT_KEYWORDS, *_VALUE_KEYWORDS, "items", "description", "type")
@@ -1013,20 +1105,20 @@ def test_property_schema_value_slots_are_the_titles_comments_and_values_and_noth
 ) -> None:
     schema, expected = case
     original = copy.deepcopy(schema)
-    slots = slots_for_schema_values(schema)
+    finalizers: list[Any] = []
+    slots = slots_for_schema_values(schema, finalizers, "schema")
+    prepared = PreparedRequest(slots, finalizers)
     assert [(slot.get(), slot.label) for slot in slots] == expected
-    for slot in slots:
-        slot.set(slot.get())
+    prepared.apply(prepared.texts())
     assert _same_json(schema, original)
     markers = [f"[SLOT_{number}]" for number in range(1, len(slots) + 1)]
-    for slot, marker in zip(slots, markers, strict=True):
-        slot.set(marker)
-    before, after = _texts_depth_first(original), _texts_depth_first(schema)
+    prepared.apply(markers)
+    # Every key right before its value, so that the changed texts are the slots, in order.
+    before, after = _keys_and_texts(original), _keys_and_texts(schema)
     pairs = enumerate(zip(before, after, strict=True))
     changed = [index for index, (old, new) in pairs if old != new]
     assert [after[index] for index in changed] == markers
     assert [before[index] for index in changed] == [text for text, _ in expected]
-    assert _keys(schema) == _keys(original)
     assert _shape(schema, numbers_as_strings=True) == _shape(original, numbers_as_strings=True)
 
 
@@ -1139,12 +1231,15 @@ def test_schema_value_numbers_are_label_slots_in_walk_order() -> None:
         ("4111111111111111", True),
         ("a", True),
         ("912345678", True),
+        ("phone", True),
         ("34612345678", True),
+        ("description", True),
         ("1", True),
+        ("note", True),
         ("n", True),
         ("7", True),
     ]
-    slots = slots_for_schema_values(schema)
+    slots = slots_for_schema_values(schema, [], "schema")
     for slot in slots:
         slot.set(slot.get())
     assert _same_json(schema, original)

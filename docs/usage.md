@@ -213,8 +213,11 @@ which is what the plain OpenAI SDK sends (checked on 2026-11-20).
 What does not work:
 
 - A `base_url` ending in `/v1`: requests would go to `/v1/v1/...`.
-- A query string in `base_url`: the configuration rejects it. The gateway forwards the client's
-  own query string.
+- A query string in `base_url`: the configuration rejects it. The client sends its own: on the
+  routes above the gateway forwards `api-version` and `beta` (which older Anthropic SDKs add),
+  each with a value of up to 64 letters, digits, `.`, `-` and `_`, and answers any other query
+  string with `400 unsupported_query`, because nothing in it is pseudonymised. A passthrough
+  endpoint (`GET /v1/models?limit=20`) keeps its query string.
 - Azure's older paths, `/openai/deployments/{name}/chat/completions?api-version=...`, which the
   `AzureOpenAI` client class uses: they are not gateway routes. Use the plain `OpenAI` client.
 
@@ -378,7 +381,8 @@ is replaced and restores with its `+`, with a placeholder of its own. A
 value found in either form is replaced whole, escapes included (`{"customer": "[PERSON_1]"}`,
 `?who=[PERSON_1]`), and a document nested inside another, or encoded twice, is decoded up to
 eight levels. A text without `\`, `%` or `&` is read once, as before. Base64, quoted-printable
-(`=C3=A9`), escapes JSON does not define (`\x41`) and a named reference without its `;` are read
+(`=C3=A9`), escapes JSON does not define (`\x41`), a backslash before punctuation as Markdown writes
+it (`078\-05\-1120`) and a named reference without its `;` are read
 as written. Elsewhere, in prose, code or the `key=value` pairs of a log line, the rules for
 numbers still read a `+` between two letters or digits as a space
 (`Wire it to ES91+2100+…`, `card=4111+1111+1111+1111`), a phone number only when it starts with
@@ -430,13 +434,15 @@ The forms each rule recognises:
   `"ssn":` count when the JSON is part of the text. Every plausible nine-digit number of such a
   text is replaced, so an order number or a Spanish mobile written without spaces in it
   becomes `NATIONAL_ID`. Without hyphens also as the value of an object key that names an SSN
-  in tool-call arguments, tool inputs, input examples and metadata (`{"ssn": "078051120"}`,
+  in tool-call arguments, tool inputs, input examples, metadata and the objects inside a schema's
+  `examples`, `default`, `enum` and `const` (`{"ssn": "078051120"}`,
   `{"customer": {"socialSecurityNumber": 219099999}}`, `{"ssns": ["078051120"]}`): the key holds
   one of the keywords, or its words, split at punctuation and where the case changes, hold
   `ssn`, `ssns` or `social security` (`customer_ssn`, `customerSSN`, `ssnNumber`,
   `Social Security Number`). Still read as written: a bare number under any other key (`tin`,
   `tax_id`, `order_id`), under an object named like an SSN (`{"ssn": {"value": "078051120"}}`),
-  and in the `examples`, `default`, `enum` and `const` of a tool schema.
+  and directly in the `examples`, `default`, `enum` and `const` of a schema property, whatever the
+  property's name (`"ssn": {"default": "078051120"}`).
 - **Email** with letters of any script (`josé@example.com`, `juan@bücher.example`) and with an
   apostrophe inside the local part (`o'connor@example.com`). In scripts written without
   spaces, the replaced span can include the words next to the address.
@@ -503,35 +509,39 @@ The forms each rule recognises:
   use.</param>`, a `<param>` of several words). An unquoted value counts only when
   it holds a digit or a symbol, so
   `token: str` or `password: The password to use` in code and documentation stay. As the value of
-  an object key that names one, in tool-call arguments, tool inputs, input examples and metadata,
-  the whole value is replaced (`{"client_secret": "…"}`). The name stays; after `Authorization`
-  only the credentials after the scheme word are replaced (`Authorization: Token <token>`, also a
-  short `Bearer` one), letters only included when quoted or under a key, and from 16 letters
-  unquoted in a text; fewer letters, and a number, unquoted in a text are sent. A first word with
-  a digit and no scheme before it is replaced too (`Authorization: <credential> user=app`), and
-  so is a word of 16 letters or more, but a scheme word such as Azure's `SharedAccessSignature`. A connection string written in code or in Markdown
-  is read too (`"…;PWD={Zq7v;Px3L}"`, `` `…;Pwd={…}` ``), but not a format field
-  (`f"token: {token_name}"`); one whose variable holds a digit (`f"token={tok1}"`) is replaced.
-  Not replaced: a placeholder (`${DB_PASSWORD}`, `<password>`, `***`, `hf_...`, `null`), a value
-  that is itself the name of a secret (`{"password": "password"}`, `"GITHUB_TOKEN"`,
-  `"my-secret"`, so a tool whose schema has such a property does not fail the audit;
-  `mysecretpassword`, `ADMINPASSWORD` and `Summer2024-Secret` are replaced), and a path under
-  `pwd`. More than the secret is sometimes replaced: a first word with a digit after
-  `Authorization` in prose (`OAuth2`), a name of 16 letters or more after it in code
-  (`headers: { Authorization: authorizationHeader }`), a variable in braces before `;` in code
-  (`f"PWD={db_pass};"`), and a label under a name that names a secret, as in Android's
-  `<string name="forgot_password">Forgot password?</string>`, an HTML
+  an object key that names one, in tool-call arguments, tool inputs, input examples, metadata and
+  the objects inside a schema value, the whole value is replaced (`{"client_secret": "…"}`). The
+  name stays; after `Authorization` only the credentials after the scheme word are replaced
+  (`Authorization: Token <token>`, also a short `Bearer` one), letters only included when quoted or
+  under a key, and from 16 letters unquoted in a text; fewer letters, and a number, unquoted in a
+  text are sent. A first word with a digit and no scheme before it is replaced too (`Authorization:
+  <credential> user=app`), and so is a word of 16 letters or more, but a scheme word such as Azure's
+  `SharedAccessSignature`. A connection string written in code or in Markdown is read too
+  (`"…;PWD={Zq7v;Px3L}"`, `` `…;Pwd={…}` ``), but not a format field (`f"token: {token_name}"`); one
+  whose variable holds a digit (`f"token={tok1}"`) is replaced. Not replaced: a placeholder
+  (`${DB_PASSWORD}`, `<password>`, `***`, `hf_...`, `null`), a value that is itself the name of a
+  secret (`{"password": "password"}`, `"GITHUB_TOKEN"`, `"my-secret"`, so a tool whose schema has
+  such a property does not fail the audit; `mysecretpassword`, `ADMINPASSWORD` and
+  `Summer2024-Secret` are replaced), and a path under `pwd`. More than the secret is sometimes
+  replaced: a first word with a digit after `Authorization` in prose (`OAuth2`), a name of 16
+  letters or more after it in code (`headers: { Authorization: authorizationHeader }`), a variable
+  in braces before `;` in code (`f"PWD={db_pass};"`), and a label under a name that names a secret,
+  as in Android's `<string name="forgot_password">Forgot password?</string>`, an HTML
   `<button name="show_password">Show</button>` or a JSON translation file. A
   word that is a password is replaced wherever it appears (`{"password": "admin"}` replaces every
   `admin`), and when the request also holds it where the gateway does not replace values, such as
   a role or a type (`{"password": "user"}` with `"role": "user"`), it fails with
-  `500 leak_audit_failed`, and so does every later request that sends that tool call again.
+  `500 leak_audit_failed`, and so does every later request that sends that tool call again. So does
+  a tool whose example gives a type as the password, as generated examples do
+  (`"examples": [{"username": "string", "password": "string"}]` next to `"type": "string"`): write
+  `"password": "<password>"`, `"***"` or `"password"` there.
   Still sent as written: an unquoted value of letters only (`DB_PASSWORD=postgres`) or a number,
   the part of an unquoted value after a `&`, a `,`, a quote, a bracket or a parenthesis, an
   unquoted value right before a `(` (`password=Zq7vPx3L(2024)`), a value after a space
   (`--password value`, `the password is …`), a passphrase without quotes in YAML or INI, other
   names (`pass`, `auth`, `credentials`, `githubToken`, `password1`, `MYSQL_PWD`, Spanish names),
-  Ruby's `=>` and Go's `:=`, and the values of a tool schema.
+  Ruby's `=>` and Go's `:=`, and a value directly in the `examples`, `default`, `enum` or `const`
+  of a schema property, whatever the property's name.
 - **URL**, when enabled, is replaced whole, together with everything that overlaps it: an
   email, a token or credentials inside it, a dictionary term inside it, and a value that starts
   inside it and goes on after it, such as a card or a phone number written with spaces after
@@ -583,8 +593,8 @@ others), the full-width forms that Chinese, Japanese and Korean input methods ty
 networks use for bold or monospace text (`𝟒𝟏𝟏𝟏 𝟏𝟏𝟏𝟏 𝟏𝟏𝟏𝟏 𝟏𝟏𝟏𝟏`), and the Latin ligatures of
 text copied from a PDF (`ﬁona.ﬂores@example.org`), also when a page writes them escaped
 (`&#65300;`). Each text is read with them as ASCII, as the provider's model reads it.
-So is the key of an object in tool-call arguments, tool inputs, input examples and metadata:
-a key written with an escape, an invisible character or letters in another form
+So is the key of an object in tool-call arguments, tool inputs, input examples, metadata and
+schema values: a key written with an escape, an invisible character or letters in another form
 (`{"ｓｓｎ": "078051120"}`, `{"api%5Fkey": "…"}`, `customer&#95;ssn`) names an SSN or a
 secret as the key written plainly does.
 Superscripts (`²`), circled numbers (`①`), Roman numerals, `º` and letters of other scripts that
@@ -842,7 +852,7 @@ Set `detection.org_tokens: false` (or `ALIASGATE_DETECTION__ORG_TOKENS=false`) t
 The gateway pseudonymises message text, system prompts, tool results and tool-call arguments,
 their numbers included. It also pseudonymises the participant name of an OpenAI message
 (`messages[].name`), the stop sequences (OpenAI `stop`, Anthropic `stop_sequences`), the keys
-and values of OpenAI `metadata` and `prompt_cache_key`. With `policy.tool_definitions` (on by
+and values of `metadata`, and OpenAI `prompt_cache_key`. With `policy.tool_definitions` (on by
 default) it pseudonymises the `description` values of tool definitions and of output schemas
 (OpenAI `response_format`, Anthropic `output_config`), the schema values of both (`title`,
 `$comment`, `enum`, `const`, `default` and `examples`, numbers included), and every key, string
@@ -858,8 +868,19 @@ call does. Two `enum` values that differ only in case (`ACME`, `Acme`) become on
 and both come back as the first form. A schema that holds no detected value is forwarded as
 written.
 
+With `policy.tool_definitions`, the grammar of an OpenAI custom tool
+(`tools[].custom.format.grammar.definition`) is read by the dictionary and the rules, with and
+without the escapes of a regular expression (`ana\.vidal@example\.org`), but never changed: a
+placeholder would mean something else in a grammar. When it holds a detected value, or a value
+detected elsewhere in the request, the request is rejected with `400 malformed_request`; a value
+that only the leak audit finds there, or one detected elsewhere while `tool_definitions` is off,
+gives `500 leak_audit_failed`. A rule or terminal named like a secret can be taken for one (`TOKEN:
+/\w+/`, `password: WORD+`): give it another name. A value the grammar builds from pieces (`[.]` for
+a dot, `"ana" "@"`) is not found.
+
 The keys of tool-call arguments (OpenAI `arguments`, Anthropic `tool_use` inputs), of input
-examples and of `metadata` are pseudonymised like their values, so a map such as
+examples, of `metadata` and of the objects inside an `enum`, `const`, `default` or `examples` value
+are pseudonymised like their values, so a map such as
 `{"Juan Pérez": "accepted"}` leaves as `{"[PERSON_1]": "accepted"}` and comes back restored.
 Keys are read by the dictionary and the rules, and reached by propagation and name linking, but
 not by the ML layer, which takes ordinary field names such as `owner` or `company` for names. So
@@ -867,12 +888,12 @@ a name in a key is replaced when it is also written in the text or in the dictio
 email or a rule-detected value in a key is always replaced. Keys keep their order. A key that
 holds no detected value is forwarded as written.
 
-Numbers in tool-call arguments, tool inputs, input examples and schema values are read like
-keys: an integer, or a float with an integral value (`612345678.0` reads as `612345678`). A
-number holding a detected value leaves as the placeholder string, so `{"customer": 612345678}`
-becomes `{"customer": "[PHONE_1]"}`, and a tool call of the answer gives the value back as a
-string (`"612345678"`), also where your request held the number. Floats with a fraction and every
-other number are forwarded as written. The rules read a number as they read the same digits in
+Numbers in tool-call arguments, tool inputs, input examples, Anthropic `metadata` and schema
+values are read like keys: an integer, or a float with an integral value (`612345678.0` reads as
+`612345678`). A number holding a detected value leaves as the placeholder string, so `{"customer":
+612345678}` becomes `{"customer": "[PHONE_1]"}`, and a tool call of the answer gives the value back
+as a string (`"612345678"`), also where your request held the number. Floats with a fraction and
+every other number are forwarded as written. The rules read a number as they read the same digits in
 a string, so about four in ten random 9- or 10-digit ids are taken for phone numbers, and one in
 ten 13- to 19-digit numbers (millisecond timestamps, long ids) for cards, which pass the Luhn
 check by chance: such an id reaches the model as a placeholder and comes back as a string. A
@@ -886,22 +907,26 @@ These fields are forwarded as they are:
   is capitalised (section 6.3);
 - every schema keyword other than those above, such as `type`, `pattern`, `format`, `required`
   and `$ref`;
-- the keys of every other object: message fields, schema keywords, provider options;
+- the keys of every other object: message fields, schema keywords, provider options; when a key of
+  an object in an example repeats a property name that holds a detected value, the key is replaced
+  and the property name is not, so the leak audit rejects the request;
 - numbers outside the objects above, such as `max_tokens` or `seed`;
 - the `name` of a message with the `function` role, which names the function;
 - ids such as `tool_call_id`, `container` or `user_profile_id`;
 - under `strip_user_location: false`, the end user's location;
+- under `strip_user_identifiers: false`, the end-user identifiers, and any string under a `user_id`
+  key of Anthropic `metadata`, also in a nested object;
 - under `unsupported_content: pass`, image, audio and file parts;
-- the grammar `definition` of an OpenAI custom tool, the keys of an object inside an `enum`,
-  `const`, `default` or `examples` value, and Anthropic `metadata` other than `user_id`;
-- the query string of the request (section 4.1). Unlike the fields above, the leak audit does
-  not read it, so a value detected elsewhere in the request and repeated there is sent too.
+- the values of the query parameters `api-version` and `beta` (section 4.1), which can hold a word
+  or a number such as a card. Unlike the fields above, the leak audit does not read them; any other
+  query string is rejected.
 
 End-user identifiers (`user`, `safety_identifier`, Anthropic `metadata.user_id`) are removed by
 default (`policy.strip_user_identifiers`). So is the end user's approximate location given to
 hosted web search (`user_location` in OpenAI `web_search_options` and in Anthropic's web search
 tools), with `policy.strip_user_location`; search results are then not localised.
-`web_search_options` itself is kept, since it turns web search on.
+`web_search_options` itself is kept, since it turns web search on. A `metadata` that is not an
+object is rejected with `400 malformed_request`.
 
 The citations and audio of earlier answers are removed whatever the policy: OpenAI
 `annotations` (the `url_citation` of web search) on any message, every key of a message's
@@ -916,7 +941,7 @@ them, and its audio transcript is restored. A `document` or `search_result` bloc
 `citations` switch; under `unsupported_content: pass` the whole block is forwarded unchanged.
 
 A detected value inside any forwarded field of the body, in any key or in any number, makes the
-leak audit reject the request (the query string is not read, see above), with one exception:
+leak audit reject the request (it does not read the query string, see above), with one exception:
 `model` is compared as a whole value, so `claude` inside
 `claude-sonnet-5-5` does not count (the model id is the same whatever the text says), while a
 `model` equal to a detected value does. A value detected only written with `+` for its spaces is
@@ -939,7 +964,8 @@ of the request also holds.
 | Code | Status | Outcome | Cause | Remedy |
 |---|---|---|---|---|
 | `invalid_json` | 400 | `rejected` | The body is not a JSON object encoded as UTF-8 (this includes a lone surrogate escape). | Send a JSON object. |
-| `malformed_request` | 400 | `rejected` | The body lacks the shape the API requires; the message names the field. Also: two keys of one object, in tool-call arguments, tool inputs, input examples or metadata, would become the same placeholder (`ACME` and `Acme` are both `[ORG_1]`); the message names the object's position, never the keys. | Fix the request; the provider would reject it too. For a key collision, write the value one way in the keys of that object. |
+| `malformed_request` | 400 | `rejected` | The body lacks the shape the API requires; the message names the field. Also: two keys of one object, in tool-call arguments, tool inputs, input examples, metadata or a schema value, would become the same placeholder (`ACME` and `Acme` are both `[ORG_1]`); the message names the object's position, never the keys. Also: the grammar of a custom tool holds a detected value, which cannot be replaced there (section 7). | Fix the request; the provider would reject it too. For a key collision, write the value one way in the keys of that object. For a grammar, take the value out, or rename a terminal that reads as the name of a secret. |
+| `unsupported_query` | 400 | `rejected` | The query string of a pseudonymised route holds something other than `api-version` or `beta` with a plain value (section 4.1). The message names no parameter. | Leave the parameter out, or send it in the body or a header if the API takes it there. |
 | `unknown_endpoint` | 404 | `rejected` | The method and path are neither a route nor a passthrough entry. `GET /metrics` answers this when metrics are off. | Use a supported route (section 4), or add a passthrough entry for an endpoint without customer data. |
 | `request_too_large` | 413 | `rejected` | The body is larger than `listen.max_request_bytes` (10 MiB). | Raise the limit, or send less. |
 | `unsupported_content` | 422 | `rejected` | Content the gateway cannot inspect (image, audio, document, file, an unknown block type) under `policy.unsupported_content: block`; the message names the kind. | Remove it, or set `pass` knowing it is forwarded unprotected. |

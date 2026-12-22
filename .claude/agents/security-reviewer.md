@@ -58,9 +58,12 @@ and follow every changed function to its callers when the risk depends on them.
 12. **Only provider headers, no cookies (invariant 7).** A header name added to the allow list
     or the prefixes of `proxy/headers.py`, or taken out of `TRANSPORT_HEADERS`; a request header
     copied to the upstream request without `filter_request_headers`; an upstream client built
-    without the cookieless jar or with `follow_redirects` on. The client's query string is
-    forwarded unread (threat model, residual risk 9): forwarding more of the request URL, or
-    adding a parameter to it, is a blocker unless the slice file decides it.
+    without the cookieless jar or with `follow_redirects` on.
+13. **Only listed query parameters (invariant 8).** A parameter or a character added to
+    `proxy/query.py`, a pseudonymised route that forwards without calling it, or a check that
+    comes after something of the query was used. Their values are forwarded unread (threat model,
+    residual risk 9): forwarding more of the request URL, or adding a parameter to it, is a
+    blocker unless the slice file decides it.
 
 ## Report
 

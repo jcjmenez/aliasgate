@@ -132,6 +132,7 @@ regulation. Read the [threat model](https://github.com/jcjmenez/aliasgate/blob/m
 | 44 | A URL password written again after the URL | done |
 | 45 | A named secret in XML with attributes, and credentials of letters only after an `Authorization` name | done |
 | 46 | A key that names an SSN or a secret, read as a text is read | done |
+| 47 | Keys inside schema values, custom tool grammars, Anthropic metadata and the query string | done |
 
 ## Development
 

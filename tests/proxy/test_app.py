@@ -91,12 +91,12 @@ async def test_authorization_reaches_the_upstream_and_host_is_the_upstreams(
     assert "x-secret" not in sent.headers
 
 
-async def test_query_string_is_forwarded(
+async def test_a_listed_query_parameter_is_forwarded(
     client: httpx.AsyncClient, upstream: respx.MockRouter
 ) -> None:
     route = upstream.post(CHAT).respond(json=chat_response("ok"))
-    await client.post(f"{CHAT}?api-version=2026-01-01&note=a%20b", json=chat_request("hello"))
-    assert route.calls.last.request.url.query == b"api-version=2026-01-01&note=a%20b"
+    await client.post(f"{CHAT}?api-version=2026-01-01&beta=true", json=chat_request("hello"))
+    assert route.calls.last.request.url.query == b"api-version=2026-01-01&beta=true"
     assert str(route.calls.last.request.url).startswith(f"{OPENAI}{CHAT}?")
 
 

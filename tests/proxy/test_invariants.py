@@ -476,3 +476,25 @@ async def test_only_allowed_client_headers_reach_the_upstream(
         sent = call.request.headers
         assert [name for name in PROXY_HEADERS if name in sent] == []
         assert "cookie" not in sent
+
+
+# Invariant 8: on a route the gateway pseudonymises, a query string reaches the upstream only when
+# it holds nothing but the listed parameters.
+
+
+@pytest.mark.parametrize("dialect", DIALECTS)
+async def test_only_listed_query_parameters_reach_the_upstream(
+    client: httpx.AsyncClient, upstream: respx.MockRouter, dialect: Dialect
+) -> None:
+    route = upstream.post(url__startswith=dialect.upstream_url).respond(json=dialect.reply("ok"))
+    for query in ("user=x", "beta=true&user=x", "beta=a%40b", "beta=true;user=x"):
+        response = await client.post(
+            f"{dialect.path}?{query}", json=dialect.request("Hello"), headers=dialect.headers
+        )
+        assert response.status_code == 400
+    assert route.call_count == 0
+    response = await client.post(
+        f"{dialect.path}?beta=true", json=dialect.request("Hello"), headers=dialect.headers
+    )
+    assert response.status_code == 200
+    assert route.calls.last.request.url.query == b"beta=true"

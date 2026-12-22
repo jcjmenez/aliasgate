@@ -397,10 +397,72 @@ def test_metadata_is_kept_when_stripping_is_off() -> None:
     assert body["metadata"] == {"user_id": "user-0001"}
 
 
-def test_a_metadata_value_that_is_not_an_object_is_left_to_the_provider() -> None:
-    body: dict[str, Any] = {"messages": [], "metadata": "user-0001"}
-    DIALECT.prepare_request(body, Policy())
-    assert body["metadata"] == "user-0001"
+@pytest.mark.parametrize("strip", [True, False])
+@pytest.mark.parametrize("metadata", ["user-0001", ["user-0001"], 5, False])
+def test_a_metadata_that_is_not_an_object_is_malformed(metadata: Any, strip: bool) -> None:
+    body: dict[str, Any] = {"messages": [], "metadata": metadata}
+    with pytest.raises(MalformedRequestError) as excinfo:
+        DIALECT.prepare_request(body, Policy(strip_user_identifiers=strip))
+    assert str(excinfo.value) == "metadata: expected an object"
+
+
+def test_a_null_metadata_is_left_to_the_provider() -> None:
+    body: dict[str, Any] = {"messages": [], "metadata": None}
+    assert _texts(body) == []
+    assert body["metadata"] is None
+
+
+def _metadata_body() -> dict[str, Any]:
+    metadata = {
+        "user_id": "user-0001",
+        "ssn": "078051120",
+        "account": {"user_id": "nested", "number": 5},
+        "tags": ["x", 1.5, None],
+    }
+    return {**_user("text"), "metadata": metadata, "stop_sequences": ["stop"]}
+
+
+def test_metadata_keys_and_values_are_slots_after_the_stop_sequences() -> None:
+    body = _metadata_body()
+    prepared = DIALECT.prepare_request(body, Policy())
+    texts = prepared.texts()
+    assert texts == [
+        "text", "stop", "ssn", "078051120", "account", "user_id", "nested", "number", "5", "tags",
+        "x",
+    ]  # fmt: skip
+    assert [texts[index] for index in sorted(prepared.labels())] == [
+        "ssn", "account", "user_id", "number", "5", "tags",
+    ]  # fmt: skip
+    assert {texts[index]: key for index, key in prepared.keys().items()} == {
+        "078051120": "ssn",
+        "nested": "user_id",
+        "5": "number",
+        "x": "tags",
+    }
+    prepared.apply([f"<{text}>" for text in texts])
+    assert body["metadata"] == {
+        "<ssn>": "<078051120>",
+        "<account>": {"<user_id>": "<nested>", "<number>": "<5>"},
+        "<tags>": ["<x>", 1.5, None],
+    }
+
+
+def test_without_stripping_a_user_id_is_no_slot_and_the_rest_of_the_metadata_is() -> None:
+    body = _metadata_body()
+    original = copy.deepcopy(body)
+    prepared = DIALECT.prepare_request(body, Policy(strip_user_identifiers=False))
+    texts = ["user_id", "ssn", "078051120", "account", "user_id", "number", "5", "tags", "x"]
+    assert prepared.texts() == ["text", "stop", *texts]  # no "user-0001" and no "nested"
+    prepared.apply(prepared.texts())
+    assert body == original
+
+
+def test_two_equal_metadata_keys_are_malformed_without_naming_them() -> None:
+    body = {"messages": [], "metadata": {"ACME": "x", "Acme": "y"}}
+    prepared = DIALECT.prepare_request(body, Policy())
+    with pytest.raises(MalformedRequestError) as excinfo:
+        prepared.apply(["[ORG_1]", "x", "[ORG_1]", "y"])
+    assert str(excinfo.value) == "metadata: two keys of one object would become the same"
 
 
 @pytest.mark.parametrize(
@@ -724,6 +786,19 @@ def test_a_tool_without_an_input_schema_object_gives_no_schema_slot(tool: Any) -
     original = copy.deepcopy(body)
     assert _texts(body) == []
     assert body == original
+
+
+def test_two_equal_keys_of_a_schema_value_name_the_position_of_the_schema() -> None:
+    schema = {"properties": {"p": {"default": {"ACME": True, "Acme": True}}}}
+    tools = [{"type": "web_search_20250305", "name": "web_search"}, {"input_schema": schema}]
+    for fields, where in (
+        ({"tools": tools}, "tools[1].input_schema"),
+        ({"output_config": {"format": {"schema": schema}}}, "output_config.format.schema"),
+    ):
+        prepared = DIALECT.prepare_request(copy.deepcopy({"messages": [], **fields}), Policy())
+        with pytest.raises(MalformedRequestError) as excinfo:
+            prepared.apply(["[ORG_1]", "[ORG_1]"])
+        assert str(excinfo.value) == f"{where}: two keys of one object would become the same"
 
 
 @pytest.mark.parametrize("output_format", [{"type": "json_schema"}, {"schema": "a schema"}])

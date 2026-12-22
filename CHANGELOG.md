@@ -13,6 +13,31 @@ change the configuration or the command line.
   reached the provider when the key was written with an escape (`api%5Fkey`, `&#115;sn`), an
   invisible character, or full-width or bold letters (`{"ｓｓｎ": "078051120"}`): the key is
   now read as a text is read, as written and decoded (slice 46).
+- Three fields of a request reached the provider unread (slice 47). The keys of an object inside
+  the `examples`, `default`, `enum` or `const` of a tool or output schema
+  (`"examples": [{"ana.vidal@example.org": "approved"}]`) are now replaced and restored like the
+  keys of a tool call, and an SSN without hyphens or a password under such a key that names it is
+  replaced. Anthropic `metadata` other than `user_id` is replaced, keys and values, as OpenAI's
+  is. A value in the grammar of an OpenAI custom tool, also with the escapes of a regular
+  expression, no longer leaves (see Changed).
+
+### Changed
+
+- On `/v1/chat/completions`, `/v1/messages` and `/v1/messages/count_tokens`, only the query
+  parameters `api-version` and `beta` are forwarded, each with a value of up to 64 letters, digits,
+  `.`, `-` and `_`. Any other query string, which reached the provider unread
+  (`?user=ana.vidal@example.org`), is rejected with the new error `400 unsupported_query`.
+  Passthrough endpoints keep their query string (slice 47).
+- A request whose custom tool grammar holds a detected value is rejected with
+  `400 malformed_request`, because a placeholder would mean something else in a grammar. A rule or
+  terminal named like a secret can be taken for one (`TOKEN: /\w+/`, `password: WORD+`); give it
+  another name (slice 47).
+- An Anthropic `metadata` that is not an object is rejected with `400 malformed_request`
+  (slice 47).
+- A tool or output schema with an example such as `{"username": "string", "password": "string"}`
+  is rejected with `500 leak_audit_failed`, as an Anthropic `input_examples` entry already was: the
+  value under `password` is a secret, and the schema holds the same word as a type. Write
+  `<password>`, `***` or `password` as the example's value (slice 47).
 
 ## [0.21.0] - 2026-12-16
 

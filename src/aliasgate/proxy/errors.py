@@ -104,3 +104,14 @@ def unsupported_content(kind: str) -> GatewayError:
 def malformed_request(position: str) -> GatewayError:
     """400 for a body without the dialect's required shape; `position` names fields, not text."""
     return GatewayError(400, "malformed_request", f"Malformed request: {position}", "rejected")
+
+
+def unsupported_query() -> GatewayError:
+    """400 for a query string with anything but the listed parameters; the message names none,
+    because a parameter's name is the client's text."""
+    return GatewayError(
+        400,
+        "unsupported_query",
+        "The query string holds a parameter the gateway does not forward.",
+        "rejected",
+    )

@@ -51,6 +51,7 @@ from aliasgate.metrics import CONTENT_TYPE, GatewayMetrics, Outcome, Phase
 from aliasgate.proxy import errors
 from aliasgate.proxy.errors import GatewayError
 from aliasgate.proxy.headers import filter_request_headers, filter_response_headers
+from aliasgate.proxy.query import is_forwardable
 
 REQUEST_ID_HEADER: Final = "x-aliasgate-request-id"
 ENTITIES_HEADER: Final = "x-aliasgate-entities"
@@ -432,6 +433,8 @@ class _Gateway:
     async def _dialect_flow(
         self, request: Request, route: _DialectRoute, log: _RequestLog
     ) -> Response:
+        if not is_forwardable(request.scope.get("query_string", b"")):
+            raise errors.unsupported_query()
         body = _parse_object(await self._read_body(request))
         streaming = not route.request_only and bool(body.get("stream"))
         started = time.perf_counter()
@@ -454,7 +457,7 @@ class _Gateway:
         try:
             batch = await anyio.to_thread.run_sync(pseudonymize)
             prepared.apply(batch.texts)
-        except MalformedRequestError as exc:  # two keys of one object would become the same
+        except MalformedRequestError as exc:  # two equal keys, or a value in a grammar
             raise errors.malformed_request(str(exc)) from None
         except Exception as exc:
             log.failure("pseudonymize", exc)
@@ -463,7 +466,7 @@ class _Gateway:
         log.entity_count = len(batch.mapping)
         log.stats = batch.stats
         if self._settings.policy.leak_audit:
-            await self._audit(body, batch.mapping, log)
+            await self._audit(body, prepared.readings(), batch.mapping, log)
         log.overhead["pseudonymize"] = time.perf_counter() - started
         url = route.base_url + route.path
         upstream = await self._forward(
@@ -490,14 +493,18 @@ class _Gateway:
             await upstream.aclose()
         return self._restored(upstream, route.dialect, batch.mapping, log)
 
-    async def _audit(self, body: dict[str, Any], mapping: Mapping, log: _RequestLog) -> None:
-        """Reject the request if a detected value is still anywhere in the outbound body."""
+    async def _audit(
+        self, body: dict[str, Any], readings: tuple[str, ...], mapping: Mapping, log: _RequestLog
+    ) -> None:
+        """Reject the request if a detected value is still anywhere in the outbound body, or in
+        another reading of a string in it."""
         audit = partial(
             audit_outbound,
             body,
             mapping,
             min_length=self._settings.detection.min_propagation_length,
             whole_fields=_WHOLE_FIELDS,
+            readings=readings,
         )
         try:
             result = await anyio.to_thread.run_sync(audit)
