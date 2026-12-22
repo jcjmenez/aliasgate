@@ -44,9 +44,10 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    the parts of a hyphenated organisation name (`Yang` of `Yang-Clark Ltd`); words shorter than
    `min_propagation_length`; and, in lower case, the words of an organisation that a detector
    returns in lower case. The ML layer does not read label slots, the keys of tool-call
-   arguments, tool inputs, input examples and metadata, the values of tool and output schemas with
-   the keys of the objects in them, and the grammars of custom tools: a name that only that layer
-   would find, written only there, is sent as written. A name the ML layer finds in the text is
+   arguments, tool inputs, input examples and metadata, the `enum`, `const`, `default` and
+   `examples` of tool and output schemas with the keys of the objects in them, and the grammars of
+   custom tools: a name that only that layer would find, written only there, is sent as written. A
+   name the ML layer finds in the text is
    still replaced in a key by propagation, and dictionary terms and rule-detected values are
    found in keys too. A value written with JSON string escapes, percent escapes or HTML
    character references inside a text (a tool result written by `json.dumps`,
