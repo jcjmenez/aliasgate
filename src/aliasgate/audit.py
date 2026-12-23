@@ -7,7 +7,7 @@ from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass
 from itertools import chain
 
-from aliasgate.escapes import decode
+from aliasgate.escapes import decodings
 from aliasgate.mapping import Entity, Mapping, normalize_key
 from aliasgate.terms import TERM_END, TERM_START, build_term_pattern, starts_upper, term_body
 from aliasgate.types import LITERAL
@@ -37,9 +37,9 @@ def audit_outbound(
 
     Every string value, every key and every number (as JSON writes it, booleans excepted) is
     searched, wherever it is, so a field or key no dialect processes is caught too, and so is
-    the decoded form of each one that holds JSON escapes, percent escapes, HTML character
-    references or invisible characters (architecture §4.6). `LITERAL`
-    entities and entities whose key is shorter than `min_length` are skipped. An entity is
+    each decoded form of one that holds JSON escapes, percent escapes, HTML character references,
+    invisible characters or a backslash before punctuation or a space (architecture §4.6).
+    `LITERAL` entities and entities whose key is shorter than `min_length` are skipped. An entity is
     found when its whole-term pattern matches (case-insensitive, flexible whitespace, as
     propagation searches), or when its key matches the string after NFKC normalisation and
     case folding, which also catches variants with the same key that the pattern misses, such
@@ -99,11 +99,10 @@ def _split_whole(payload: object, whole_fields: Collection[str]) -> tuple[object
 
 
 def _forms(text: str) -> tuple[str, ...]:
-    """A string, and its decoded form, without its invisible characters and with its characters
-    written in another form read as ASCII, when it holds escapes, encodings, invisible characters
-    or characters written in another form."""
-    decoded = decode(text)
-    return (text, decoded.text) if decoded.changed else (text,)
+    """A string and its decoded forms that differ from it, without its invisible characters, with
+    its characters written in another form read as ASCII, and with and without its backslashes
+    before punctuation or a space (architecture §4.6)."""
+    return (text, *(decoded.text for decoded in decodings(text) if decoded.changed))
 
 
 def _found(entity: Entity, strings: list[str], folded: list[str]) -> bool:

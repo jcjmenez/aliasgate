@@ -311,7 +311,39 @@ prototype forwards none. Still open after it:
   Markdown converters write it (`ana.vidal\@example\.org`, `078\-05\-1120`), is not decoded in a
   text, by the detectors or by the audit; slice 47 reads it only in the grammar of a custom tool.
   An email and an SSN written so in a message, alone or next to the same value written plainly,
-  were sent in 4 of 4 requests. It needs a probe candidate and a measure of false positives.
+  were sent in 4 of 4 requests. **Cut into [slice 48](slice-48-backslashes.md)** (2026-12-22), with a
+  backslash before a space, as shells write it. The leak probe's `backslash-before-punctuation`
+  candidate (15 forms in 8 places) sent 112 of 120 requests on `main`; none after the slice, which
+  also reads every text without those backslashes. Found while specifying it, sent by `main` and
+  still open, each measured in the four text places of the probe or through the engine:
+  - **Markdown emphasis with `_`** around a dictionary term or an email address (`_Ana María López_`,
+    `_Logística Norte Sur S.L._`, `_ana.vidal@example.org_`): 12 of 12 requests. A `_` is a word
+    character for the term boundaries, and a character of the local part and of no domain for the
+    email rule. Numbers are found, and so is everything between `*`. Direction: a term or an address
+    may be bounded by a `_` that has no letter or digit on its other side; measure it on identifiers
+    (`__init__`, `_name_`).
+  - **A secret whose name or value has Markdown marks**: `**Password:** …`, `**Password**: …` and
+    `` password: `…` ``: 12 of 12 requests. Direction: let `*`, `_` and backquotes stand between the
+    name, the separator and the value; measure it on READMEs, where the value is often a
+    placeholder or code.
+  - **An email address with `%2B` in a URL query** (`?to=ana.vidal%2Bcrm%40example.org`): 4 of 4
+    requests send `ana.vidal`. The escape decodes to a `+` in one level, and the next level reads it
+    as the space of a query (slice 34), so the address is never read whole. Direction: a `+` that an
+    escape gave is not a space, or the email rule also reads the level before.
+  - **A US phone number in parentheses after a placeholder** (`[EMAIL_1] (415) 555-2671`): the phone
+    rule reads `1] (415) 555-2671`, with the `1` as its country code, which loses to the
+    placeholder. Rare: the client's history holds real values, not placeholders.
+  - **An IP address after a card number** (`4111 1111 1111 1111 192.0.2.44`): `1111 1111 1111 192`
+    passes the Luhn check too, the card reaches into the address and wins over it, and `.0.2.44` is
+    sent. Merging addresses with the numbers they overlap (slice 32) closes it, but the address must
+    stay an entity: the first version of slice 48 did not keep it.
+  - **A propagated value that a longer one cuts.** A match that overlaps a replaced range is skipped
+    and its rest is sent: with a card in one message and a dictionary term `Lote 4111`,
+    `Lote 4111 1111 1111 1111` gives `[PROJECT_1] 1111 1111 1111`, and with the password `Zq7v:Px3L` in
+    one, `Zq7v:Px3L_x@example.org` gives `Zq7v:[EMAIL_1]`. Replacing the range of both as one value
+    closes it (the second version of slice 48 did, and changed no existing test), but it needs one
+    entity per final range, or matches that chain build surfaces of quadratic size; a number that a
+    text added at the end does not change; and a match that cuts an escape left alone.
 - `Bearer` credentials shorter than 16 characters (RFC 6750's own example has 15) without an
   `Authorization` name before them.
 - npm (`npm_`), PyPI (`pypi-`), SendGrid (`SG.`) and other providers' prefixes, each verified
@@ -476,6 +508,11 @@ these, each fails closed or only slows down):
   one-character items that fit in `max_request_bytes` would hold one worker thread for days
   (more than a day before slice 46); detection fails closed, and has no time limit. Reading
   each distinct key once per request needs a change of the `KeyedDetector` contract.
+- **Propagation costs the number of entities times the length of the texts** (measured again while
+  implementing slice 48). A text with 2,000 distinct addresses (45 KB) takes 0.9 s written plainly,
+  2.9 s with `%40` and 4.2 s with a backslash in each, where the batch is read twice (0.8, 2.9 and
+  0.8 s on v0.21.0, which left the last ones in the text). One
+  alternation of all patterns, as the audit uses, would find the texts to search in one pass.
 - Read but not reproduced: the non-streamed `unresolved_placeholders` count includes the text
   of `thinking` blocks, the streamed one does not; `aliasgate.eval` compares round trips on the
   text as written, not decoded; the OpenAI stream error path drops `raw_fields`, and

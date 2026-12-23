@@ -372,8 +372,8 @@ Input: all spans for one text. Output: a list of non-overlapping spans sorted by
 4. Return accepted spans sorted by `start`.
 
 Apart from URL groups, the secret, email and IBAN groups a higher layer cuts, the secret and email
-groups a value of the rules of another type cuts, and overlapping rule spans of numbers, there is
-no merging and no trimming. A lower-priority span that
+groups a value of the rules of another type cuts, and overlapping rule spans of numbers or
+secrets, there is no merging and no trimming. A lower-priority span that
 partially overlaps a higher-priority one is discarded entirely.
 
 ## 4. Pseudonymisation engine (`engine.py`)
@@ -730,7 +730,7 @@ characters, such a text hides its values: `Jos\u00e9 P\u00e9rez` and `Jos&eacute
 do not match `José Pérez`, the `n` of a `\n` written right before a value breaks its word
 boundary (`IBAN:\nES91 …`), and an email with escaped letters is found only from inside its last
 escape on. The provider's model reads all of these without effort. So the engine reads every
-text in two forms (`escapes.py`, slices 28, 29 and 31):
+text in two forms (`escapes.py`, slices 28, 29 and 31; §4.7 adds a third):
 
 ```python
 MAX_LEVELS: Final = 8
@@ -738,13 +738,17 @@ MAX_LEVELS: Final = 8
 @dataclass(frozen=True, slots=True)
 class Decoded:
     text: str                                        # the decoded form; repr hides it
+    unescaped: bool = False                          # for the reading of §4.7
     @property
     def changed(self) -> bool: ...                   # whether anything decoded
     def original(self, start: int, end: int) -> tuple[int, int]: ...
     def inside_escape(self, position: int) -> bool: ...
     def touches_removed(self, position: int) -> bool: ...
 
-def decode(text: str, *, json_only: bool = False, surface: bool = False) -> Decoded: ...
+def decode(
+    text: str, *, json_only: bool = False, surface: bool = False, unescaped: bool = False
+) -> Decoded: ...
+def decodings(text: str) -> tuple[Decoded, ...]: ... # decode(text), then the form of §4.7
 ```
 
 - **The decoded form.** One level, read left to right, replaces by its character:
@@ -788,7 +792,8 @@ def decode(text: str, *, json_only: bool = False, surface: bool = False) -> Deco
     the next reads the character. Superscripts, circled numbers, Roman numerals, `º`, `…` and
     letters of other scripts that look Latin stay as written.
 
-  It leaves everything else as written: a backslash before any other character, an incomplete
+  It leaves everything else as written: a backslash before any other character (§4.7 removes
+  some), an incomplete
   `\u`, a trailing backslash, and a lone surrogate, which a JSON string cannot carry alone and
   Python cannot encode; a `%` without two hexadecimal digits and a byte Windows-1252 does not
   define; a named reference without its `;` (`?a=1&copy=2` stays a query string), unknown, or
@@ -855,6 +860,58 @@ def decode(text: str, *, json_only: bool = False, surface: bool = False) -> Deco
   decoded form under its own key. Decoding is linear in the text's length per level, and a text
   without `\`, `%`, `&`, invisible characters and characters written in another form costs five
   searches.
+
+### 4.7 Text written with backslashes
+
+Markdown writes a backslash before punctuation that it should not read as a mark
+(`vidal\_ortiz@example.org`, `078\-05\-1120`), as regular expressions and LaTeX do, and a shell before
+a space (`/home/Ana\ María\ López`). The provider's model reads the value as if the backslash were not
+there. `decode(text, unescaped=True)` decodes as §4.6 says, and each level also reads a backslash
+before one of the 32 ASCII punctuation characters or a space (U+0020) as that character (slice 48).
+Before anything else (a letter, a digit, a line break, a character that is not ASCII) it stays, also
+when the character is written encoded: in `\&ntilde;` and `\%C3%B1` the reference and the percent
+escape decode first, and leave a backslash before a letter.
+
+Removing a backslash can join a value to what follows it, or make a placeholder, a longer address or
+a dictionary term that covers part of another value: in `\nQuintanova\_` the word stands alone only
+once the line break is decoded and while the backslash is there. So this form never takes part in
+the reading of §4.6. A batch in which no text has such a form is processed as if it did not exist.
+Otherwise `_analyze` reads the batch twice (`_read`, steps 1 to 3 of §4.3) and unites the results
+(`_unite`):
+
+- **As it is.** Each text in the two forms of §4.6, with a mapping of its own: exactly the result of a
+  batch without this section.
+- **Without its backslashes.** Steps 1 to 3 again on the batch as it would be written without them,
+  its occurrences moved to the ranges they came from. A text that is the same there keeps what was
+  detected in it. The keys of the texts are read without theirs, and the allow list also holds each
+  entry without them.
+- **The union.** Occurrences of the two readings that overlap become one over the range of them
+  all: the one that covers it, or a new value of the type of the first in the order of the layers. A
+  placeholder that only the second reading gives (`[Tel\ 1]`) is left out where it overlaps anything.
+  Every entity of either reading is an entity of the one mapping, searched for by the audit, whether
+  or not it occurs.
+- **Surfaces.** A value written with backslashes is two entities: the value without them, which its
+  occurrences get and restore, and the value as written, which is only searched for, because
+  another text may bound it with a backslash that no form removes (`see Zq7v\_Px3L\_old`). A value that
+  really holds such a backslash is restored without it. When the second reading does not take the
+  value without them for one, it is an entity as written only, and restores so: in
+  `token: user\_id` only the backslash hides from the rules that `user_id` is a name, and as an entity
+  it would refuse every request with a tool property `user_id`. A value that a text writes in another
+  way than this reading reads it, a `URL` with percent escapes or a name with a `+` for its space
+  (`?who=Ana+Ruiz\-Vidal`), is an entity of its own and restores as that text writes it (§4.6).
+- **Numbers.** Entities are numbered text by text, those of the reading as it is first, with the
+  numbers and variant letters they have there, so a text added at the end changes no number of the
+  others. The exception is a value that the union builds around an occurrence that propagation
+  found: it is numbered after them all. The numbers a provider sees may skip some (threat model,
+  risk 7), and the count in `x-aliasgate-entities` includes every entity.
+- **A last search.** Every entity is searched for once more in each text that has any form, as written
+  and in every form, as the audit reads it, with the occurrences blanked, until a pass finds nothing new: an entity of one reading may be
+  written where only the other reads it.
+
+So by construction every range replaced and every request refused without this section is with it.
+The property `test_reading_without_backslashes_loses_nothing_the_other_forms_replace_or_refuse`
+checks it. The cost is that of a second batch, the ML layer included for the texts that have the
+form (cached under their own key); the grammar of a custom tool keeps its own reading (§6).
 
 ## 5. Placeholders and restoration
 
@@ -1219,7 +1276,7 @@ Exceptions are logged by class name only, and the JSON formatter never renders a
 
 | Check | When | On failure |
 |---|---|---|
-| **Outbound leak audit**: for every non-`LITERAL` entity in the mapping whose key length is ≥ `min_propagation_length`, no **string value, no key and no number anywhere in the outbound body** (not only the slots; a number as `json.dumps` writes it, never a boolean), nor the decoded form of one that holds escapes, encodings, invisible characters or characters written in another form (§4.6), which holds no invisible character and reads those characters as ASCII, contains it, either by the propagation pattern of §4.3 step 3 (whole-term boundaries, case-insensitive) or by its key, with the same boundaries, in the NFKC-normalised, case-folded string; a `capitalised` entity only by a match of the pattern that starts with an upper-case or title-case letter. The string value of the top-level `model` is compared as a whole value instead: it holds an entity only when its key equals the entity's key | after the slots are written, before forwarding | reject with 500 `leak_audit_failed`, nothing is forwarded, metric `aliasgate_leak_audit_failures_total` |
+| **Outbound leak audit**: for every non-`LITERAL` entity in the mapping whose key length is ≥ `min_propagation_length`, no **string value, no key and no number anywhere in the outbound body** (not only the slots; a number as `json.dumps` writes it, never a boolean), nor a decoded form of one that holds escapes, encodings, invisible characters, characters written in another form or backslashes before punctuation or a space (§4.6, §4.7), which holds no invisible character and reads those characters as ASCII, contains it, either by the propagation pattern of §4.3 step 3 (whole-term boundaries, case-insensitive) or by its key, with the same boundaries, in the NFKC-normalised, case-folded string; a `capitalised` entity only by a match of the pattern that starts with an upper-case or title-case letter. The string value of the top-level `model` is compared as a whole value instead: it holds an entity only when its key equals the entity's key | after the slots are written, before forwarding | reject with 500 `leak_audit_failed`, nothing is forwarded, metric `aliasgate_leak_audit_failures_total` |
 | **Unresolved placeholders**: tolerant matches in the response not present in the mapping | after restoring | pass through unchanged, metric `aliasgate_unresolved_placeholders_total` |
 
 The audit searches both ways because the two notions of "the same value" differ. The term
@@ -1232,8 +1289,7 @@ searched on its own only to count a failure. The audit is on by default (`policy
 
 The audit also searches the readings the dialect reports (`audit_outbound(..., readings=
 prepared.readings())`, slice 47): the grammars of custom tools without their regular expression
-escapes, which `decode` does not know. Other strings are not read so: a backslash before
-punctuation, as Markdown writes it, is searched as written.
+escapes, some of which no decoded form reads (`\s`, a backslash before a character that is not ASCII).
 
 The top-level `model` is compared as a whole value (`audit_outbound(..., whole_fields=
 ("model",))`, slice 24). The model id is the same whatever the text says, so a detected word
@@ -1325,4 +1381,5 @@ base URLs may carry a base path (§7).
 | A value is a `SECRET` by the name of its field in a text or by its key: the names of passwords, secrets, the listed keys and tokens, `pwd`, `Authorization` and capitals ending in `_TOKEN`; an unquoted value only with a digit or a symbol; never a placeholder or the exact name of a secret; the values a secret covers stay entities (slice 43); in XML, an element named so, whatever its attributes, prefix or CDATA, or by a `key` or `name` attribute, but a documentation `param`; after an `Authorization` name, letters count quoted and under a key, and from 16 letters unquoted or alone (slice 45) | Every value after a name; any `*_key` or `*token`; `pass`, `auth`, `credentials` and Spanish names; a value that names a secret is one too; in XML, the element without attributes only; after a scheme word, letters unquoted at any length, or never; a word of letters alone always a scheme word | The reproduction forwarded 120 of 120 named and 714 of 714 keyed requests, the prototype none. In code, an unquoted value after `password:` or `token =` is a type, a docstring or a variable: 354 spans in third-party code, 21 with the filter, and propagation would replace `str` or `The` everywhere. Any `*_key` added 59 spans and any `*token` 101, the special tokens of tokenizers (`unk_token="[UNK]"`). A tool whose schema names a property `password` would fail the audit whenever a call sent the word as the value. The audit of 2026-12-12 found `<password type="string">`, WS-Security's prefixed element and `Token <letters>` sent, the last against slice 43's spec: 176 of 176 requests of slice 45's probe, 8 after it (unquoted, under 16 letters). Sixteen is slice 42's minimum for `Bearer`; prose after a scheme word (`Bearer tokens are sent`) stays. On vendor XML files the `name` forms added 24 spans, all .NET documentation comments (`<param name="token">The token…</param>`), none once a `param` of several words is left out; Struts 2's one-word `<param name="password">` is read. Azure's `SharedAccessSignature` is the one known scheme word of 16 letters or more. |
 | A key names an SSN or a secret when it does as written or decoded as a text is read (§4.6); a secret is read under every reading that names one; `names_ssn`, `names_secret` and the scans of names in a text stay as written (slice 46) | The decoded key only; the key as written only; a secret read under the decoded key only when it names one; `names_ssn` and `names_secret` reading both forms; NFKC as well; reading each distinct key once per request | The provider's model reads `ｓｓｎ` or `api%5Fkey` as the key: the reproduction forwarded 480 of 480 SSNs and 378 of 504 secrets under keys in eight forms, the prototype none. The decoded key alone loses `ssn\u200bnumber`, whose words join once the invisible character goes. The predicates also read the field names of a text, which is already read decoded. NFKC would read keys and texts differently. Reading each key once changes the `KeyedDetector` contract, and the cost it saves, a long key times the values under it, was there before (backlog §11). Of about 10 million keys of third-party JSON files, none names an SSN or a secret decoded and not as written. Read under the decoded key only, a key whose two readings name two secrets sent values `main` replaced (the security review: `password` followed by `Authorization` in full-width letters). |
 | The query string of a pseudonymised route holds listed parameters only, and any other is refused with 400; a detected value in a custom tool's grammar is refused with 400; Anthropic `metadata` and the keys of the objects inside a schema value are read as data (slice 47) | A setting that adds parameters; leaving unknown parameters out, as headers are; auditing the decoded query; replacing a value in a grammar, or leaving it to the audit; removing every `metadata` key but `user_id`; reading the schema property's name as the key of its values | A value only in one of these four was sent with HTTP 200: 59 of 59 requests of slice 47's probe, none after it. The values of an added parameter would be sent unread. A header is added by a proxy the client does not see, so it is left out; a query parameter is written by the client, which can act on the error. A placeholder in a regular expression is a set of characters, so the grammar would silently accept something else. 489 third-party JSON schemas gain no detection from their keys; 1 of 7 third-party Lark grammars is refused, for a terminal `TOKEN: /…/` read as a secret. A `default` under a property named `token` is often a word (`none`, `auto`), so reading the property's name needs its own measure. |
+| A batch with a backslash before ASCII punctuation or a space is read twice, as it is and without those backslashes, and the two results are united: every range either replaces is replaced and every entity of either is searched for; a value restores without its backslashes (slice 48) | Removing them in the one decoded form; a third form whose spans join those of the other two before or after the overlaps are resolved; patterns of propagation and the audit that accept backslashes; punctuation only; the surface as written | The probe forwarded 112 of 120 requests, none after it. Every other design sent values that were replaced before. In one decoded form, `\nQuintanova\_` has no whole word. With a third form resolved together or joined after resolving, a term, a placeholder, a longer address or a model's shorter span of the third form cut a value that detection or propagation had replaced, or took its entity away: two security reviews found such cases by reading, where a fuzz of 140,000 texts had not. Patterns that accept backslashes took exponential time on a run of them. Two whole readings lose nothing by construction. A shell's `Ana\ María` is the same mechanism. A surface with its backslashes would make a tool write to `vidal\_ortiz@example.org`. |
 | A base path in `base_url`, followed by the request path unchanged | Rewriting paths per route, or one upstream URL per endpoint | One prefix covers the known case (Azure OpenAI's `/openai`), and `{base_url}{path}` can be checked at start-up. Per-route rewriting would be a second routing table to get wrong. |

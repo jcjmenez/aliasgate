@@ -1,4 +1,6 @@
+import json
 import re
+import string
 import time
 import unicodedata
 from collections import Counter
@@ -22,7 +24,7 @@ from aliasgate.engine import (
     count_unresolved,
     restore,
 )
-from aliasgate.escapes import Decoded, decode
+from aliasgate.escapes import Decoded, decode, decodings
 from aliasgate.eval.metrics import expected_restoration
 from aliasgate.forms import DIGIT_ZEROS, folded
 from aliasgate.invisible import visible
@@ -2498,7 +2500,7 @@ def test_no_detected_surface_remains_in_the_output_or_its_decoded_form(texts: li
             pattern = build_term_pattern(entity.surface)
             for text in batch.texts:
                 assert not pattern.search(text)
-                assert not pattern.search(decode(text).text)
+                assert not any(pattern.search(form.text) for form in decodings(text))
 
 
 # Values written with percent-encoding or HTML character references (slice 29) ---------------
@@ -2645,7 +2647,7 @@ def test_no_detected_surface_remains_in_the_output_or_its_fully_decoded_form(
             pattern = build_term_pattern(entity.surface)
             for text in batch.texts:
                 assert not pattern.search(text)
-                assert not pattern.search(decode(text).text)
+                assert not any(pattern.search(form.text) for form in decodings(text))
 
 
 # A value glued to a propagated occurrence (slice 39) ----------------------------------------
@@ -2663,7 +2665,7 @@ def _assert_no_detected_surface_left(batch: PseudonymizedBatch) -> None:
             pattern = build_term_pattern(entity.surface)
             for text in batch.texts:
                 assert not pattern.search(text)
-                assert not pattern.search(decode(text).text)
+                assert not any(pattern.search(form.text) for form in decodings(text))
 
 
 @pytest.mark.parametrize("text", _GLUED_TO_PROPAGATED, ids=["percent", "reference", "json"])
@@ -3757,3 +3759,747 @@ def test_every_secret_inside_a_merged_secret_stays_an_entity() -> None:
     assert re.fullmatch(r"psql also rejects \[SECRET_\d\]", batch.texts[1])
     audit = audit_outbound({"x": "Zq7v;Px3L"}, batch.mapping, min_length=3)
     assert audit.leaked_types == ("SECRET",)
+
+
+# A backslash before punctuation or a space (slice 48) ---------------------------------------
+
+_BS = chr(92)
+_BACKSLASH_TERMS = [
+    Term("Ana María López", "PERSON"),
+    Term("Logística Norte-Sur S.L.", "ORG"),
+    Term("Quintanova", "ORG"),
+]
+
+
+def _backslash_engine(**kwargs: object) -> Pseudonymizer:
+    detectors = [DictionaryDetector(_BACKSLASH_TERMS), RuleDetector()]
+    return Pseudonymizer(detectors, person_tokens=True, org_tokens=True, **kwargs)  # type: ignore[arg-type]
+
+
+def _escaped(text: str, marks: str = string.punctuation + " ") -> str:
+    return "".join(_BS + char if char in marks else char for char in text)
+
+
+def _renumbered(*texts: str) -> tuple[str, ...]:
+    """The texts with the placeholders of each type numbered in the order they appear."""
+    seen: dict[str, dict[str, int]] = {}
+
+    def number(match: re.Match[str]) -> str:
+        numbers = seen.setdefault(match[1], {})
+        return f"[{match[1]}_{numbers.setdefault(match[2], len(numbers) + 1)}]"
+
+    return tuple(re.sub(r"\[([A-Z_]+)_(\d+)\]", number, text) for text in texts)
+
+
+_PASSWORD_48 = "Zq7v" + "_Px3L" + "-m9Kd"
+_BACKSLASH_VALUES = [
+    ("quilezana_ortiz@example.org", "EMAIL"),
+    ("ana.vidal+crm@example.org", "EMAIL"),
+    ("078-05-1120", "NATIONAL_ID"),
+    ("12.345.678-Z", "NATIONAL_ID"),
+    ("4111 1111 1111 1111", "CREDIT_CARD"),
+    ("ES91-2100-0418-4502-0005-1332", "IBAN"),
+    ("+34 612 345 678", "PHONE"),
+    ("(415) 555-2671", "PHONE"),
+    ("192.0.2.44", "IP_ADDRESS"),
+    ("Ana María López", "PERSON"),
+    ("Logística Norte-Sur S.L.", "ORG"),
+    ("ghp_" + "aB3x" * 9, "SECRET"),
+]
+
+
+@pytest.mark.parametrize(("value", "kind"), _BACKSLASH_VALUES, ids=lambda v: str(v)[:14])
+def test_a_value_written_with_backslashes_is_replaced_whole_and_restored_without_them(
+    value: str, kind: str
+) -> None:
+    batch = _backslash_engine().pseudonymize([f"Nota: {_escaped(value)}, y {value}."])
+    assert _renumbered(*batch.texts) == (f"Nota: [{kind}_1], y [{kind}_1].",)
+    assert _restored(batch) == [f"Nota: {value}, y {value}."]
+
+
+def test_a_secret_under_a_name_written_with_backslashes_is_replaced() -> None:
+    engine = _backslash_engine()
+    text = f"api{_BS}_key: {_escaped(_PASSWORD_48, '_-')} y {_PASSWORD_48}"
+    batch = engine.pseudonymize([text])
+    assert _renumbered(*batch.texts) == (f"api{_BS}_key: [SECRET_1] y [SECRET_1]",)
+
+
+def test_a_value_bounded_only_by_a_backslash_that_is_kept_is_still_replaced() -> None:
+    # Without its backslash the `_` is a letter of the word before it; with it, the line break
+    # decoded, the word stands alone.
+    text = f"{_BS}nQuintanova{_BS}_"
+    assert _backslash_engine().pseudonymize([text]).texts == (f"{_BS}n[ORG_1]{_BS}_",)
+
+
+def test_a_secret_next_to_a_placeholder_written_with_a_backslash_is_still_replaced() -> None:
+    batch = _backslash_engine().pseudonymize([f"password={'Zq7v' + 'Px3Lm9'}{_BS}[EMAIL_1]x"])
+    assert batch.texts == ("password=[SECRET_1][LITERAL_1]x",)
+
+
+@pytest.mark.parametrize("placeholder", ["[EMAIL_1]", f"[EMAIL{_BS}_1{_BS}]"])
+def test_a_phone_number_after_a_placeholder_is_still_replaced(placeholder: str) -> None:
+    # Read without its backslashes, `1] (415) 555-2671` is a number with its country code, which
+    # loses to the placeholder.
+    text = f"{placeholder}{_BS}-{_BS}(415) 555-2671"
+    batch = _backslash_engine().pseudonymize([text])
+    assert "555" not in batch.texts[0]
+    assert batch.texts[0].startswith("[LITERAL_1]")
+
+
+def test_a_placeholder_read_only_without_its_backslashes_is_a_literal_restored_as_written() -> None:
+    written = f"[PERSON{_BS}_1{_BS}]"
+    batch = _backslash_engine().pseudonymize(["Ana María López called.", f"ask {written}"])
+    assert batch.texts[1] == "ask [LITERAL_1]"
+    assert _restored(batch)[1] == f"ask {written}"
+
+
+def test_two_addresses_that_only_a_backslash_separates_are_both_replaced() -> None:
+    # Without the backslash they read as one address with a longer local part.
+    text = f"quilezana@example.org{_BS}_ana.vidal@example.org"
+    batch = _backslash_engine().pseudonymize([text])
+    assert _renumbered(*batch.texts) == ("[EMAIL_1]",)
+    assert _restored(batch) == ["quilezana@example.org_ana.vidal@example.org"]
+
+
+def test_a_value_next_to_the_only_escape_of_a_text_is_searched_once_it_is_blanked() -> None:
+    # Once the term is blanked nothing is left to decode; the second IBAN, glued to the first, is
+    # found only in the blanked text.
+    iban = "ES91 2100 0418 4502 0005 1332"
+    text = f"Log{_BS}u00edstica Norte-Sur S.L.&{iban}{iban}?q="
+    assert _backslash_engine().pseudonymize([text]).texts == ("[ORG_1]&[IBAN_1][IBAN_1]?q=",)
+
+
+def test_propagation_and_name_linking_find_a_value_written_with_backslashes() -> None:
+    first = "Alicia Gómez-Vidal called."
+    engine = Pseudonymizer([_OnlyIn(first, {"Alicia Gómez-Vidal": "PERSON"})], person_tokens=True)
+    texts = [first, f"cd /home/Alicia{_BS} Gómez{_BS}-Vidal/docs", f"Sra. Gómez{_BS}-Vidal"]
+    output = engine.pseudonymize(texts).texts
+    assert output[1] == "cd /home/[PERSON_1]/docs"
+    assert re.fullmatch(r"Sra\. \[PERSON_1_[B-Z]\]", output[2])
+
+
+def test_an_allow_list_entry_drops_a_value_written_with_backslashes() -> None:
+    engine = _backslash_engine(allow_list=["ana.vidal@example.org"])
+    text = f"Write to ana.vidal{_BS}@example{_BS}.org"
+    assert engine.pseudonymize([text]).texts == (text,)
+
+
+def test_an_allow_list_entry_written_with_backslashes_allows_the_value_written_so() -> None:
+    engine = Pseudonymizer(
+        [WordListDetector({"ACME_svc": "ORG", f"ACME{_BS}_svc": "ORG"})],
+        allow_list=[f"ACME{_BS}_svc"],
+    )
+    text = f"user ACME{_BS}_svc"
+    assert engine.pseudonymize([text]).texts == (text,)
+    # Written plainly it is not the entry, as without this form.
+    assert engine.pseudonymize(["user ACME_svc"]).texts == ("user [ORG_1]",)
+
+
+def test_a_url_written_with_backslashes_comes_back_without_them() -> None:
+    engine = Pseudonymizer([RuleDetector(enabled_types={"URL"})])
+    batch = engine.pseudonymize([f"See https://example.com/a{_BS}_b%2Fc now"])
+    assert batch.texts == ("See [URL_1] now",)
+    assert _restored(batch) == ["See https://example.com/a_b%2Fc now"]
+
+
+@pytest.mark.parametrize(
+    ("text", "readings"),
+    [
+        ("From Alice", ["From Alice"]),
+        (f"From{_BS}_Alice", [f"From{_BS}_Alice", "From_Alice"]),
+        (f"%46rom{_BS}_Alice", [f"%46rom{_BS}_Alice", f"From{_BS}_Alice", "From_Alice"]),
+    ],
+    ids=["plain", "backslashes", "both"],
+)
+def test_a_text_is_detected_once_in_each_form_that_differs(text: str, readings: list[str]) -> None:
+    log: list[tuple[str, str]] = []
+    Pseudonymizer([_Recording(WordListDetector(WORDS, name="words"), log)]).pseudonymize([text])
+    assert log == [("words", reading) for reading in readings]
+
+
+_BACKSLASH_SEPARATORS = st.sampled_from([", ", "; ", " | ", "\n"])
+
+
+@_PROPERTY
+@given(
+    st.lists(
+        st.tuples(
+            st.sampled_from([value for value, _ in _BACKSLASH_VALUES]),
+            st.sampled_from(["_@.-+", string.punctuation, string.punctuation + " "]),
+            _BACKSLASH_SEPARATORS,
+        ),
+        min_size=1,
+        max_size=5,
+    )
+)
+def test_values_written_with_backslashes_give_the_output_of_the_values_written_plainly(
+    items: list[tuple[str, str, str]],
+) -> None:
+    plain = "Nota: " + "".join(value + separator for value, _, separator in items)
+    written = "Nota: " + "".join(
+        _escaped(value, marks) + separator for value, marks, separator in items
+    )
+    batch = _backslash_engine().pseudonymize([written])
+    expected = _backslash_engine().pseudonymize([plain]).texts[0]
+    # A part of a value that the text as written gave stays an entity and takes a number.
+    assert _renumbered(*batch.texts) == _renumbered(expected)
+    assert _restored(batch) == [plain]
+
+
+# What the text as written gives is never lost to the form without backslashes: found by the
+# security review of slice 48, each case was replaced or refused before it.
+
+
+class _ByReading:
+    """A contextual detector that finds a name with a backslash in the text, another without."""
+
+    name = "by-reading"
+
+    def __init__(self, written: tuple[str, float], unescaped: tuple[str, float]) -> None:
+        self._found = {True: written, False: unescaped}
+
+    def detect(self, text: str) -> list[Span]:
+        value, score = self._found[_BS in text]
+        start = text.find(value)
+        if start < 0:
+            return []
+        return [Span(start, start + len(value), "PERSON", score, self.name, PRIORITY_ML)]
+
+
+def _with_terms(*terms: tuple[str, str]) -> Pseudonymizer:
+    dictionary = DictionaryDetector([Term(term, kind) for term, kind in terms])
+    return Pseudonymizer([dictionary, RuleDetector()])
+
+
+def test_a_value_bounded_by_a_kept_backslash_is_propagated_to_a_later_text() -> None:
+    texts = [f"password: Zq7v{_BS}_Px3L", f"see Zq7v{_BS}_Px3L{_BS}_old", "Zq7v_Px3L"]
+    batch = Pseudonymizer([RuleDetector()]).pseudonymize(texts)
+    assert batch.texts == ("password: [SECRET_1]", f"see [SECRET_1]{_BS}_old", "[SECRET_1]")
+
+
+def test_a_placeholder_read_only_without_backslashes_does_not_take_a_number_found_before() -> None:
+    # Without the backslash `[Tel 1]` has the shape of a placeholder.
+    batch = Pseudonymizer([RuleDetector()]).pseudonymize([f"[Tel{_BS} 1] (415) 555-2671"])
+    assert "555" not in batch.texts[0]
+
+
+@pytest.mark.parametrize(
+    ("first", "number"),
+    [
+        (f"{_BS}[SSN{_BS} 078051120{_BS}]", "078051120"),
+        (f"SSN 078051120{_BS}@example.org", "078051120"),
+        (f"4111{_BS} 1111{_BS} 1111{_BS} 1111 192.0.2.44", "192.0.2.44"),
+    ],
+    ids=["under-a-placeholder", "under-an-address", "under-a-card"],
+)
+def test_a_value_covered_by_one_read_without_backslashes_stays_an_entity(
+    first: str, number: str
+) -> None:
+    # Only the first text lets the rules find the number.
+    second = f"Then {number}.51234 again"
+    batch = Pseudonymizer([RuleDetector()]).pseudonymize([first, second])
+    assert number not in batch.texts[0]
+    assert re.fullmatch(r"Then \[[A-Z_]+_\d\]\.51234 again", batch.texts[1])
+
+
+_COLON_SECRET = "Zq7v:" + "Px3L"
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        # An address takes the end of the secret, or its start, in a text as written or decoded.
+        f"ref {_COLON_SECRET}{_BS}_x@example.org",
+        f"ana{_BS}.vidal{_BS}@example{_BS}.org{_BS}.{_COLON_SECRET} ref",
+        f"ana{_BS}.vidal{_BS}@example{_BS}.org{_BS}.{_COLON_SECRET.replace(':', '%3A')} ref",
+    ],
+    ids=["end", "start", "start-percent"],
+)
+def test_a_propagated_value_that_a_longer_one_cuts_is_replaced_whole(second: str) -> None:
+    batch = Pseudonymizer([RuleDetector()]).pseudonymize([f'"password": "{_COLON_SECRET}"', second])
+    assert "Zq7v" not in batch.texts[1]
+    assert "Px3L" not in batch.texts[1]
+    assert "ref" in batch.texts[1]
+
+
+def test_two_addresses_joined_into_one_are_each_audited() -> None:
+    text = f"quilezana@example.org{_BS}_ana.vidal@example.org"
+    batch = _backslash_engine().pseudonymize([text])
+    assert "example" not in batch.texts[0]
+    for value in ("quilezana@example.org", "_ana.vidal@example.org"):
+        assert audit_outbound([value], batch.mapping, min_length=3).leaked_entities
+
+
+def test_a_term_read_without_a_backslash_does_not_cut_a_card_found_before() -> None:
+    engine = _with_terms(("Lote 4111", "PROJECT"))
+    batch = engine.pseudonymize([f"Lote{_BS} 4111 1111 1111 1111"])
+    assert "1111" not in batch.texts[0]
+
+
+def test_a_number_read_without_a_backslash_does_not_take_a_phone_number_into_a_term() -> None:
+    engine = _with_terms(("Lote 1", "PROJECT"))
+    batch = engine.pseudonymize([f"Lote 1{_BS}-(415) 555-2671"])
+    assert batch.texts == (f"[PROJECT_1]{_BS}-[PHONE_1]",)
+
+
+def test_two_terms_that_overlap_between_the_forms_are_both_covered() -> None:
+    # As written only the second term is found; without the backslash, the first one that starts.
+    engine = _with_terms(("Grupo Norte", "ORG"), ("Norte Azul", "ORG"))
+    batch = engine.pseudonymize([f"De Grupo{_BS} Norte Azul.", "De Norte Azul."])
+    assert _renumbered(*batch.texts) == ("De [ORG_1].", "De [ORG_2].")
+
+
+@pytest.mark.parametrize(
+    ("written", "unescaped"),
+    [
+        (("Ana María López", 0.8), ("Ana María", 0.9)),
+        (("Ana María", 0.9), ("María López", 0.8)),
+    ],
+    ids=["shorter", "overlapping"],
+)
+def test_a_contextual_span_that_changes_without_backslashes_loses_no_word(
+    written: tuple[str, float], unescaped: tuple[str, float]
+) -> None:
+    engine = Pseudonymizer([], contextual=[_ByReading(written, unescaped)])
+    batch = engine.pseudonymize([f"Ana María López pidió foo{_BS}_bar"])
+    assert _renumbered(*batch.texts) == (f"[PERSON_1] pidió foo{_BS}_bar",)
+
+
+_ZWSP = chr(0x200B)
+
+
+@pytest.mark.parametrize(
+    ("texts", "fragments"),
+    [
+        ([f'"password": "Zq7v{_BS}&ntilde;x"', f"see Zq7v{_BS}ñx now"], ["Zq7v"]),
+        ([f'"password": "Zq7v{_BS}%50x3L"', f"see Zq7v{_BS}Px3L now"], ["Zq7v"]),
+        (
+            [f'"password": "{_COLON_SECRET}"', f"ref {_ZWSP}{_COLON_SECRET}{_BS}_x@example.org"],
+            ["Zq7v", "Px3L", "example"],
+        ),
+        (
+            ['"password": "nPx:3L7"', f"x{_BS}nPx:3L7{_BS}_y@example.org"],
+            ["Px", "3L7", "example"],
+        ),
+        ([f'"password": "Zq7v[ab{_BS} 12]x"', f"ref Zq7v[ab{_BS} 12]x"], ["Zq7v"]),
+        (
+            [
+                f'"password": "{_COLON_SECRET}"',
+                f"ref%20{_COLON_SECRET}192.0.2.44{_BS}_x@example.org",
+            ],
+            ["Zq7v", "Px3L", "192"],
+        ),
+    ],
+    ids=["reference", "percent", "invisible", "escape", "placeholder", "blanked"],
+)
+def test_a_value_the_text_as_written_replaces_is_never_cut(
+    texts: list[str], fragments: list[str]
+) -> None:
+    # Found by the second security review of slice 48.
+    batch = Pseudonymizer([RuleDetector()]).pseudonymize(texts)
+    assert not [part for part in fragments if any(part in text for text in batch.texts)]
+
+
+def test_a_word_of_a_name_inside_a_longer_value_is_still_audited() -> None:
+    engine = _with_terms(("Ana López", "PERSON"))
+    engine = Pseudonymizer(engine.detectors[1:], person_tokens=True)
+    texts = ["Ana López llamó", f"Escribe a López{_BS}_x@example.org"]
+    batch = engine.pseudonymize(texts)
+    assert "López" not in " ".join(batch.texts)
+    assert audit_outbound(["López"], batch.mapping, min_length=3).leaked_entities
+
+
+def test_a_value_with_a_long_run_of_backslashes_is_searched_in_linear_time() -> None:
+    nested = "%" + "25" * 7 + "5C"
+    start = time.perf_counter()
+    batch = Pseudonymizer([RuleDetector()]).pseudonymize([f'password="Zq7v{nested * 60}x"'])
+    audit_outbound(list(batch.texts), batch.mapping, min_length=3)
+    assert time.perf_counter() - start < 5.0
+
+
+def test_a_backslash_after_a_common_word_makes_no_entity_of_the_word() -> None:
+    text = f'curl -d "{{{_BS}"q{_BS}": {_BS}"token=string{_BS}"}}"'
+    batch = Pseudonymizer([RuleDetector()]).pseudonymize([text])
+    assert not audit_outbound({"type": "string"}, batch.mapping, min_length=3).leaked_entities
+
+
+@pytest.mark.parametrize(
+    ("texts", "unread", "allow_list"),
+    [
+        (
+            [
+                f"token: your{_BS}_access{_BS}_token",
+                "Replace your_access_token with yours",
+            ],
+            {},
+            [],
+        ),
+        ([f"token: user{_BS}_id"], {"user_id": {"type": "string"}}, []),
+        ([f"Password: {_escaped('******')}", "Password: ******"], {}, []),
+        (
+            [f"password: changeme{_BS}_123", "password: changeme_123"],
+            {},
+            ["changeme_123"],
+        ),
+    ],
+    ids=["documentation", "property-name", "asterisks", "allow-list"],
+)
+def test_a_value_the_reading_without_backslashes_rejects_refuses_no_request(
+    texts: list[str], unread: dict[str, object], allow_list: list[str]
+) -> None:
+    # Found by the third security review of slice 48. Only the backslash hides from the rules that
+    # it is a placeholder, a name or a value the operator allows.
+    batch = Pseudonymizer([RuleDetector()], allow_list=allow_list).pseudonymize(texts)
+    assert batch.texts[1:] == tuple(texts[1:])
+    payload = [*batch.texts, unread]
+    assert not audit_outbound(payload, batch.mapping, min_length=3).leaked_entities
+
+
+def test_a_value_the_reading_without_backslashes_rejects_restores_as_written() -> None:
+    text = f"token: user{_BS}_id"
+    batch = Pseudonymizer([RuleDetector()]).pseudonymize([text])
+    assert batch.texts == ("token: [SECRET_1]",)
+    assert _restored(batch) == [text]
+
+
+def test_a_word_searched_only_capitalised_keeps_the_surface_of_the_text_as_written() -> None:
+    texts = [f"Groß{_BS} Logistik GmbH y Groß Logistik", "GROSS LOGISTIK GMBH, GROSS LOGISTIK"]
+    names = WordListDetector({"Groß Logistik GmbH": "ORG", "GROSS LOGISTIK GMBH": "ORG"})
+    engine = Pseudonymizer([], contextual=[names], org_tokens=True)
+    # Searched by its surface only, so the spelling that the text as written gives must stay.
+    entity = engine.pseudonymize(texts).mapping.get(normalize_key("GROSS LOGISTIK"))
+    assert entity is not None
+    assert (entity.surface, entity.capitalised) == ("GROSS LOGISTIK", True)
+
+
+@pytest.mark.parametrize("text", [f"C:{_BS}Users{_BS}bob7x{_BS}_old", f"abc{_ZWSP}bob7x{_BS}_old"])
+def test_a_value_only_the_text_as_written_bounds_is_replaced_in_it(text: str) -> None:
+    batch = Pseudonymizer([RuleDetector()]).pseudonymize([f"password{_BS}: bob7x", text])
+    assert batch.texts[1] == text.replace("bob7x", "[SECRET_1]")
+
+
+def test_a_union_of_detected_values_is_numbered_with_its_text() -> None:
+    engine = _with_terms(("Grupo Norte", "ORG"), ("Norte Azul", "ORG"), ("Globex", "ORG"))
+    texts = [f"De Grupo{_BS} Norte Azul."]
+    assert engine.pseudonymize([*texts, "Globex"]).texts[:1] == engine.pseudonymize(texts).texts
+
+
+def test_a_value_only_the_reading_without_backslashes_finds_restores_in_its_own_form() -> None:
+    digits = digits_in(DIGIT_FORMS["arabic-indic"], "4111-1111-1111-1111")
+    batch = Pseudonymizer([RuleDetector()]).pseudonymize([f"Pay {_escaped(digits, '-')}"])
+    assert batch.texts == ("Pay [CREDIT_CARD_1]",)
+    assert _restored(batch) == [f"Pay {digits}"]
+    engine = Pseudonymizer([RuleDetector(enabled_types={"URL"})])
+    batch = engine.pseudonymize([f"See https{_BS}://example.com/a%2Fb now"])
+    assert _restored(batch) == ["See https://example.com/a%2Fb now"]
+
+
+class _Matches:
+    """A detector of the rules' layer that gives every match of a regular expression."""
+
+    def __init__(self, pattern: str, kind: str) -> None:
+        self.name = f"matches-{pattern}"
+        self._pattern = re.compile(pattern)
+        self._kind = kind
+
+    def detect(self, text: str) -> list[Span]:
+        return [
+            Span(match.start(), match.end(), self._kind, 1.0, self.name, PRIORITY_RULE)
+            for match in self._pattern.finditer(text)
+        ]
+
+
+# Each of the next seven kills a mutant that survived the first mutation run of slice 48.
+
+
+def test_a_value_written_with_backslashes_is_audited_as_written_too() -> None:
+    mapping = Pseudonymizer([RuleDetector()]).pseudonymize([f"password=Zq8{_BS}_kd7w"]).mapping
+    unread = f"Zq8{_BS}_kd7w{_BS}_2"  # a whole term only while its backslashes are there
+    assert audit_outbound([unread], mapping, min_length=3).leaked_entities == 1
+
+
+def test_the_last_search_does_not_look_for_placeholders() -> None:
+    texts = [f"[PERSON 1] y a{_BS}_b", f"[PERSON+1] y a{_BS}_b"]
+    batch = Pseudonymizer([RuleDetector()]).pseudonymize(texts)
+    assert batch.texts[1] == texts[1]
+
+
+def test_a_text_that_is_the_same_without_backslashes_is_detected_once() -> None:
+    log: list[tuple[str, str]] = []
+    engine = Pseudonymizer([_Recording(WordListDetector(WORDS, name="words"), log)])
+    engine.pseudonymize(["Alice", f"x{_BS}_y"])
+    assert [text for _, text in log] == ["Alice", f"x{_BS}_y", "x_y"]
+
+
+def test_a_word_that_one_reading_detects_in_lower_case_is_audited_in_lower_case() -> None:
+    will = DictionaryDetector([Term("Will Soto", "PERSON")])
+    engine = Pseudonymizer([will, _Matches("(?<=id=)will", "SECRET")], person_tokens=True)
+    batch = engine.pseudonymize([f"Will Soto llama. Will viene. id{_BS}=will"])
+    assert audit_outbound(["will"], batch.mapping, min_length=3).leaked_entities
+
+
+def test_a_placeholder_inside_a_union_does_not_give_its_type() -> None:
+    engine = Pseudonymizer([_Matches(r"zz a\\", "SECRET"), _Matches(r"a\.bc \[PERSON_1\]", "URL")])
+    text = f"zz a{_BS}.bc [PERSON_1]"
+    batch = engine.pseudonymize([text])
+    assert _renumbered(*batch.texts) == ("[SECRET_1]",)
+    assert _restored(batch) == ["zz a.bc [PERSON_1]"]
+
+
+def test_the_last_search_reads_the_form_without_backslashes() -> None:
+    # Found as written only, and written in the second text in a way only that form reads.
+    engine = Pseudonymizer([_Matches(r"ana_q(?=\\)", "SECRET")])
+    batch = engine.pseudonymize([f"ana_q{_BS}.", f"ver ana{_BS}_q"])
+    assert batch.texts == (f"[SECRET_1]{_BS}.", "ver [SECRET_1]")
+
+
+def test_the_last_search_goes_on_until_a_pass_finds_nothing_new() -> None:
+    # In the second text each value has a boundary only once the one next to it is replaced.
+    engine = Pseudonymizer(
+        [
+            _Matches("XQ", "SECRET"),
+            _Matches(r"(?:alfa|gama)(?=\\)", "SECRET"),
+            _Matches(r"(?:beta|delta)(?=\.)", "SECRET"),
+        ]
+    )
+    texts = [f"alfa{_BS}. beta. gama{_BS}. delta.", "deltaalfa.%58Qalfa%61lfa.XQXQ"]
+    batch = engine.pseudonymize(texts)
+    assert "lfa.[" not in batch.texts[1].replace("deltaalfa.", "")
+
+
+def test_a_later_spelling_does_not_change_what_an_earlier_text_restores() -> None:
+    engine = _backslash_engine()
+    texts = [f"cd /home/ana{_BS} maría{_BS} lópez", "Ana María López llamó"]
+    assert _restored(engine.pseudonymize(texts))[0] == "cd /home/ana maría lópez"
+
+
+def test_a_value_restores_in_the_case_it_was_detected_in() -> None:
+    class CaseSensitive:
+        name = "case-sensitive"
+
+        def detect(self, text: str) -> list[Span]:
+            return [
+                Span(match.start(), match.end(), "PERSON", 0.9, self.name, PRIORITY_ML)
+                for match in re.finditer("Ana López", text)
+            ]
+
+    batch = Pseudonymizer([CaseSensitive()]).pseudonymize([f"ana{_BS} lópez, y Ana{_BS} López"])
+    assert batch.texts == ("[PERSON_1], y [PERSON_1]",)
+    assert _restored(batch) == ["Ana López, y Ana López"]
+
+
+_SPELLINGS = [f"/find?who=Ana+Ruiz{_BS}-Vidal&x=1", f"cd /home/Ana{_BS} Ruiz{_BS}-Vidal"]
+_URLS = [f"See https{_BS}://example.com/a%2Fb now", f"or https{_BS}://example.com/a/b now"]
+
+
+@pytest.mark.parametrize("texts", [_SPELLINGS, _SPELLINGS[::-1]], ids=["plus-first", "space-first"])
+def test_a_plus_and_a_space_restore_each_as_its_text_writes_it(texts: list[str]) -> None:
+    batch = _with_terms(("Ana Ruiz-Vidal", "PERSON")).pseudonymize(texts)
+    assert not any("Ruiz" in text for text in batch.texts)
+    assert _restored(batch) == [text.replace(_BS, "") for text in texts]
+
+
+@pytest.mark.parametrize("texts", [_URLS, _URLS[::-1]], ids=["escaped-first", "plain-first"])
+def test_two_urls_that_differ_in_their_escapes_restore_each_as_written(texts: list[str]) -> None:
+    batch = Pseudonymizer([RuleDetector(enabled_types={"URL"})]).pseudonymize(texts)
+    assert not any("example" in text for text in batch.texts)
+    assert _restored(batch) == [text.replace(_BS, "") for text in texts]
+
+
+def test_a_name_the_model_finds_as_written_restores_without_its_backslashes() -> None:
+    names = [f"Ana{_BS} Ruiz{_BS}-Vidal", "Ana Ruiz-Vidal"]
+    engine = Pseudonymizer([WordListDetector(dict.fromkeys(names, "PERSON"))])
+    batch = engine.pseudonymize(_SPELLINGS)
+    assert _restored(batch) == [text.replace(_BS, "") for text in _SPELLINGS]
+
+
+def test_a_word_of_a_name_found_as_written_restores_without_its_backslashes() -> None:
+    # Without them only name linking finds the word, as a part of the name in the first text.
+    names = WordListDetector({"Alicia Gómez-Vidal": "PERSON", f"Gómez{_BS}-Vidal": "PERSON"})
+    engine = Pseudonymizer([], contextual=[names], person_tokens=True)
+    batch = engine.pseudonymize(["Alicia Gómez-Vidal vino", f"Sra. Gómez{_BS}-Vidal"])
+    assert "Vidal" not in batch.texts[1]
+    assert _restored(batch)[1] == "Sra. Gómez-Vidal"
+
+
+def test_a_later_case_does_not_change_the_bare_name_an_earlier_text_restores() -> None:
+    names = WordListDetector(
+        {"Brightwater Logistics Ltd": "ORG", "BRIGHTWATER LOGISTICS LTD": "ORG"}
+    )
+    engine = Pseudonymizer([], contextual=[names], org_tokens=True)
+    first = f"Brightwater{_BS} Logistics Ltd. Brightwater{_BS} Logistics"
+    texts = [first, "BRIGHTWATER LOGISTICS LTD, BRIGHTWATER LOGISTICS"]
+    assert _restored(engine.pseudonymize(texts))[0] == first.replace(_BS, "")
+
+
+def test_a_key_written_with_a_backslash_names_a_secret() -> None:
+    engine = Pseudonymizer([RuleDetector()])
+    keys = {0: f"GITHUB{_BS}_TOKEN"}
+    assert engine.pseudonymize(["Zq7vPx3Lm9"], keys=keys).texts == ("[SECRET_1]",)
+
+
+def test_a_value_only_one_reading_finds_is_replaced_where_only_the_other_reads_it() -> None:
+    # The rules find the password only without the backslash after its name, and the second text
+    # bounds it only with the one before the `_`.
+    texts = [f"password{_BS}: {_COLON_SECRET}", f"see {_COLON_SECRET}{_BS}_old"]
+    batch = Pseudonymizer([RuleDetector()]).pseudonymize(texts)
+    assert batch.texts == (f"password{_BS}: [SECRET_1]", f"see [SECRET_1]{_BS}_old")
+
+
+def test_a_name_of_another_type_in_each_form_keeps_its_words_replaced() -> None:
+    class ByForm:
+        name = "by-form"
+
+        def detect(self, text: str) -> list[Span]:
+            kind = "ORG" if _BS in text else "PERSON"
+            return [
+                Span(match.start(), match.end(), kind, 0.9, self.name, PRIORITY_ML)
+                for match in re.finditer("Ana López", text)
+            ]
+
+    engine = Pseudonymizer([], contextual=[ByForm()], person_tokens=True)
+    texts = [f"Ana López y foo{_BS}_bar", "a López", f"y Ana{_BS} López"]
+    batch = engine.pseudonymize(texts)
+    assert batch.texts == (f"[ORG_1] y foo{_BS}_bar", "a [PERSON_1]", "y [ORG_1]")
+    kinds = [[span.entity_type for span in spans] for spans in engine.analyze(texts)]
+    assert kinds == [["ORG"], ["PERSON"], ["ORG"]]
+
+
+@pytest.mark.parametrize(
+    "texts",
+    [
+        [f"quilezana{_BS}_ortiz@example.org", "Pay 4111 1111 1111 1111", f"Lote{_BS} 41 a"],
+        ["Ana María López, de Quintanova", "Sra. López: ana.vidal@example.org", "[EMAIL_1]"],
+        # The secret takes the first placeholder in, which keeps its number.
+        ['"password": "Zq7v[ab 12]x"', "ask [EMAIL_1]", "and [PERSON_1]"],
+    ],
+    ids=["with-backslashes", "without", "placeholders"],
+)
+def test_a_text_added_at_the_end_changes_no_number(texts: list[str]) -> None:
+    # Without any backslash the batch is read once, and twice when the last text brings one.
+    more = ["quilezana.vidal@example.org", f"SSN 078{_BS}-05 y b{_BS}_c@example.org [TEL_1]"]
+    engine = _backslash_engine()
+    assert engine.pseudonymize(texts + more).texts[:3] == engine.pseudonymize(texts).texts
+
+
+def test_a_later_spelling_does_not_take_the_placeholder_of_a_propagated_value() -> None:
+    # Only propagation finds the value in the second text, written with a `+`, as the third is.
+    texts = [f'"password"{_BS}: "Zq7v Px3L-9"', f"/find?q=Zq7v+Px3L{_BS}-9&x=1"]
+    engine = Pseudonymizer([RuleDetector()])
+    before = engine.pseudonymize(texts).texts
+    assert before[1] == "/find?q=[SECRET_1]&x=1"
+    after = engine.pseudonymize([*texts, f'"password"{_BS}: "Zq7v+Px3L-9"']).texts
+    assert after[:2] == before
+
+
+def test_a_batch_without_such_backslashes_is_read_once() -> None:
+    log: list[tuple[str, str]] = []
+    engine = Pseudonymizer([_Recording(WordListDetector(WORDS, name="words"), log)])
+    engine.pseudonymize(["Alice", f"C:{_BS}temp", "a%40b"])
+    assert log == [
+        ("words", "Alice"), ("words", f"C:{_BS}temp"), ("words", f"C:{chr(9)}emp"),
+        ("words", "a%40b"), ("words", "a@b"),
+    ]  # fmt: skip
+
+
+_NAMED = [
+    ("SSN 078051120", "078051120"),
+    ("password: Zq7v_Px3L", "Zq7v_Px3L"),
+    (f'"password": "{_COLON_SECRET}"', _COLON_SECRET),
+    ('"password": "Zq7v[ab 12]x"', "Zq7v[ab 12]x"),
+    (f'"password": "Zq7v{_BS}&ntilde;x"', f"Zq7v{_BS}ñx"),
+]
+_BATCH_VALUES = [value for value, _ in _BACKSLASH_VALUES] + [
+    text for named in _NAMED for text in named
+]
+_BATCH_ITEMS = st.sampled_from(
+    [
+        *_BATCH_VALUES,
+        "Norte Azul",
+        "Azul Vidal",
+        "7",
+        "x",
+        "%41",
+        "&amp;",
+        "[EMAIL_1]",
+        "[Tel 1]",
+        "[Lote 4111 1]",
+        "Lote 4111",
+        "Lote 1",
+        "nota",
+    ]
+)
+_BATCH_JOINTS = st.sampled_from(
+    ["", " ", ", ", "_", "-", "/", "=", _BS, _BS * 2, "%5C", "&#92;", _BS + "n", _ZWSP]
+    + [_BS + mark for mark in "_-.+@([ "]
+)
+_BATCH_TERMS = [
+    *_BACKSLASH_TERMS,
+    Term("Lote 4111", "PROJECT"),
+    Term("Lote 1", "PROJECT"),
+    Term("Norte Azul", "ORG"),
+    Term("Azul Vidal", "PERSON"),
+]
+
+
+@st.composite
+def _backslash_text(draw: st.DrawFn) -> str:
+    text = ""
+    for item in draw(st.lists(_BATCH_ITEMS, min_size=1, max_size=4)):
+        marks = draw(st.sampled_from(["", "_@.-+", string.punctuation, string.punctuation + " "]))
+        written = _escaped(item, marks)
+        if draw(st.booleans()):
+            written = json.dumps(written)[1:-1]
+        text += draw(_BATCH_JOINTS) + written
+    return text + draw(_BATCH_JOINTS)
+
+
+class _Names:
+    """A contextual detector whose span depends on the reading, as a model's does."""
+
+    name = "names"
+
+    def detect(self, text: str) -> list[Span]:
+        words = ("Ana María López", "Norte") if _BS in text else ("Ana María", "Norte Azul")
+        return [
+            Span(
+                match.start(), match.end(), "PERSON", 0.5 + len(word) % 5 / 10, "names", PRIORITY_ML
+            )
+            for word in words
+            for match in re.finditer(word, text)
+        ]
+
+
+def _batch_engine() -> Pseudonymizer:
+    return Pseudonymizer(
+        [
+            DictionaryDetector(_BATCH_TERMS),
+            RuleDetector(enabled_types=DEFAULT_RULE_TYPES | {"URL"}),
+        ],
+        contextual=[_Names()],
+        person_tokens=True,
+        org_tokens=True,
+    )
+
+
+@_PROPERTY
+@given(st.lists(_backslash_text(), min_size=1, max_size=3), st.sampled_from(_BATCH_VALUES))
+def test_reading_without_backslashes_loses_nothing_the_other_forms_replace_or_refuse(
+    texts: list[str], unread: str
+) -> None:
+    def positions(spans: list[Span]) -> set[int]:
+        return {i for span in spans for i in range(span.start, span.end)}
+
+    def refused() -> bool:
+        # A value in a field that no slot reads, next to the texts.
+        mapping = _batch_engine().pseudonymize(texts).mapping
+        return audit_outbound([unread], mapping, min_length=3).leaked_entities > 0
+
+    after, refused_after = _batch_engine().analyze(texts), refused()
+    with pytest.MonkeyPatch.context() as patch:
+        # The batch read once, as before slice 48.
+        patch.setattr(engine_module, "decodings", lambda text: (decode(text),))
+        before, refused_before = _batch_engine().analyze(texts), refused()
+    for text, old, new in zip(texts, before, after, strict=True):
+        assert not [text[i] for i in positions(old) - positions(new) if text[i].isalnum()]
+    assert refused_after or not refused_before

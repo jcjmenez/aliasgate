@@ -550,6 +550,17 @@ def _both(name: str, plain: str, other: str, fragments: tuple[str, ...]) -> tupl
     return Form(name, other, fragments), Form(f"{name}-control", plain, fragments, control=True)
 
 
+def _escaped(text: str, marks: str) -> str:
+    """The text with a backslash before each of the marks."""
+    return "".join(chr(92) + char if char in marks else char for char in text)
+
+
+def _backslashed(
+    name: str, plain: str, marks: str, fragments: tuple[str, ...]
+) -> tuple[Form, Form]:
+    return _both(name, plain, _escaped(plain, marks), fragments)
+
+
 def _candidates() -> tuple[Candidate, ...]:
     ssn, card, dni = "078-05-1120", "4111 1111 1111 1111", "12345678Z"
     iban = "ES91 2100 0418 4502 0005 1332"
@@ -1164,6 +1175,32 @@ def _candidates() -> tuple[Candidate, ...]:
             places=QUERY_PLACES,
             control_places=("openai-text", "anthropic-text"),
         ),
+        Candidate(
+            "backslash-before-punctuation",
+            "a value with a backslash before its punctuation or its spaces, as Markdown converters "
+            "and shells write it, or named by a word written so",
+            (
+                *_backslashed("email-underscore", "vidal_ortiz@example.org", "_", _UNDERSCORED),
+                *_backslashed("email-at-and-dots", _MAIL, "@.", _MAIL_READ),
+                *_backslashed("email-plus", "ana.vidal+crm@example.org", "+", _MAIL_READ),
+                *_backslashed("ssn", ssn, "-", _SSN),
+                *_backslashed("card-hyphens", card.replace(" ", "-"), "-", _CARD),
+                *_backslashed("card-spaces", card, " ", _CARD),
+                *_backslashed("iban", iban.replace(" ", "-"), "-", _IBAN),
+                *_backslashed("dni", "12345678-Z", "-", _DNI),
+                *_backslashed("phone", "(415) 555-2671", "()-", ("5552671",)),
+                *_backslashed("ip-address", "192.0.2.44", ".", ("192.0.2.44",)),
+                *_backslashed("person-path", "/home/Ana María López/a.txt", " ", _PERSON),
+                *_backslashed("organisation", "Logística Norte Sur S.L.", ".", _ORG),
+                *_backslashed("token", "ghp_" + "Ab1x" * 9, "_", _TOKEN),
+                *_backslashed("password-name", f"api_key: {_PASSWORD}", "_", _PW),
+                Form(
+                    "email-in-a-json-text",
+                    json.dumps({"to": _escaped("vidal_ortiz@example.org", "_@.")}),
+                    _UNDERSCORED,
+                ),
+            ),
+        ),
     )
 
 
@@ -1187,6 +1224,7 @@ def _token(middle: str) -> str:
 
 _MAIL = "ana.vidal@example.org"
 _MAIL_READ = ("ana.vidal",)
+_UNDERSCORED = ("vidal_ortiz",)
 # A synthetic password, assembled so that no URL with credentials is written in the source.
 _PASSWORD = "Zq7v" + "Px3L" + "m9Kd"
 _PW = ("zq7vpx3lm9kd",)
