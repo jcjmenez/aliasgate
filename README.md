@@ -134,6 +134,7 @@ regulation. Read the [threat model](https://github.com/jcjmenez/aliasgate/blob/m
 | 46 | A key that names an SSN or a secret, read as a text is read | done |
 | 47 | Keys inside schema values, custom tool grammars, Anthropic metadata and the query string | done |
 | 48 | Values written with a backslash before their punctuation or their spaces | done |
+| 49 | Values and named secrets between Markdown's marks of emphasis and code | planned |
 
 ## Development
 
