@@ -672,3 +672,20 @@ def test_an_entity_that_only_a_kept_backslash_bounds_is_reported() -> None:
     mapping.assign("ORG", "Quintanova")
     text = chr(92) + "nQuintanova" + chr(92) + "_"
     assert audit_outbound([text], mapping, min_length=3).leaked_entities == 1
+    # Since slice 49 a `_` with nothing after it bounds a word: here a letter follows it.
+    assert audit_outbound([text + "x"], mapping, min_length=3).leaked_entities == 1
+
+
+# Markdown's marks of emphasis (slice 49) -----------------------------------------------------
+
+
+@pytest.mark.parametrize("text", ["_Quintanova_", "__quintanova__", "see _Quintanova or_ x"])
+def test_an_entity_between_underscores_in_an_unread_field_is_reported(text: str) -> None:
+    mapping = _mapping(("ORG", "Quintanova"))
+    assert audit_outbound({"x_note": text}, mapping, min_length=3).leaked_types == ("ORG",)
+
+
+@pytest.mark.parametrize("text", ["cliente_quintanova", "quintanova_id", "x__quintanova__y"])
+def test_an_entity_inside_an_identifier_is_not_reported(text: str) -> None:
+    mapping = _mapping(("ORG", "Quintanova"))
+    assert audit_outbound({"x_note": text}, mapping, min_length=3).leaked_entities == 0

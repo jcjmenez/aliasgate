@@ -316,7 +316,10 @@ prototype forwards none. Still open after it:
   candidate (15 forms in 8 places) sent 112 of 120 requests on `main`; none after the slice, which
   also reads every text without those backslashes. Found while specifying it, sent by `main` and
   still open, each measured in the four text places of the probe or through the engine:
-  - **Markdown emphasis with `_`** around a dictionary term or an email address (`_Ana María López_`,
+  - **Cut into [slice 49](slice-49-markdown-marks.md)** (2026-12-27), this item and the next. The leak
+    probe's `markdown-emphasis` and `secret-with-markdown-marks` candidates (13 forms each in 8 places)
+    sent 104 of 104 requests each on `main`; none after the slice.
+    **Markdown emphasis with `_`** around a dictionary term or an email address (`_Ana María López_`,
     `_Logística Norte Sur S.L._`, `_ana.vidal@example.org_`): 12 of 12 requests. A `_` is a word
     character for the term boundaries, and a character of the local part and of no domain for the
     email rule. Numbers are found, and so is everything between `*`. Direction: a term or an address
@@ -325,7 +328,22 @@ prototype forwards none. Still open after it:
   - **A secret whose name or value has Markdown marks**: `**Password:** …`, `**Password**: …` and
     `` password: `…` ``: 12 of 12 requests. Direction: let `*`, `_` and backquotes stand between the
     name, the separator and the value; measure it on READMEs, where the value is often a
-    placeholder or code.
+    placeholder or code. Found while specifying and implementing slice 49, sent by `main` and still
+    open:
+    - **A secret in a table**: `| Password | … |`, or a column titled `Password`. The probe candidate
+      `secret-in-a-markdown-table` sends 24 of 24 requests, with or without the ML layer. Chosen by
+      the maintainer for a slice of its own, with CSV and pasted sheets. A column named `Token` gave
+      seven false positives, and no secret, in 15,473 third-party documents.
+    - **A term that a `_` joins to a value of the rules**: `12345678Z_Ana María López.pdf`, a usual name
+      for a file, sends the name when the request holds it nowhere else (when it does, propagation
+      replaces it since slice 49). Direction: run the dictionary again on the text with its detected
+      values masked.
+    - **HTML's marks around a name**: `<b>Password:</b> …`, `<strong>Password</strong>: …`,
+      `<td>Password</td><td>…</td>`; and a value on the line after its name, or after a note in
+      parentheses (`Password (admin): …`).
+    - **A term with marks between its words**: `**Ana** María López`, `**Logística Norte Sur** S.L.`.
+    - **A value the ML layer finds between `_` keeps them** (`_Marta Brightwater_`), so the same value
+      without them elsewhere is found only by name linking or by the ML layer itself.
   - **An email address with `%2B` in a URL query** (`?to=ana.vidal%2Bcrm%40example.org`): 4 of 4
     requests send `ana.vidal`. The escape decodes to a `+` in one level, and the next level reads it
     as the space of a query (slice 34), so the address is never read whole. Direction: a `+` that an
@@ -337,6 +355,13 @@ prototype forwards none. Still open after it:
     passes the Luhn check too, the card reaches into the address and wins over it, and `.0.2.44` is
     sent. Merging addresses with the numbers they overlap (slice 32) closes it, but the address must
     stay an entity: the first version of slice 48 did not keep it.
+  - **A longer value that a term or a secret cuts. Chosen for slice 50** (2026-12-27), with the next item.
+    A dictionary term (priority 80) or a secret of the rules (60) wins over a longer value of a lower
+    layer that holds it, and the rest is sent: `Quintanova Ruiz`, found whole by the ML layer, with the
+    term `Quintanova` sends `Ruiz`; `master_key: 4B Calle Mayor, Madrid`, an address for the ML layer, sends
+    all but `4B`; `Lote 4111 1111 1111 1111` with the term `Lote 4111` sends the end of the card. Since
+    slice 49 between Markdown's marks too. Slice 37 absorbs such a term for an email, a secret and an
+    IBAN only.
   - **A propagated value that a longer one cuts.** A match that overlaps a replaced range is skipped
     and its rest is sent: with a card in one message and a dictionary term `Lote 4111`,
     `Lote 4111 1111 1111 1111` gives `[PROJECT_1] 1111 1111 1111`, and with the password `Zq7v:Px3L` in
@@ -508,6 +533,12 @@ these, each fails closed or only slows down):
   one-character items that fit in `max_request_bytes` would hold one worker thread for days
   (more than a day before slice 46); detection fails closed, and has no time limit. Reading
   each distinct key once per request needs a change of the `KeyedDetector` contract.
+- **A chain of values glued through escapes costs a pass each** (found by the security review of
+  slice 49, older than it): `&amp; Zq7v!Zq7v!…`, with the password `Zq7v!`, is searched once per value,
+  the whole text each time, since slice 39 searches again until a pass finds nothing. So does the last
+  search of slice 48 in a batch with a backslash before punctuation, where a chain joined by `_`
+  (`Zq7v!_Zq7v!…`) costs the same since slice 49. Slice 49 bounds the passes of the first search only,
+  in texts without escapes.
 - **Propagation costs the number of entities times the length of the texts** (measured again while
   implementing slice 48). A text with 2,000 distinct addresses (45 KB) takes 0.9 s written plainly,
   2.9 s with `%40` and 4.2 s with a backslash in each, where the batch is read twice (0.8, 2.9 and

@@ -1,6 +1,7 @@
 """Pseudonymisation engine (architecture §4) and placeholder restoration (§5.3)."""
 
 import dataclasses
+import itertools
 import json
 import re
 import time
@@ -46,6 +47,8 @@ _LITERAL_KEY_PREFIX = "\x00literal:"
 _RULE_NUMBERS: Final = frozenset({PHONE, CREDIT_CARD, IBAN, NATIONAL_ID, TAX_ID})
 
 _PROPAGATION_SOURCE = "propagation"
+# How many times a text without escapes is searched for values that a `_` joins to a replaced one.
+_UNDERSCORE_PASSES: Final = 8
 
 # A replaced range and its entity. The span carries the entity's type and the detector that
 # found it ("propagation" for propagated ones).
@@ -248,7 +251,10 @@ class Pseudonymizer:
         seconds = dict.fromkeys((detector.name for detector in self.detectors), 0.0)
         # The keys a contextual detector never reports on its own.
         dropped = ROLE_WORDS | {normalize_key(name) for name in tool_names if "_" in name}
-        identifier_keys = frozenset(normalize_key(name) for name in identifiers) - {""}
+        # Also without the `_` at its edges, which bound a word: `max_` holds `max` (slice 49).
+        identifier_keys = frozenset(
+            normalize_key(form) for name in identifiers for form in (name, name.strip("_"))
+        ) - {""}
 
         def read(
             texts: tuple[str, ...],
@@ -306,6 +312,7 @@ class Pseudonymizer:
         # The decoded form of each text that holds escapes or encodings, None for the others,
         # which are processed exactly as before (architecture §4.6).
         forms = [_decoded_or_none(text) for text in batch]
+        escaped = [form is not None for form in forms]
         detected = [
             known[index]
             if index in known
@@ -323,9 +330,11 @@ class Pseudonymizer:
         resolved = [spans for spans, _ in detected]
         # Name linking and propagation search the decoded form with the detected values masked,
         # as the provider reads the text once they are replaced: a value glued to one of them in
-        # the decoded form (`Alice&#65;lice`) is then found too (architecture §4.6).
+        # the decoded form (`Alice&#65;lice`) is then found too (architecture §4.6), and so is one
+        # that a `_` joins to it (`12345678Z_Alice`), which is no word of an identifier once the
+        # other is replaced (slice 49).
         forms = [
-            None if form is None else _masked(text, spans)
+            None if form is None and not _beside_underscore(text, spans) else _masked(text, spans)
             for text, form, spans in zip(batch, forms, resolved, strict=True)
         ]
         mapping = Mapping()
@@ -371,7 +380,7 @@ class Pseudonymizer:
                 linker.find_words(index)
             created.append(mapping.entities()[known_entities:])
         if self._propagate:
-            self._propagate_entities(mapping, batch, forms, occurrences)
+            self._propagate_entities(mapping, batch, forms, escaped, occurrences)
         for found in occurrences:
             found.sort(key=lambda occurrence: occurrence[0].start)
         return _Reading(mapping, created, detected, occurrences)
@@ -508,6 +517,7 @@ class Pseudonymizer:
         mapping: Mapping,
         texts: tuple[str, ...],
         forms: Sequence[Decoded | None],
+        escaped: Sequence[bool],
         occurrences: list[list[_Occurrence]],
     ) -> None:
         entities = sorted(
@@ -531,12 +541,15 @@ class Pseudonymizer:
                     _propagate_decoded(entity, pattern, text, decoded, taken, found)
         # A propagated occurrence ends at a boundary of the text as written; read decoded, a
         # value glued to it is readable once it is replaced (`bob%41lice`), so search the decoded
-        # form again with every occurrence masked until a pass finds nothing new.
-        for index, decoded in enumerate(forms):
-            if decoded is None:
+        # form again with every occurrence masked until a pass finds nothing new. So is one that a
+        # `_` joins to a replaced value, in any text, but in a bounded number of passes: each finds
+        # only the last value of a chain, and the audit refuses what a longer one leaves (slice 49).
+        for index, (text, taken, found) in enumerate(
+            zip(texts, occupied, occurrences, strict=True)
+        ):
+            if not escaped[index] and not _beside_underscore(text, [span for span, _ in found]):
                 continue
-            text, taken, found = texts[index], occupied[index], occurrences[index]
-            while True:
+            for _ in itertools.count() if escaped[index] else range(_UNDERSCORE_PASSES):
                 count = len(found)
                 masked = _masked(text, [span for span, _ in found])
                 for entity, pattern in patterns:
@@ -911,6 +924,14 @@ def _blanked(text: str, spans: Sequence[Span]) -> str:
 def _masked(text: str, spans: Sequence[Span]) -> Decoded:
     """The decoded form of a text whose spans are blanked out, in the text's coordinates."""
     return decode(_blanked(text, spans))
+
+
+def _beside_underscore(text: str, spans: Sequence[Span]) -> bool:
+    """Whether a `_` stands right before or after one of the spans."""
+    return any(
+        text[span.end : span.end + 1] == "_" or (span.start > 0 and text[span.start - 1] == "_")
+        for span in spans
+    )
 
 
 def _decoded_or_none(text: str) -> Decoded | None:

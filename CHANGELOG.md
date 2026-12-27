@@ -25,6 +25,16 @@ change the configuration or the command line.
   converters and regular expressions write them, and `/home/Ana\ María\ López`, as a shell does. Every
   text, every object key and every string the leak audit checks is now also read without those
   backslashes (slice 48).
+- A dictionary term, an email or an IPv6 address between the `_` of Markdown's emphasis reached the
+  provider (`_Ana María López_`, `__ana.vidal@example.org__`), and so did an email address before a `_`
+  in the name of a file (`ana.vidal@example.org_2024.mbox`). A term inside an identifier
+  (`cliente_quintanova_id`) stays as written (slice 49).
+- A password, key or token reached the provider when Markdown's marks stood between its name and the
+  value (`**Password:** …`, `**Password**: …`, `` `password`: `…` ``), or when a key's name was two words
+  (`API key: …`, `Secret key: …`) (slice 49).
+- A password written between marks (`Password: **…**`) was replaced with its stars, so the same
+  password alone elsewhere was sent, and a tool call that used it got the stars. The marks now stay in
+  the text (slice 49).
 
 ### Changed
 
