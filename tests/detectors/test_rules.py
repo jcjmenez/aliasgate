@@ -18,6 +18,9 @@ from aliasgate.detectors.rules import (
     RuleDetector,
     _keyed_secret,
     _national_lengths,
+    _scan_fields,
+    _scan_xml_secrets,
+    _without_marks,
     names_secret,
     names_ssn,
 )
@@ -3180,4 +3183,317 @@ def test_a_long_key_is_read_in_linear_time(key: str) -> None:
     DETECTOR.detect_keyed("078051120", key)
     # Reading a key is linear, at most MAX_LEVELS times (well under 2 s here); the bound sits
     # far above it, as in test_adversarial_input_is_scanned_in_linear_time.
+    assert time.perf_counter() - started < 15.0
+
+
+# --- Slice 49: Markdown's marks of emphasis and code ----------------------------------------------
+
+_MAIL = "ana.vidal@example.org"
+_IPV6 = "2001:db8::8a2e:370:7334"
+# A generated password: an unquoted value stops at some of its symbols.
+_SYMBOLS = "G7#kPz" + "&2m,Qx" + "(9Tw."
+
+
+@pytest.mark.parametrize("marks", ["_", "__", "___", "*", "**", "`", "**_"])
+def test_an_address_between_the_marks_of_emphasis_is_found_without_them(marks: str) -> None:
+    text = f"Write to {marks}{_MAIL}{marks[::-1]}, please"
+    assert _found(DETECTOR, text) == [_MAIL]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"_Write to {_MAIL}_",
+        f"{_MAIL}_2024.mbox",
+        f"{_MAIL}___",
+        f"_{_MAIL}, and more_",
+        f"__{_MAIL} and others__",
+    ],
+)
+def test_an_underscore_ends_an_address(text: str) -> None:
+    assert _found(DETECTOR, text) == [_MAIL]
+
+
+@pytest.mark.parametrize(
+    ("text", "addresses"),
+    [
+        (f"quilezana@example.org_{_MAIL}", ["quilezana@example.org", _MAIL]),
+        (f"_a@example.org__{_MAIL}_b@example.com_", ["a@example.org", _MAIL, "b@example.com"]),
+        ("a@example.org_@example.com", ["a@example.org", "_@example.com"]),
+        ("a@example.org_%x@example.com_", ["a@example.org", "%x@example.com"]),
+    ],
+)
+def test_an_address_may_start_at_the_underscore_that_ends_another(
+    text: str, addresses: list[str]
+) -> None:
+    assert _found(DETECTOR, text) == addresses
+
+
+@pytest.mark.parametrize(
+    "address", ["_ana@example.org", "__ana@example.org", "_@example.org", "_a_b_@example.org"]
+)
+def test_an_underscore_that_opens_no_emphasis_stays_in_the_address(address: str) -> None:
+    assert _found(DETECTOR, f"Write to {address}, please") == [address]
+
+
+def test_an_address_of_marks_only_is_found_whole() -> None:
+    assert _found(DETECTOR, "Write to _@example.org_ now") == ["_@example.org"]
+
+
+@pytest.mark.parametrize("marks", ["_", "__", "___", "____", "*", "`"])
+def test_an_ipv6_address_between_the_marks_of_emphasis_is_found(marks: str) -> None:
+    assert _found(DETECTOR, f"Host {marks}{_IPV6}{marks} is up") == [_IPV6]
+
+
+@pytest.mark.parametrize(
+    "text", ["my_abc::def", "abc::def_x", "x__be::ad", ":abc::def", "abc::def:ghi"]
+)
+def test_an_identifier_with_colons_is_no_ipv6_address(text: str) -> None:
+    assert _found(DETECTOR, text, "IP_ADDRESS") == []
+
+
+_MARKED_PIECES = st.sampled_from(
+    ["*", "**", "***", "_", "__", "`", "``", " ", "\n", ":", "=", ": ", "password", "token",
+     "API key", "Authorization", "Bearer ", '"', "{", "}", ";", ",", "&", "a", "x1", "9",
+     _PASSWORD, "***", "<password>", "</password>"]
+)  # fmt: skip
+_MARKED_NAMES = [
+    "**Password:** ", "**Password**: ", "**Password** : ", "*Password*: ", "*Password:* ",
+    "_Password:_ ", "__Password:__ ", "***Password:*** ", "**_Password_**: ",
+    "**Database password:** ", "`password`: ", "``password``: ", "**`password`**: ",
+    "- **API key**: ", "**DB_PASSWORD**=", "`DB_PASSWORD`=", '**"password"**: ',
+    "> **Client secret:** ", "**Authorization:** Token ",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("before", "marks"),
+    [
+        (before, marks)
+        for before in _MARKED_NAMES
+        for marks in ("", "`", "``", "**", "_")
+        # Right after = a star is a character of the value.
+        if not (before.endswith("=") and marks in ("**", "_"))
+    ],
+)
+def test_a_secret_whose_name_or_value_has_marks_is_found(before: str, marks: str) -> None:
+    text = f"{before}{marks}{_PASSWORD}{marks}\nNext line"
+    assert _found(DETECTOR, text) == [_PASSWORD]
+
+
+@pytest.mark.parametrize("text", [f"**Password: {_PASSWORD}**", f"_token: {_PASSWORD}_, ok"])
+def test_the_marks_around_an_unquoted_value_are_no_part_of_the_secret(text: str) -> None:
+    assert _found(DETECTOR, text) == [_PASSWORD]
+
+
+@pytest.mark.parametrize("value", [f"**{_PASSWORD}**", f"_{_PASSWORD}_", f"x *{_PASSWORD}*"])
+def test_a_quoted_or_braced_value_keeps_its_marks(value: str) -> None:
+    assert _found(DETECTOR, f'password: "{value}"') == [value]
+    assert _found(DETECTOR, f"Pwd={{{value}}};") == [value]
+
+
+@pytest.mark.parametrize("name", ["**Password:** ", "`password`: ", "API key: "])
+@pytest.mark.parametrize("value", [f"*{_PASSWORD}*", f"_{_PASSWORD}_", "*Contraseña*", "postgres"])
+def test_a_quoted_value_after_a_marked_name_counts_as_written(name: str, value: str) -> None:
+    assert _found(DETECTOR, f'{name}"{value}"') == [value]
+    assert _found(DETECTOR, f"{name}' {value} '") == [value]
+
+
+def test_a_value_in_xml_keeps_its_marks() -> None:
+    assert _found(DETECTOR, "<password>__01__</password>") == ["__01__"]
+
+
+def test_a_value_that_reads_as_code_without_its_marks_keeps_them() -> None:
+    assert _found(DETECTOR, "Password: **postgres**") == ["**postgres**"]
+    assert _found(DETECTOR, "Password: **123456**") == ["**123456**"]
+
+
+def test_a_value_between_backquotes_ends_at_the_last_one() -> None:
+    assert _found(DETECTOR, f"**Password:** `{_SYMBOLS}`, then") == [_SYMBOLS]
+    assert _found(DETECTOR, f"password=``{_SYMBOLS}``") == [_SYMBOLS]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "`token`: `string`",
+        "`password`: `required.`",
+        "**Password:** The password to use",
+        "KEY_PASSWORD=`openssl rand -hex 16`",
+        "**Password:** `correct horse 9`",
+        "**Token:** `<token>`",
+        "**Password:** `***`",
+        "**Password:** ********",
+        "`max_tokens`: `4096b`",
+    ],
+)
+def test_a_value_between_backquotes_that_reads_as_code_is_no_secret(text: str) -> None:
+    assert _found(DETECTOR, text) == []
+
+
+@pytest.mark.parametrize("word", ["Contraseña", "Íñigo", "Peña-Vidal", "пароль"])
+def test_a_word_of_letters_of_any_script_after_a_marked_name_is_no_secret(word: str) -> None:
+    assert _found(DETECTOR, f"**Password:** {word} Vidal") == []
+    assert _found(DETECTOR, f"API key: `{word}`") == []
+    assert _found(DETECTOR, f'**Password:** "{word}"') == [word]
+    # Without marks it is one, as before slice 49.
+    assert _found(DETECTOR, f"Password: {word}") == [word]
+
+
+def test_credentials_of_letters_after_a_marked_authorization_name_are_a_secret() -> None:
+    assert _found(DETECTOR, f"**Authorization:** Token {_LETTERS}") == [_LETTERS]
+    assert _found(DETECTOR, f"`Authorization`: `Token {_LETTERS}`") == [_LETTERS]
+    assert _found(DETECTOR, f"**Authorization:** Token **{_LETTERS}**") == [_LETTERS]
+
+
+def test_marks_inside_code_are_characters() -> None:
+    for value in (f"*{_PASSWORD}*", f"a_*{_PASSWORD}*_b", f"**{_PASSWORD}"):
+        assert _found(DETECTOR, f"**Password:** `{value}` and **more**") == [value]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "password=*** user=ana2",
+        "user=***, password=*** host=db1.example.org",
+        "user:***, password:*** host=db1.example.org",
+        "password=***&token=***&user=ana2",
+        '{"password": "***", "user": "ana2", "token": "***"}',
+        "DB_PASSWORD=**** DB_HOST=db1.example.org",
+    ],
+)
+def test_a_masked_value_hides_no_field(text: str) -> None:
+    assert _found(DETECTOR, text) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"**Password:\n** {_PASSWORD}",
+        f"****Password:**** {_PASSWORD}",
+        f"a**Password:** {_PASSWORD}",
+        f"** Password:** {_PASSWORD}",
+        f"**Password: ** {_PASSWORD}",
+        f"*Password:** {_PASSWORD}",
+        f"Password:** {_PASSWORD}",
+    ],
+)
+def test_marks_that_do_not_pair_are_characters(text: str) -> None:
+    assert _found(DETECTOR, text) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Backquotes on two lines are no pair, so the marks between them are marks.
+        f"Run `make\n**Password:** {_PASSWORD}\nmake` again.",
+        # A pair is over once it closes: the next closing run has none to close.
+        f"**Note** see** above. **Password:** {_PASSWORD}",
+        f"`a` b` c `password`: {_PASSWORD}",
+    ],
+)
+def test_other_marks_around_a_marked_name_do_not_hide_its_value(text: str) -> None:
+    # Found by the mutation check.
+    assert _found(DETECTOR, text) == [_PASSWORD]
+
+
+@given(st.lists(_MARKED_PIECES, max_size=24).map("".join))
+def test_the_text_without_marks_keeps_every_offset(text: str) -> None:
+    plain, code = _without_marks(text)
+    assert len(plain) == len(text)
+    assert all(new in (old, " ") for old, new in zip(text, plain, strict=True))
+    assert {old for old, new in zip(text, plain, strict=True) if new != old} <= set("*_`")
+    assert all(0 < start < end < len(text) for start, end in code.items())
+
+
+@pytest.mark.parametrize("value", [f"*{_PASSWORD}*", f"_{_PASSWORD}_", f"**{_PASSWORD}**"])
+@pytest.mark.parametrize("separator", ["=", ":"])
+def test_a_star_right_after_the_separator_is_a_character_of_the_value(
+    separator: str, value: str
+) -> None:
+    assert _found(DETECTOR, f"Server=db;Password{separator}{value};") == [value]
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["API key", "api key", "Api  Key", "Access key", "Secret key", "AWS Secret Access Key",
+     "Private\tkey", "Signing key", "Encryption key", "Master KEY"],
+)  # fmt: skip
+def test_a_key_named_in_two_words_is_a_secret(name: str) -> None:
+    assert _found(DETECTOR, f"{name}: {_PASSWORD}.") == [_PASSWORD]
+    assert _found(DETECTOR, f'"{name}" = "{_PASSWORD}"') == [_PASSWORD]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Primary key: id2",
+        "Public key: AbC1",
+        "keyapi key: AbC1",
+        "API\nkey: AbC1",
+        "API key: required",
+        "API keys: 2b",
+    ],
+)
+def test_other_words_before_key_name_no_secret(text: str) -> None:
+    assert _found(DETECTOR, text) == []
+
+
+def test_a_field_after_a_name_of_two_words_is_still_found() -> None:
+    # Read with the name `API key`, the value is `password:`, which would hide the next field.
+    assert _found(DETECTOR, f"API key: password={_PASSWORD}")[-1] == _PASSWORD
+    assert _found(DETECTOR, f"API key: password: {_PASSWORD}") == [_PASSWORD]
+
+
+@given(st.lists(_MARKED_PIECES, max_size=24).map("".join))
+def test_the_reading_without_marks_loses_no_secret(text: str) -> None:
+    held = {index for start, end in _secret_offsets(text) for index in range(start, end)}
+    for start, end in (*_scan_fields(text, text), *_scan_xml_secrets(text)):
+        lost = {text[index] for index in range(start, end) if index not in held}
+        assert lost <= set("*_`")
+
+
+@given(
+    st.sampled_from(["*", "**", "***", "_", "__", "___", "`", "``", "```"]),
+    st.sampled_from(["", "*", "**", "_", "`", "``"]),
+    st.sampled_from(["password", "DB_PASSWORD", "Client secret", "API key", "access_token"]),
+    st.booleans(),
+    st.text(st.sampled_from(string.ascii_letters + string.digits), min_size=4, max_size=20),
+)
+def test_a_password_between_any_marks_is_one_secret(
+    around: str, value_marks: str, name: str, inside: bool, value: str
+) -> None:
+    assume(re.fullmatch(r"[A-Za-z]+|[0-9]+", value) is None)
+    named = f"{around}{name}:{around} " if inside else f"{around}{name}{around}: "
+    text = f"- {named}{value_marks}{value}{value_marks}"
+    assert _found(DETECTOR, text, "SECRET") == [value]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "*a* " * 50_000,
+        "**a " * 50_000,
+        "`a`" * 60_000,
+        "`a *b* " * 30_000,
+        "*a _b `c **d " * 15_000,
+        "_" * 200_000,
+        "*_`" * 60_000,
+        "**Password:** " * 14_000,
+        "password: `x9` " * 13_000,
+        "password: `x9" * 15_000,
+        "password: `" + "x" * 200_000,
+        "password: ` x9` *x9* " * 9_000,
+        "API key: " * 22_000,
+        "_a@example.org_" * 13_000,
+        "_" * 100_000 + "@example.org" + "_" * 100_000,
+        "a@example.org" + "_" * 200_000,
+        "_abc:" * 40_000,
+    ],
+    ids=lambda text: text[:12],
+)
+def test_marks_are_read_in_linear_time(text: str) -> None:
+    started = time.perf_counter()
+    RuleDetector(enabled_types={"EMAIL", "SECRET", "IP_ADDRESS"}).detect(text)
+    # Well under 1 s here; the bound sits far above it, as in the other timing tests.
     assert time.perf_counter() - started < 15.0

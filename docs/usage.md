@@ -303,7 +303,9 @@ A term matches as a whole term, ignoring case, with any whitespace or one `+` be
 inside it (`Ló\u00adpez`, with a soft hyphen) matches too, and a term's own invisible characters
 are ignored. So does a text that writes it in full-width or mathematical letters, with a Latin
 ligature (`Oﬁcina` for `Oficina`) or with digits of another script, and a term's own such
-characters are read as ASCII. An alias that differs from its term only in case, whitespace,
+characters are read as ASCII. A term also matches between the `_` of Markdown's emphasis
+(`_Ana María López_`) or on a line to fill in (`____Ana María López____`), but not inside an identifier:
+`cliente_quintanova_id` stays as written. An alias that differs from its term only in case, whitespace,
 hyphens, dashes, invisible characters or such forms is an error, since the term already matches
 it. Where
 several terms match at one position, the longest wins; a dictionary match also beats a rule or
@@ -449,7 +451,8 @@ The forms each rule recognises:
   property's name (`"ssn": {"default": "078051120"}`).
 - **Email** with letters of any script (`josé@example.com`, `juan@bücher.example`) and with an
   apostrophe inside the local part (`o'connor@example.com`). In scripts written without
-  spaces, the replaced span can include the words next to the address.
+  spaces, the replaced span can include the words next to the address. A `_` after the address ends
+  it: `_ana.vidal@example.org_` and `ana.vidal@example.org_2024.mbox` keep what is around the address.
 - **PEM private keys** from the BEGIN line to the END line, or, when the END line is missing,
   to the end of its base64: each following line made only of base64 characters, and the base64
   written on the BEGIN line itself, joined with spaces, tabs or nothing. On one line, the key
@@ -539,7 +542,14 @@ The forms each rule recognises:
   a tool whose example gives a type as the password, as generated examples do
   (`"examples": [{"username": "string", "password": "string"}]` next to `"type": "string"`): write
   `"password": "<password>"`, `"***"` or `"password"` there.
-  Still sent as written: an unquoted value of letters only (`DB_PASSWORD=postgres`) or a number,
+  In Markdown, the marks of emphasis and code around the name or the value are not in the way
+  (`**Password:** …`, `**Password**: …`, `` `DB_PASSWORD`: `…` ``), and stay as written; a value between
+  backquotes is replaced up to the last one. A key named in two words is read too (`API key: …`,
+  `Secret key: …`, also `access`, `private`, `signing`, `encryption` or `master` before `key`).
+  Still sent as written: an unquoted value of letters only (`DB_PASSWORD=postgres`) or a number, also
+  between backquotes, a value between backquotes that holds a space, but its first word when that one
+  counts, a value in a table
+  (`| Password | … |`) or after HTML's marks (`<b>Password:</b> …`),
   the part of an unquoted value after a `&`, a `,`, a quote, a bracket or a parenthesis, an
   unquoted value right before a `(` (`password=Zq7vPx3L(2024)`), a value after a space
   (`--password value`, `the password is …`), a passphrase without quotes in YAML or INI, other
@@ -641,7 +651,9 @@ gateway refuses to start and names the install command.
   What can still cause it: a property name that the model takes on its own (a parameter
   `manager` described as `The manager to look up.`), a tool name without an underscore
   (`CreateUser`, `searchOrders`), and a dictionary term that is a role word, which is replaced
-  like any other term. Put the word on the allow list (`manager`, `CreateUser`); it is then
+  like any other term. A `_` at the edge of a property name does not hide the word: the company
+  `Meta` in the text refuses a tool with a property `_meta`, as it does one with `meta`. Put the word
+  on the allow list (`manager`, `CreateUser`); it is then
   never replaced anywhere, which costs nothing for a tool or property name.
 - **`labels`** maps model labels to entity types (`person: PERSON`, `organization: ORG`,
   `address: ADDRESS`). `ALIASGATE_DETECTION__ML__LABELS` replaces the file's labels; it does not
@@ -700,7 +712,8 @@ of getting a number of its own.
   A name that a detector returns in lower case gives no lower-case replacement.
 - The names a request uses as identifiers (its tool and function names, and the property names
   and `required` entries of its tool and output schemas) are treated like the words on that
-  list, in that request only: with a property `canal`, `el canal` stays as written next to
+  list, in that request only, with or without a `_` at their edges: with a property `canal` or
+  `_canal`, `el canal` stays as written next to
   `Ana Canal`, while `Canal ya lo sabe.` is still replaced. The same holds for organisations:
   with a property `status`, `report the status` stays as written next to
   `Status Logistics Ltd`.

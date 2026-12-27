@@ -39,6 +39,14 @@ def test_terms_match_next_to_punctuation(text: str) -> None:
     ] == ["ACME"]
 
 
+@pytest.mark.parametrize(
+    "text", ["_ACME_", "__ACME__", "___acme___", "_ACME and others_", "_with ACME_", "(_ACME_)"]
+)
+def test_a_term_between_the_marks_of_emphasis_is_found(text: str) -> None:
+    ((surface, _),) = _found(DictionaryDetector([Term("ACME", "ORG")]), text)
+    assert surface.upper() == "ACME"
+
+
 def test_longest_term_wins() -> None:
     detector = DictionaryDetector([Term("ACME", "ORG"), Term("ACME Corporation", "ORG")])
     assert _found(detector, "ACME Corporation and ACME") == [

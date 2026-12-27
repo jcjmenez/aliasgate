@@ -31,8 +31,8 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    written: a common word that is also a name, or a message role, written in lower case
    (`gracias rubio`, `tool` for `Ana Tool`); a word that is also one of the request's own
    identifiers (a tool name, a schema property name or `required` entry), written in lower case
-   (`canal` for `Ana Canal` with a property `canal`), a word the request already sends
-   unchanged in its schema; words shorter than `min_propagation_length`;
+   (`canal` for `Ana Canal` with a property `canal`, or `_canal` since slice 49), a word the request
+   already sends unchanged in its schema; words shorter than `min_propagation_length`;
    nicknames and diminutives (`Bob` for `Robert`); decomposed or full-width forms of a common
    word, which the leak audit does not catch either; the words of a detected name that is
    written in lower case; and the words of a name detected only with `+` between them
@@ -59,8 +59,13 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    its spaces, as Markdown, regular expressions and shells write it (`078\-05\-1120`,
    `ana.vidal\@example\.org`, `Ana\ María\ López`, slice 48). Still sent as written are other
    encodings (base64, quoted-printable, escapes that JSON does not define such as `\x41`,
-   `\U0001F600` or `\N{...}`), a dictionary term or an email address between the `_` of Markdown's
-   emphasis (`_Ana María López_`, `_ana.vidal@example.org_`; between `*` they are found), the part of
+   `\U0001F600` or `\N{...}`), a dictionary term with marks of emphasis between its words
+   (`**Ana** María López`; around it, they are read since slice 49), one inside an identifier
+   (`cliente_quintanova_id`), one that a `_` joins to a value of the rules when the request holds the
+   term nowhere else (`12345678Z_Ana María López.pdf`), the rest of a longer name or address of the
+   ML layer that a dictionary term or a secret cuts (`Quintanova Ruiz` with the term `Quintanova`,
+   `master_key: 4B Calle Mayor`; since slice 49 between marks too, `_Quintanova Ruiz_`,
+   `**Master key:** 4B Calle Mayor`), the part of
    an email address before a `%2B` in a URL query (`?to=ana.vidal%2Bcrm%40example.org`), a US phone
    number in parentheses right after a text shaped like a placeholder
    (`[EMAIL_1] (415) 555-2671`), the end of an IP address that a card number before it reaches into
@@ -103,8 +108,11 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    it is written under, in a text (`Password=…;`, `DB_PASSWORD=…`, `"password": "…"`,
    `Authorization: Token …`) or as the value of an object key (slice 43), the key read as
    written and decoded (`api%5Fkey`, `ｐａｓｓｗｏｒｄ`, slice 46); still sent as written are
-   a value separated from its name by Markdown's marks (`**Password:** …`, `**Password**: …`) or
-   written between backquotes (`` password: `…` ``),
+   a value in a table, in the cell after its name or under a column it names (`| Password | … |`), one
+   separated from its name by HTML's marks (`<b>Password:</b> …`; Markdown's are read since slice 49),
+   by a line break or by a note (`Password (admin): …`), one between backquotes that is letters only
+   (`` password: `postgres` ``), and of one that holds a space the words after the first, and the
+   first too when it is letters only (`` password: `correct horse 9` ``),
    an unquoted value of letters only (`DB_PASSWORD=postgres`) or a number after such a name, a
    value after a space (`--password value`, `the password is …`) or a YAML or INI passphrase
    without quotes, the part of an unquoted value after a `&`, a `,` or a bracket, a value that is

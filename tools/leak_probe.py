@@ -1201,6 +1201,62 @@ def _candidates() -> tuple[Candidate, ...]:
                 ),
             ),
         ),
+        Candidate(
+            "markdown-emphasis",
+            "a dictionary term, an email or an IPv6 address between the _ of Markdown's "
+            "emphasis, or next to a _ that is no part of it",
+            (
+                *_both("person", "Ana María López", "_Ana María López_", _PERSON),
+                Form("person-bold", "__Ana María López__", _PERSON),
+                Form("person-opens", "Ask _Ana María López or her team_ now.", _PERSON),
+                Form("person-closes", "_Ask Ana María López_ now.", _PERSON),
+                Form("person-fill-in", "Name: ______Ana María López______", _PERSON),
+                *_both(
+                    "organisation", "Logística Norte Sur S.L.", "_Logística Norte Sur S.L._", _ORG
+                ),
+                *_both("one-word", "Quintanova", "Ask _Quintanova_ now.", _QUINTANOVA),
+                *_both("email", _MAIL, f"_{_MAIL}_", _MAIL_READ),
+                Form("email-bold", f"__{_MAIL}__", _MAIL_READ),
+                Form("email-closes", f"_Write to {_MAIL}_", _MAIL_READ),
+                Form("email-file-name", f"{_MAIL}_2024.mbox", _MAIL_READ),
+                Form("emails-joined", f"quilezana@example.org_{_MAIL}", ("quilezana", *_MAIL_READ)),
+                *_both("ipv6", _IPV6, f"_{_IPV6}_", (_IPV6,)),
+                Form("person-stars", "**Ana María López**", _PERSON, control=True),
+                Form("email-stars", f"*{_MAIL}*", _MAIL_READ, control=True),
+            ),
+        ),
+        Candidate(
+            "secret-with-markdown-marks",
+            "a password or a key whose name or value has Markdown's marks of emphasis or code, or "
+            "after a name of two words (API key)",
+            (
+                *_both(
+                    "bold-colon-in", f"Password: {_PASSWORD}", f"**Password:** {_PASSWORD}", _PW
+                ),
+                Form("bold-colon-out", f"**Password**: {_PASSWORD}", _PW),
+                Form("italic", f"*Password*: {_PASSWORD}", _PW),
+                Form("italic-underscore", f"_Password:_ {_PASSWORD}", _PW),
+                Form("bold-words", f"**Database password:** {_PASSWORD}", _PW),
+                Form("name-in-code", f"`DB_PASSWORD`: {_PASSWORD}", _PW),
+                Form("value-in-code", f"password: `{_PASSWORD}`", _PW),
+                Form("both-in-code", f"- `password`: `{_PASSWORD}`", _PW),
+                Form("bold-and-code", f"- **Password:** `{_PASSWORD}`", _PW),
+                Form("code-with-symbols", f"**Password:** `{_SYMBOLS}`", _SYMBOLS_PW),
+                Form("assignment", f"**DB_PASSWORD**={_PASSWORD}", _PW),
+                Form("two-words", f"API key: {_PASSWORD}", _PW),
+                Form("two-words-bold", f"- **Secret key**: `{_PASSWORD}`", _PW),
+            ),
+        ),
+        Candidate(
+            "secret-in-a-markdown-table",
+            "a password in a Markdown table, in the cell after its name or under a column it names",
+            (
+                Form("control", f"Password: {_PASSWORD}", _PW, control=True),
+                Form("row", f"| User | ana |\n| Password | {_PASSWORD} |", _PW),
+                Form("row-in-code", f"| `password` | `{_PASSWORD}` |", _PW),
+                Form("column", f"| User | Password |\n|---|---|\n| ana | {_PASSWORD} |", _PW),
+            ),
+        ),
     )
 
 
@@ -1231,6 +1287,10 @@ _PW = ("zq7vpx3lm9kd",)
 # What a password cut at its first character outside an email address's local part leaves.
 _PW8 = ("zq7vpx3l",)
 _BEARER = _PASSWORD + "Ab1x" * 3
+# A generated password: what an unquoted value stops at stands between its letters.
+_SYMBOLS = "G7#kPz" + "&2m,Qx" + "(9Tw"
+_SYMBOLS_PW = (_SYMBOLS.casefold(), "2m,qx", "9tw")
+_IPV6 = "2001:db8::8a2e:370:7334"
 _API = "https://api.example.com/v1"
 
 

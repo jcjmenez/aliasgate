@@ -7,7 +7,8 @@ import itertools
 import re
 import string
 import sys
-from collections.abc import Callable, Collection, Iterator, Sequence
+from bisect import bisect_right
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -24,6 +25,7 @@ from aliasgate.detectors.checksums import (
     us_ssn_plausible,
 )
 from aliasgate.escapes import decode
+from aliasgate.terms import WORD_END, WORD_START
 from aliasgate.types import (
     CREDIT_CARD,
     EMAIL,
@@ -206,18 +208,23 @@ _PLUS_SPACE: Final = re.compile(r"(?<=[A-Za-z0-9])\+(?=[A-Za-z0-9])")
 # with a plus sign: sums such as 612+345+678 would often read as national phone numbers.
 _PLUS_DIGIT_SPACE: Final = re.compile(r"(?<=[0-9])\+(?=[0-9])")
 
+# An email address, letters of any script. An apostrophe only between two other characters, so
+# that quotes around an address stay outside it. No domain holds a `_`, so one ends the address
+# (slice 49).
+_ADDRESS: Final = (
+    rf"(?:[\w.%+-]|[{_MARKS}])+(?:'(?:[\w.%+-]|[{_MARKS}])+)*"
+    rf"@(?:[^\W_]|[{_MARKS}]|-)+(?:\.(?:[^\W_]|[{_MARKS}]|-)+)+"
+    rf"(?!-)(?![^\W_])(?![{_MARKS}])"
+)
+# An address that starts at the `_` that ends another.
+_NEXT_ADDRESS: Final = re.compile(rf"(?=_){_ADDRESS}")
+
 _RULES: Final[tuple[_Rule, ...]] = (
     _Rule(
         EMAIL,
-        re.compile(
-            # Letters of any script. An apostrophe only between two other characters, so that
-            # quotes around an address stay outside it; (?<!\w') keeps the scan from starting
-            # again after every apostrophe, which would make it quadratic.
-            rf"(?<![\w.%+-])(?<![{_MARKS}])(?<!\w')"
-            rf"(?:[\w.%+-]|[{_MARKS}])+(?:'(?:[\w.%+-]|[{_MARKS}])+)*"
-            rf"@(?:[^\W_]|[{_MARKS}]|-)+(?:\.(?:[^\W_]|[{_MARKS}]|-)+)+"
-            rf"(?![\w-])(?![{_MARKS}])"
-        ),
+        # (?<!\w') keeps the scan from starting again after every apostrophe, which would make it
+        # quadratic.
+        re.compile(rf"(?<![\w.%+-])(?<![{_MARKS}])(?<!\w'){_ADDRESS}"),
         1.0,
     ),
     _Rule(
@@ -293,8 +300,8 @@ _RULES: Final[tuple[_Rule, ...]] = (
     _Rule(
         IP_ADDRESS,
         re.compile(
-            r"(?<![\w:])(?:[0-9A-Fa-f]{0,4}:){2,8}"
-            r"(?:(?:\d{1,3}\.){3}\d{1,3}|[0-9A-Fa-f]{1,4})?(?![\w:])(?!\.\d)"
+            rf"(?<!:){WORD_START}(?:[0-9A-Fa-f]{{0,4}}:){{2,8}}"
+            rf"(?:(?:\d{{1,3}}\.){{3}}\d{{1,3}}|[0-9A-Fa-f]{{1,4}})?(?!:){WORD_END}(?!\.\d)"
         ),
         0.9,
         _ipv6_valid,
@@ -475,6 +482,27 @@ def _scan(rule: _Rule, text: str) -> Iterator[tuple[int, int]]:
             position = start + 1
 
 
+def _scan_addresses(rule: _Rule, text: str, plain: str) -> Iterator[tuple[int, int]]:
+    """Yield every email address of a text, `plain` being the text without its marks
+    (`_without_marks`): each without the `_` that open an emphasis before it, and also those that
+    start at the `_` that ends another (`a@example.org_b@example.org`), where the rule, which reads
+    a `_` as a character of an address, would start none (slice 49)."""
+    position = 0
+    while (match := rule.pattern.search(text, position)) is not None:
+        start, position = match.span()
+        opened = start
+        while plain[opened] == " ":
+            opened += 1
+        # A mark that closes before the address ends is a character of it (`_a_b_@example.org`).
+        marked = text[opened] != "@" and plain[opened:position] == text[opened:position]
+        yield opened if marked else start, position
+        while (match := _NEXT_ADDRESS.match(text, position)) is not None:
+            start, position = match.span()
+            while text[start] == "_" and text[start + 1] != "@":
+                start += 1
+            yield start, position
+
+
 def _accepted_length(rule: _Rule, candidate: str) -> int | None:
     if rule.validate is None:
         return len(candidate)
@@ -571,12 +599,79 @@ def _parsed_password_end(text: str, start: int, limit: int) -> int:
     return parsed if parsed > start else text.find("@", cut.start(), limit)
 
 
+# A run of one of Markdown's marks of emphasis or code, or a line break.
+_MARK_RUN: Final = re.compile(r"\*+|_+|`+|\n")
+# Emphasis is one mark, two or three (both kinds at once).
+_LONGEST_MARK: Final = 3
+# Right after these a `*` or a `_` is a character of the value (`Password=*a1*;`) or masks it.
+_SEPARATORS: Final = ("=", ":")
+
+
+def _without_marks(text: str) -> tuple[str, Mapping[int, int]]:
+    """The text with Markdown's marks of emphasis and code written as spaces, one character for
+    one, which keeps the offsets; and the end of what each pair of backquotes holds, by its start
+    (slice 49).
+
+    A mark is a run of one to three `*`, `_` or backquotes that opens and closes on one line. One
+    opens before anything but whitespace, not after a letter or a digit nor, but for backquotes,
+    right after a separator; one closes the last same run left open, after anything but
+    whitespace and not before a letter or a digit. The marks between two backquotes are
+    characters. Linear: one pass over the runs, where each pair is recorded and dropped once."""
+    pairs: list[tuple[re.Match[str], re.Match[str]]] = []
+    opened: dict[str, re.Match[str]] = {}
+    code: dict[int, int] = {}
+    for run in _MARK_RUN.finditer(text):
+        mark = run.group()
+        if mark == "\n":
+            opened.clear()
+            continue
+        if len(mark) > _LONGEST_MARK:
+            continue
+        before = text[max(0, run.start() - 1) : run.start()]
+        after = text[run.end() : run.end() + 1]
+        first = opened.get(mark)
+        if first is not None and not before.isspace() and not after.isalnum():
+            if mark[0] == "`":
+                while pairs and pairs[-1][1].start() > first.start():
+                    pairs.pop()
+                opened = {key: one for key, one in opened.items() if one.start() < first.start()}
+                code[first.end()] = run.start()
+            else:
+                del opened[mark]
+            pairs.append((first, run))
+        elif not (
+            before.isalnum()
+            or after == ""
+            or after.isspace()
+            or (mark[0] != "`" and before in _SEPARATORS)
+        ):
+            opened[mark] = run
+    if not pairs:
+        return text, code
+    pieces: list[str] = []
+    position = 0
+    for start, end in sorted(run.span() for pair in pairs for run in pair):
+        pieces += (text[position:start], " " * (end - start))
+        position = end
+    return "".join((*pieces, text[position:])), code
+
+
 # A field of a text (slice 43): a name, not preceded by a name's character, with up to two `-`
 # before it for a command option; the quote that closes a quoted name; `=` or `:`, with spaces
 # or tabs around it. The value starts at the end of the match.
-_FIELD: Final = re.compile(
-    r"(?<![A-Za-z0-9_.-])-{0,2}([A-Za-z_][A-Za-z0-9_.-]*)[\"']?[ \t]*[=:][ \t]*"
-)
+_NAME: Final = r"[A-Za-z_][A-Za-z0-9_.-]*"
+_KEY_IN_TWO_WORDS: Final = r"(?i:api|access|secret|private|signing|encryption|master)[ \t]+(?i:key)"
+
+
+def _field(name: str) -> re.Pattern[str]:
+    return re.compile(rf"(?<![A-Za-z0-9_.-])-{{0,2}}({name})[\"']?[ \t]*[=:][ \t]*")
+
+
+_FIELD: Final = _field(_NAME)
+# The same with the names of a key in two words (`API key: …`), which only the second reading of
+# the fields takes, so that they hide no field from the first (slice 49).
+_FIELD_IN_WORDS: Final = _field(f"{_KEY_IN_TWO_WORDS}|{_NAME}")
+_KEY_FIELD: Final = _field(_KEY_IN_TWO_WORDS)
 # An XML start tag (slice 45): its qualified name (group 1), with an optional namespace prefix,
 # its local name (group 2) and its attributes (group 3). Group 4 is the `/` of an empty element.
 _XML_START: Final = re.compile(
@@ -609,9 +704,12 @@ _LETTERS_CREDENTIAL: Final = re.compile(r"[A-Za-z]{16,}")
 # Where an unquoted value ends, and what ends a sentence after it.
 _UNQUOTED_END: Final = re.compile(r"[\s;&\"'<>,`()\[\]{}]")
 _SENTENCE_END: Final = ".,:;"
+_WHITESPACE: Final = re.compile(r"\s")
 # An unquoted value that reads as code, data or prose: letters, `_`, `-` and `.` only, or a
 # number; and a name that is called or indexed.
 _CODE_LIKE: Final = re.compile(r"[A-Za-z_.-]+|[-+]?[0-9]+(?:\.[0-9]+)?")
+# Letters of any script, `_`, `-` and `.` only (`_word_of_letters`).
+_WORD_OF_LETTERS: Final = re.compile(r"(?:[^\W\d]|[.-])+")
 _CALLED: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*")
 # What stands for a value rather than being one: one character repeated, `<name>` pieces, a
 # template or shell variable, a format field, a null or a boolean. An elided value (an ellipsis,
@@ -788,6 +886,33 @@ def _unquoted_value(text: str, start: int, stop: int, name: str) -> tuple[int, i
     return None
 
 
+def _word_of_letters(text: str, start: int, end: int) -> bool:
+    """Whether a value is a word of letters that ASCII does not write, such as `Contraseña`: the
+    credentials of letters after an Authorization name are ASCII."""
+    return (
+        _WORD_OF_LETTERS.fullmatch(text, start, end) is not None and not text[start:end].isascii()
+    )
+
+
+def _unmarked_value(
+    text: str, plain: str, start: int, stop: int, name: str
+) -> tuple[int, int] | None:
+    """An unquoted value (`_unquoted_value`), and when Markdown's marks stand around it and none
+    inside, the value inside them, unless that one alone would not count (`**postgres**`); `plain`
+    is the text without its marks (slice 49)."""
+    value = _unquoted_value(text, start, stop, name)
+    if value is None:
+        return None
+    first, last = value
+    while first < last and plain[first] == " ":
+        first += 1
+    while last > first and plain[last - 1] == " ":
+        last -= 1
+    if (first, last) == value or plain[first:last] != text[first:last]:
+        return value
+    return _unquoted_value(text, first, last, name) or value
+
+
 def _braced_value(text: str, start: int, close: int, name: str) -> tuple[int, int] | None:
     """The value between an opening brace before `start` and the closing brace at `close`: an
     ODBC value when `;`, a line break or the end follows; otherwise, as in a connection string
@@ -803,23 +928,54 @@ def _braced_value(text: str, start: int, close: int, name: str) -> tuple[int, in
     return _unquoted_value(text, start, close, name)
 
 
-def _scan_named_secrets(text: str) -> Iterator[tuple[int, int]]:
+def _scan_named_secrets(
+    text: str, plain: str, code: Mapping[int, int]
+) -> Iterator[tuple[int, int]]:
     """Yield the value of each field of the text whose name names a secret, and of each XML
-    element so named (slice 43).
+    element so named (slice 43); `plain` and `code` are what `_without_marks` gives for the text.
+
+    The fields are read as written, and again without Markdown's marks and with the names of a
+    key in two words. The second reading only adds the values that lie in none of the first, so
+    nothing the first finds is lost (slice 49)."""
+    values = sorted(_scan_fields(text, plain))
+    yield from values
+    yield from _scan_xml_secrets(text)
+    if plain == text and _KEY_FIELD.search(text) is None:
+        return
+    starts = [start for start, _ in values]
+    ends = list(itertools.accumulate((end for _, end in values), max))
+    for start, end in _scan_fields(text, plain, code):
+        index = bisect_right(starts, start) - 1
+        if index < 0 or ends[index] < end:
+            yield start, end
+
+
+def _scan_fields(
+    text: str, plain: str, code: Mapping[int, int] | None = None
+) -> Iterator[tuple[int, int]]:
+    """Yield the value of each field of the text whose name names a secret (slice 43), read as
+    written or, with `code`, without its marks and with the names of a key in two words; `plain`
+    and `code` are what `_without_marks` gives for the text (slice 49).
 
     A value is quoted, braced (an ODBC value on one line), or unquoted; a quote or a brace that
     is never closed is read as unquoted after it. An unquoted value that reads as code, data or
-    prose is skipped. After an Authorization name the scheme word is skipped. Linear: the search
-    goes on after each value and each unquoted run, so each character is in one run; a closing
-    brace and the last opening brace before it are found once, and for each closing brace only
-    two braced values are read: that of the field that found it and that of the last opening
-    brace.
+    prose is skipped, and one between Markdown's marks is the value inside them
+    (`_unmarked_value`). Without the marks, one that starts where a pair of backquotes does, and
+    holds no whitespace, runs to the end of the pair, and a word of letters of any script is
+    prose (`**Password:** Contraseña de acceso`) or a name. A value between quotes or braces
+    counts as written. After an Authorization name the scheme word is skipped.
+
+    Linear: the search goes on after each value and each unquoted run, so each character is in
+    one run; a closing brace and the last opening brace before it are found once, and for each
+    closing brace only two braced values are read: that of the field that found it and that of
+    the last opening brace.
     """
+    read, field = (text, _FIELD) if code is None else (plain, _FIELD_IN_WORDS)
     position = 0
     close = -1  # the last closing brace found, or len(text) when none is left
     newline = -1  # the last line break before `close`, after the field that found it
     opening = -1  # the last opening brace before `close`, after the field that found it
-    while (match := _FIELD.search(text, position)) is not None:
+    while (match := field.search(read, position)) is not None:
         position = match.end()
         name = match.group(1)
         if not names_secret(name):
@@ -856,23 +1012,32 @@ def _scan_named_secrets(text: str) -> Iterator[tuple[int, int]]:
                     yield value
                     position = max(position, value[1])
                 continue
-        run_end = _UNQUOTED_END.search(text, start)
+        held = code.get(start) if code is not None else None
+        if held is not None and _WHITESPACE.search(text, start, held) is None:
+            position = held
+            value = _unquoted_value(text, start, held, name)
+            if value is not None and not _word_of_letters(text, *value):
+                yield start, held
+            continue
+        run_end = _UNQUOTED_END.search(read, start)
         stop = run_end.start() if run_end is not None else len(text)
         position = max(position, stop)
-        if authorization and (scheme := _SCHEME.match(text, start)) is not None:
-            after = _UNQUOTED_END.search(text, scheme.end())
+        if authorization and (scheme := _SCHEME.match(read, start)) is not None:
+            after = _UNQUOTED_END.search(read, scheme.end())
             credentials_end = after.start() if after is not None else len(text)
             position = max(position, credentials_end)
             values = _credential_word(text, scheme, name)
-            if (value := _unquoted_value(text, scheme.end(), credentials_end, name)) is not None:
+            value = _unmarked_value(read, plain, scheme.end(), credentials_end, name)
+            if value is not None:
                 values.append(value)
         called = text[stop : stop + 1] in ("(", "[") and _CALLED.fullmatch(text, start, stop)
         if not values and not called:
-            value = _unquoted_value(text, start, stop, name)
+            value = _unmarked_value(read, plain, start, stop, name)
             values = [] if value is None else [value]
+        if code is not None:
+            values = [value for value in values if not _word_of_letters(text, *value)]
         yield from values
         position = max([position, *(end for _, end in values)])
-    yield from _scan_xml_secrets(text)
 
 
 def _scan_xml_secrets(text: str) -> Iterator[tuple[int, int]]:
@@ -1067,11 +1232,14 @@ class RuleDetector:
             readings.append(plus)
             if separated != text:
                 readings.append(_PLUS_SPACE.sub(" ", separated))
+        plain, code = _without_marks(text)
         spans = [
             Span(start, end, rule.entity_type, rule.score, _SOURCE, PRIORITY_RULE)
             for rule in self._rules
-            for start, end in _read(
-                rule, readings if rule.entity_type in _NUMBER_TYPES else (text,)
+            for start, end in (
+                _scan_addresses(rule, text, plain)
+                if rule.entity_type == EMAIL
+                else _read(rule, readings if rule.entity_type in _NUMBER_TYPES else (text,))
             )
         ]
         if self._secrets:
@@ -1098,7 +1266,7 @@ class RuleDetector:
             spans.extend(
                 Span(start, end, SECRET, _SECRET_SCORE, _SOURCE, PRIORITY_RULE)
                 for start, end in itertools.chain(
-                    _scan_pem(text), passwords, _scan_named_secrets(text)
+                    _scan_pem(text), passwords, _scan_named_secrets(text, plain, code)
                 )
             )
             # Read under each reading of the key that names a secret: two readings may name

@@ -1,10 +1,19 @@
+import re
+
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
 from aliasgate.forms import folded
 from aliasgate.invisible import visible
-from aliasgate.terms import TERM_END, TERM_START, build_term_pattern
+from aliasgate.terms import (
+    TERM_END,
+    TERM_START,
+    WORD_END,
+    WORD_START,
+    build_term_pattern,
+    term_body,
+)
 from test_forms import DIGIT_FORMS, MATH_BOLD, digits_in, ligatures, mathematical
 
 
@@ -13,7 +22,9 @@ def test_pattern_matches_case_and_whitespace_variants(text: str) -> None:
     assert build_term_pattern("Juan Pérez").fullmatch(text) is not None
 
 
-@pytest.mark.parametrize("text", ["xJuan Pérez", "Juan Pérezx", "Juan Pérez2", "_Juan Pérez"])
+@pytest.mark.parametrize(
+    "text", ["xJuan Pérez", "Juan Pérezx", "Juan Pérez2", "x_Juan Pérez", "Juan Pérez_x"]
+)
 def test_pattern_does_not_match_inside_a_longer_word(text: str) -> None:
     assert build_term_pattern("Juan Pérez").search(text) is None
 
@@ -121,9 +132,49 @@ def test_the_boundary_applies_to_every_term_and_keeps_inner_apostrophes() -> Non
 
 def test_the_shared_boundaries_are_the_ones_build_term_pattern_uses() -> None:
     pattern = build_term_pattern("Don")
-    assert pattern.pattern == f"{TERM_START}(?:Don){TERM_END}"
-    assert TERM_START == r"(?<!\w)"
-    assert TERM_END == "(?!\\w|['\u2019]t(?!\\w))"
+    assert pattern.pattern == f"(?=D){TERM_START}(?:Don){TERM_END}"
+    assert TERM_START == WORD_START
+    assert WORD_START == r"(?<![^\W_])(?<![^\W_]_)(?<![^\W_]__)(?<![^\W_]___)"
+    assert WORD_END == r"(?!_{0,3}[^\W_])"
+    assert TERM_END == WORD_END + "(?!['\u2019]t(?!\\w))"
+
+
+# The marks of Markdown's emphasis (slice 49) -------------------------------------------------
+
+
+@pytest.mark.parametrize("count", range(1, 7))
+def test_a_run_of_underscores_at_the_edge_of_a_word_bounds_a_term(count: int) -> None:
+    marks = "_" * count
+    pattern = build_term_pattern("Juan Pérez")
+    for text in (f"{marks}Juan Pérez{marks}", f"a {marks}Juan Pérez b", f"a Juan Pérez{marks}, b"):
+        match = pattern.search(text)
+        assert match is not None
+        assert match.group() == "Juan Pérez"
+
+
+@pytest.mark.parametrize("count", [1, 2, 3])
+@pytest.mark.parametrize("char", ["x", "7", "é"])
+def test_an_underscore_inside_an_identifier_bounds_no_term(char: str, count: int) -> None:
+    marks = "_" * count
+    pattern = build_term_pattern("Quintanova")
+    assert pattern.search(f"{char}{marks}quintanova") is None
+    assert pattern.search(f"quintanova{marks}{char}") is None
+    assert pattern.search(f"_{char}{marks}quintanova_") is None
+
+
+def test_a_line_to_fill_in_bounds_a_term_whatever_is_on_its_other_side() -> None:
+    assert build_term_pattern("Ana").search("Name____Ana____Date") is not None
+
+
+@given(
+    _SURFACES.filter(lambda s: folded(visible(s)).strip() != ""),
+    st.lists(st.sampled_from(["_", " ", "a", "-", "\u2011", "'t", "{}", "+"]), max_size=8),
+)
+def test_the_first_character_check_changes_no_match(surface: str, pieces: list[str]) -> None:
+    text = "".join(surface if piece == "{}" else piece for piece in pieces)
+    plain = re.compile(f"{TERM_START}(?:{term_body(surface)}){TERM_END}", re.IGNORECASE)
+    pattern = build_term_pattern(surface)
+    assert [m.span() for m in pattern.finditer(text)] == [m.span() for m in plain.finditer(text)]
 
 
 # Hyphens and dashes (slice 30) ---------------------------------------------------------------
