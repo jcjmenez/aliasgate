@@ -62,20 +62,16 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    `\U0001F600` or `\N{...}`), a dictionary term with marks of emphasis between its words
    (`**Ana** María López`; around it, they are read since slice 49), one inside an identifier
    (`cliente_quintanova_id`), one that a `_` joins to a value of the rules when the request holds the
-   term nowhere else (`12345678Z_Ana María López.pdf`), the rest of a longer name or address of the
-   ML layer that a dictionary term or a secret cuts (`Quintanova Ruiz` with the term `Quintanova`,
-   `master_key: 4B Calle Mayor`; since slice 49 between marks too, `_Quintanova Ruiz_`,
-   `**Master key:** 4B Calle Mayor`), the part of
-   an email address before a `%2B` in a URL query (`?to=ana.vidal%2Bcrm%40example.org`), a US phone
-   number in parentheses right after a text shaped like a placeholder
-   (`[EMAIL_1] (415) 555-2671`), the end of an IP address that a card number before it reaches into
-   (`4111 1111 1111 1111 192.0.2.44`), a named reference written without its `;`, a phone number written with `+` for
+   term nowhere else (`12345678Z_Ana María López.pdf`), the rest of a value known from another text
+   that an address cuts, where a `_` makes the value no whole word (`Zq7v:Px3L_x@example.org` or
+   `12345678Z_Zq7v:Px3L.x@example.org` with the password `Zq7v:Px3L`; `Zq7v:Px3L.x@example.org` is
+   replaced whole since slice 50), the part of
+   an email address before a `%2B` in a URL query (`?to=ana.vidal%2Bcrm%40example.org`), a named reference written without its `;`, a phone number written with `+` for
    its spaces outside a URL query, a form body or a percent-encoded text that does not start with
    a plus sign, national or after an exit code (`tel=612+345+678`, `tel=0034+612+345+678`), a US
    SSN written so in a text that names no keyword and not under a key that names one
    (`Datos: 078+05+1120`), the part of an email before a dash inside it
-   (`ana–lopez@example.org`; a hyphen is read), the rest of a card or a phone number that a
-   dictionary term with digits cuts (`Lote 4111` in `Lote 4111 1111 1111 1111`), an IBAN with a
+   (`ana–lopez@example.org`; a hyphen is read), an IBAN with a
    letter or a digit glued before it (`IBANES91…`, or a second IBAN glued to a first), the rest
    of a value that an IBAN of a country outside the SWIFT IBAN Registry takes the start of, about
    one time in 97, since only the registry gives a country's length (`ZZ…` followed by a word that
@@ -188,7 +184,9 @@ These are known and not fully solved. A deployment must accept or mitigate each 
    address or a key glued to it absorbed, and a span inside it that was replaced before
    (`ana@example.org.4111 1111 1111 1111, then 5500 0000 0000 0004` gives
    `[EMAIL_1], then [CREDIT_CARD_2]`, and `…, then bob@example.org` gives `[EMAIL_1], then
-   [EMAIL_3]`, for the reading `ana@example.org.4111`). So does what is found in a value
+   [EMAIL_3]`, for the reading `ana@example.org.4111`). So do the values joined into one because one cut
+   the other (`Quintanova Ruiz, then Globex` gives `[PERSON_1], then [ORG_2]`, and
+   `Lote 4111 1111 1111 1111` gives `[PROJECT_2]`, slice 50). So does what is found in a value
    written with backslashes, read with them (`_ortiz@example.org` in `vidal\_ortiz@example.org`) and as
    written (slice 48).
 8. **Unresolved or altered placeholders.** A model may invent `[PERSON_9]` or mangle a

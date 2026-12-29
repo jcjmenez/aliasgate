@@ -1,4 +1,5 @@
 import re
+import time
 
 import pytest
 from hypothesis import given
@@ -483,3 +484,52 @@ def test_entries_that_differ_only_in_digits_of_another_script_with_two_types_rai
     with pytest.raises(ValueError, match="1 and 2") as excinfo:
         DictionaryDetector([Term("Planta 4", "ORG"), Term(written, "PROJECT")])
     assert "planta" not in str(excinfo.value).lower()
+
+
+# Terms that cross (slice 50) --------------------------------------------------------------
+
+
+def _crossing(detector: DictionaryDetector, text: str) -> list[tuple[str, str]]:
+    return [
+        (text[span.start : span.end], span.entity_type) for span in detector.detect_crossing(text)
+    ]
+
+
+def test_terms_that_cross_are_reported_apart() -> None:
+    detector = DictionaryDetector(
+        [
+            Term("Ana Mar\u00eda", "PERSON"),
+            Term("Mar\u00eda L\u00f3pez", "PERSON", aliases=("Mar\u00eda",)),
+            Term("L\u00f3pez Vidal Asesores", "ORG"),
+        ]
+    )
+    text = "Ana Mar\u00eda L\u00f3pez Vidal Asesores"
+    # `detect` goes on after each match, as it always did.
+    assert _found(detector, text) == [
+        ("Ana Mar\u00eda", "PERSON"),
+        ("L\u00f3pez Vidal Asesores", "ORG"),
+    ]
+    (crossing,) = detector.detect_crossing(text)
+    assert crossing == Span(4, 15, "PERSON", 1.0, "dictionary", PRIORITY_DICTIONARY, "dictionary:2")
+
+
+def test_a_term_that_crosses_itself_is_reported_each_time() -> None:
+    detector = DictionaryDetector([Term("Norte y Norte", "ORG")])
+    text = "Norte y Norte y Norte y Norte"
+    assert [(span.start, span.end) for span in detector.detect(text)] == [(0, 13), (16, 29)]
+    assert [(span.start, span.end) for span in detector.detect_crossing(text)] == [(8, 21)]
+
+
+def test_a_term_inside_another_crosses_nothing() -> None:
+    detector = DictionaryDetector(
+        [Term("Norte Sur Este", "ORG"), Term("Sur", "ORG"), Term("Sur Este", "ORG")]
+    )
+    assert _crossing(detector, "Norte Sur Este y Sur Este") == []
+    assert DictionaryDetector([]).detect_crossing("Norte Sur Este") == []
+
+
+def test_terms_that_cross_are_found_in_linear_time() -> None:
+    detector = DictionaryDetector([Term("norte sur", "ORG"), Term("sur norte", "ORG")])
+    started = time.perf_counter()
+    assert len(detector.detect_crossing("norte sur " * 20_000)) == 19_999
+    assert time.perf_counter() - started < 5.0

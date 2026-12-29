@@ -1,6 +1,7 @@
 """Pseudonymisation engine (architecture §4) and placeholder restoration (§5.3)."""
 
 import dataclasses
+import functools
 import itertools
 import json
 import re
@@ -15,11 +16,20 @@ from typing import Final
 from aliasgate.common_words import COMMON_WORDS, ROLE_WORDS
 from aliasgate.detectors.literal import LiteralDetector
 from aliasgate.escapes import Decoded, decode, decodings
+from aliasgate.forms import folded
+from aliasgate.invisible import visible
 from aliasgate.mapping import Entity, Mapping, normalize_key
-from aliasgate.names import is_person, name_parts, name_words
-from aliasgate.orgs import OrgWord, OrgWordKind, bare_name, org_words
+from aliasgate.names import (
+    PARTICLES,
+    TITLES,
+    is_person,
+    name_parts,
+    name_words,
+    unpunctuated,
+)
+from aliasgate.orgs import CONNECTORS, LEGAL_FORMS, OrgWord, OrgWordKind, bare_name, org_words
 from aliasgate.placeholders import TOLERANT, parse_match
-from aliasgate.resolve import absorb_overlaps, merge_overlaps, resolve_overlaps
+from aliasgate.resolve import absorb_overlaps, join_cut, merge_overlaps, resolve_overlaps
 from aliasgate.terms import build_term_pattern, starts_upper
 from aliasgate.types import (
     CREDIT_CARD,
@@ -35,6 +45,7 @@ from aliasgate.types import (
     SECRET,
     TAX_ID,
     URL,
+    CrossingDetector,
     Detector,
     KeyedDetector,
     Span,
@@ -54,8 +65,10 @@ _UNDERSCORE_PASSES: Final = 8
 # found it ("propagation" for propagated ones).
 type _Occurrence = tuple[Span, Entity]
 type _Family = tuple[str, int]  # the type and number that an entity and its variants share
-# The resolved spans of a text, and those that become entities without an occurrence (step 1).
-type _Detected = tuple[list[Span], list[Span]]
+# The runs of letters and digits of a text, and the letters that a search ignoring case takes for
+# an `i` and case folding does not.
+_WORD: Final = re.compile(r"[^\W_]+")
+_DOTTED_I: Final = str.maketrans({"\u0130": "i", "\u0131": "i"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,12 +95,33 @@ class PseudonymizedBatch:
 
 @dataclass(frozen=True, slots=True)
 class _Reading:
-    """What steps 1 to 3 give for one reading of a batch, in its own coordinates."""
+    """What steps 1 to 3 give for one reading of a batch, in its own coordinates, or for the union
+    of some."""
 
     mapping: Mapping
-    created: list[tuple[Entity, ...]]  # the entities that the walk of each text created, in order
-    detected: list[_Detected]
+    # The entities that each text gives, in order: those that its walk created and, of a union, the
+    # values built later that need this text and none after it.
+    created: list[tuple[Entity, ...]]
     occurrences: list[list[_Occurrence]]
+
+
+@dataclass(frozen=True, slots=True)
+class _Detected:
+    """The resolved spans of a text, those that become entities without an occurrence (step 1), and
+    the resolved ones that no detector gave: they join values that none of them covers."""
+
+    spans: list[Span]
+    inside: list[Span]
+    built: frozenset[Span] = frozenset()
+
+
+@dataclass(frozen=True, slots=True)
+class _Detection:
+    """What step 1 finds in one text: as the overlaps are resolved, and with each value that this
+    would send in part joined with what cuts it, or None when it cuts none (architecture §3.3)."""
+
+    resolved: _Detected
+    joined: _Detected | None
 
 
 class DetectionError(Exception):
@@ -113,6 +147,11 @@ class _Occupied:
         self._ranges.insert(index, (start, end))
         self._starts.insert(index, start)
         return True
+
+    def holds(self, start: int, end: int) -> bool:
+        """Whether one recorded range covers the range."""
+        index = bisect_right(self._starts, start)
+        return index > 0 and self._ranges[index - 1][1] >= end
 
 
 # No text is stored under a key.
@@ -147,7 +186,9 @@ class Pseudonymizer:
     references decoded; a value found in either form is replaced in the text as written and gets
     the decoded surface, a URL excepted (architecture §4.6). A batch that holds a backslash before
     punctuation or a space is read twice, as it is and without them, and every value of either
-    reading is replaced (architecture §4.7). A text stored under a key is also
+    reading is replaced (architecture §4.7). So is one where a value cuts another, which is read
+    again with the two joined into one value, and a value known from another text that an
+    occurrence cuts is joined with it (architecture §4.8). A text stored under a key is also
     read with that key by the detectors that implement `KeyedDetector` (architecture §4.1).
     """
 
@@ -260,74 +301,82 @@ class Pseudonymizer:
             texts: tuple[str, ...],
             text_keys: abc.Mapping[int, str],
             allow_keys: frozenset[str],
-            known: abc.Mapping[int, _Detected],
-        ) -> _Reading:
-            return self._read(
-                texts,
-                text_keys,
-                allow_keys,
-                known,
-                label_indexes,
-                dropped,
-                identifier_keys,
-                seconds,
-            )
+            known: abc.Mapping[int, _Detection],
+        ) -> tuple[list[_Detection], list[_Reading]]:
+            """What is detected in the texts, `known` in those already read, and the readings:
+            the texts as the overlaps are resolved and, when that cuts a value, again with the
+            values it cuts joined."""
+            # The decoded form of each text that holds escapes or encodings, None for the others,
+            # which are processed exactly as before (architecture §4.6).
+            forms = [_decoded_or_none(text) for text in texts]
+            detections = [
+                known[index]
+                if index in known
+                else self._detect(
+                    text,
+                    forms[index],
+                    self._detectors if index in label_indexes else self.detectors,
+                    seconds,
+                    dropped,
+                    allow_keys,
+                    text_keys.get(index),
+                )
+                for index, text in enumerate(texts)
+            ]
+            versions = [[found.resolved for found in detections]]
+            if any(found.joined is not None for found in detections):
+                versions.append([found.joined or found.resolved for found in detections])
+            return detections, [
+                self._read(texts, forms, detected, allow_keys, identifier_keys)
+                for detected in versions
+            ]
 
-        written = read(batch, keys, self._allow_keys, {})
+        detections, (reading, *joined) = read(batch, keys, self._allow_keys, {})
         forms = [_unescaped_or_none(text) for text in batch]
         plain_keys = {index: _without_backslashes(key) for index, key in keys.items()}
-        if not any(forms) and plain_keys == dict(keys):
-            return written.mapping, written.occurrences, seconds
-        # The batch as it would be without its backslashes (architecture §4.7). A text that is the
-        # same there keeps what was detected in it.
-        plain = read(
-            tuple(
-                text if form is None else form.text for text, form in zip(batch, forms, strict=True)
-            ),
-            plain_keys,
-            self._plain_allow_keys,
-            {
-                index: detected
-                for index, detected in enumerate(written.detected)
-                if forms[index] is None and plain_keys.get(index) == keys.get(index)
-            },
-        )
-        mapping, occurrences = _unite(batch, forms, written, plain)
+        plain_joined: list[_Reading] = []
+        if any(forms) or plain_keys != dict(keys):
+            # The batch as it would be without its backslashes (architecture §4.7). A text that is
+            # the same there keeps what was detected in it.
+            _, (plain, *plain_joined) = read(
+                tuple(
+                    text if form is None else form.text
+                    for text, form in zip(batch, forms, strict=True)
+                ),
+                plain_keys,
+                self._plain_allow_keys,
+                {
+                    index: detection
+                    for index, detection in enumerate(detections)
+                    if forms[index] is None and plain_keys.get(index) == keys.get(index)
+                },
+            )
+            reading = _unite(batch, forms, [reading], [plain])
+            if self._propagate:
+                self._search_again(reading.mapping, batch, reading.occurrences)
+        # That is the result when no value cuts another. What follows only adds to it (§4.8).
+        changed = bool(joined or plain_joined)
+        if changed:
+            reading = _unite(batch, forms, [reading, *joined], plain_joined, linked=True)
         if self._propagate:
-            self._search_again(mapping, batch, occurrences)
-        return mapping, occurrences, seconds
+            changed = _join_known(reading, batch, self._min_propagation_length) or changed
+            if changed:
+                self._search_again(reading.mapping, batch, reading.occurrences, joined=True)
+        if changed:
+            reading = _in_order(reading)
+        return reading.mapping, reading.occurrences, seconds
 
     def _read(
         self,
         batch: tuple[str, ...],
-        keys: abc.Mapping[int, str],
+        decoded: Sequence[Decoded | None],
+        detected: Sequence[_Detected],
         allow_keys: frozenset[str],
-        known: abc.Mapping[int, _Detected],
-        labels: frozenset[int],
-        dropped: frozenset[str],
         identifier_keys: frozenset[str],
-        seconds: dict[str, float],
     ) -> _Reading:
-        """Steps 1 to 3 on one reading of the batch; `known` holds the texts already detected."""
-        # The decoded form of each text that holds escapes or encodings, None for the others,
-        # which are processed exactly as before (architecture §4.6).
-        forms = [_decoded_or_none(text) for text in batch]
-        escaped = [form is not None for form in forms]
-        detected = [
-            known[index]
-            if index in known
-            else self._detect(
-                text,
-                forms[index],
-                self._detectors if index in labels else self.detectors,
-                seconds,
-                dropped,
-                allow_keys,
-                keys.get(index),
-            )
-            for index, text in enumerate(batch)
-        ]
-        resolved = [spans for spans, _ in detected]
+        """Steps 2 and 3 on one reading of the batch, with what step 1 gave for each text."""
+        escaped = [form is not None for form in decoded]
+        resolved = [found.spans for found in detected]
         # Name linking and propagation search the decoded form with the detected values masked,
         # as the provider reads the text once they are replaced: a value glued to one of them in
         # the decoded form (`Alice&#65;lice`) is then found too (architecture §4.6), and so is one
@@ -335,7 +384,7 @@ class Pseudonymizer:
         # other is replaced (slice 49).
         forms = [
             None if form is None and not _beside_underscore(text, spans) else _masked(text, spans)
-            for text, form, spans in zip(batch, forms, resolved, strict=True)
+            for text, form, spans in zip(batch, decoded, resolved, strict=True)
         ]
         mapping = Mapping()
         linker = (
@@ -355,20 +404,20 @@ class Pseudonymizer:
         )
         occurrences: list[list[_Occurrence]] = []
         created: list[tuple[Entity, ...]] = []
-        for index, (text, (spans, inside)) in enumerate(zip(batch, detected, strict=True)):
+        for index, (text, step) in enumerate(zip(batch, detected, strict=True)):
             found = []
             known_entities = len(mapping)
             # By start, so that numbering follows the text; an absorbed span is an entity that is
             # audited and propagated, but is replaced only as part of the value around it.
             walk = sorted(
-                [(span, True) for span in spans] + [(span, False) for span in inside],
+                [(span, True) for span in step.spans] + [(span, False) for span in step.inside],
                 key=lambda item: (item[0].start, not item[1]),
             )
             for span, occurs in walk:
                 surface = _surface(text, span)
                 entity = (
                     _assign(mapping, span, surface)
-                    if linker is None
+                    if linker is None or span in step.built
                     else linker.assign(span, surface)
                 )
                 if occurs:
@@ -383,7 +432,7 @@ class Pseudonymizer:
             self._propagate_entities(mapping, batch, forms, escaped, occurrences)
         for found in occurrences:
             found.sort(key=lambda occurrence: occurrence[0].start)
-        return _Reading(mapping, created, detected, occurrences)
+        return _Reading(mapping, created, occurrences)
 
     def _detect(
         self,
@@ -394,10 +443,11 @@ class Pseudonymizer:
         dropped: frozenset[str],
         allow_keys: frozenset[str],
         key: str | None,
-    ) -> _Detected:
+    ) -> _Detection:
         """Step 1 on both forms of a text (architecture §4.6), in its own coordinates: the
         resolved spans, and the spans of a higher layer that a secret, an email or an IBAN
-        absorbed, which become entities without an occurrence (§3.3)."""
+        absorbed, which become entities without an occurrence (§3.3); and both again with the
+        values that the resolution cuts joined with what cuts them, when there is any."""
         found = self._run(text, detectors, seconds, key)
         if decoded is not None:
             moved = [
@@ -470,9 +520,8 @@ class Pseudonymizer:
             inside.extend(_replaced_inside(absorbed, glued, removed, set(inside)))
         # Two secrets of the rules that overlap, a value found by its name and a URL password in
         # it, become one, or the part of the one that loses would be sent (slice 43).
-        resolved = resolve_overlaps(
-            merge_overlaps(merge_overlaps(glued, _rule_number), _rule_secret)
-        )
+        merged = merge_overlaps(merge_overlaps(glued, _rule_number), _rule_secret)
+        resolved = resolve_overlaps(merged)
         # A secret that covers other values wins over them, which would then be neither
         # propagated nor audited: they stay entities (slice 43).
         inside.extend(_inside_secrets(glued, resolved, set(inside)))
@@ -482,7 +531,48 @@ class Pseudonymizer:
         excluded = set(resolved) | set(inside)
         inside.extend(span for span in glued if secret(span) and span not in excluded)
         inside.sort(key=lambda span: (span.start, span.end))
-        return resolved, inside
+        # A value that the resolution leaves out would be sent but for what the others cover, and
+        # so would one that crosses a value of its own detector: it and what cuts it become one
+        # value, and each of them stays an entity (slice 50).
+        crossing = [
+            span
+            for span in self._run_crossing(text, decoded, detectors, seconds)
+            if _keep(span, text, allow_keys)
+        ]
+        found_whole = [*merged, *crossing]
+        joined, parts = join_cut(found_whole, resolved, _sends(text, decoded, resolved))
+        if joined == resolved:
+            return _Detection(_Detected(resolved, inside), None)
+        known = set(inside)
+        members = [*inside, *(span for span in parts if free(span) and span not in known)]
+        members.sort(key=lambda span: (span.start, span.end))
+        # The words of a value that no detector gave name nobody: `Ana Vidal 4, Madrid`, from a
+        # person and an address, is no person called Madrid.
+        built = frozenset(joined).difference(found_whole)
+        return _Detection(_Detected(resolved, inside), _Detected(joined, members, built))
+
+    def _run_crossing(
+        self,
+        text: str,
+        decoded: Decoded | None,
+        detectors: tuple[Detector, ...],
+        seconds: dict[str, float],
+    ) -> list[Span]:
+        """The spans that cross those of their own detector, in both forms of a text, but those of
+        the text as written that cut an escape (see `_misread`)."""
+        spans: list[Span] = []
+        for detector in detectors:
+            if not isinstance(detector, CrossingDetector):
+                continue
+            find = functools.partial(detector.detect_crossing, text)
+            found = _found_by(detector, find, text, seconds)
+            if decoded is not None:
+                find = functools.partial(detector.detect_crossing, decoded.text)
+                moved = _found_by(detector, find, decoded.text, seconds)
+                found = [span for span in found if not _misread(decoded, span)]
+                found += [_moved(span, decoded) for span in moved]
+            spans += found
+        return spans
 
     def _run(
         self,
@@ -495,19 +585,10 @@ class Pseudonymizer:
         contextual."""
         spans: list[tuple[Span, bool]] = []
         for detector in detectors:
-            started = time.perf_counter()
-            try:
-                found = list(
-                    detector.detect_keyed(text, key)
-                    if key is not None and isinstance(detector, KeyedDetector)
-                    else detector.detect(text)
-                )
-            except Exception as exc:
-                raise DetectionError(detector.name) from exc
-            finally:
-                seconds[detector.name] += time.perf_counter() - started
-            if not all(isinstance(span, Span) and span.end <= len(text) for span in found):
-                raise DetectionError(detector.name, "returned a span outside the text")
+            find = functools.partial(detector.detect, text)
+            if key is not None and isinstance(detector, KeyedDetector):
+                find = functools.partial(detector.detect_keyed, text, key)
+            found = _found_by(detector, find, text, seconds)
             contextual = detector in self._contextual
             spans.extend((span, contextual) for span in found)
         return spans
@@ -558,22 +639,30 @@ class Pseudonymizer:
                     break
 
     def _search_again(
-        self, mapping: Mapping, texts: tuple[str, ...], occurrences: list[list[_Occurrence]]
+        self,
+        mapping: Mapping,
+        texts: tuple[str, ...],
+        occurrences: list[list[_Occurrence]],
+        *,
+        joined: bool = False,
     ) -> None:
         """Search the forms of each text that has any for every entity of both readings, with
         the occurrences blanked, until a pass finds nothing new: an entity of one reading may be
-        written where only the other reads it."""
+        written where only the other reads it. With `joined`, search a text beside a `_` too, in a
+        bounded number of passes: a value joined to another bounds what a `_` glues to it."""
         patterns = [
             (entity, build_term_pattern(entity.surface))
             for entity in sorted(mapping.entities(), key=lambda entity: -len(entity.surface))
             if entity.entity_type != LITERAL and len(entity.key) >= self._min_propagation_length
         ]
         for text, found in zip(texts, occurrences, strict=True):
-            if not any(form.changed for form in decodings(text)):
+            escaped = any(form.changed for form in decodings(text))
+            if not escaped and not (
+                joined and _beside_underscore(text, [span for span, _ in found])
+            ):
                 continue
             taken = _Occupied((span.start, span.end) for span, _ in found)
-            count = -1
-            while len(found) != count:
+            for _ in itertools.count() if escaped else range(_UNDERSCORE_PASSES):
                 count = len(found)
                 blanked = _blanked(text, [span for span, _ in found])
                 for form in (Decoded(blanked), *decodings(blanked)):  # as the audit reads it
@@ -581,14 +670,42 @@ class Pseudonymizer:
                         for match in pattern.finditer(form.text):
                             start, end = form.original(match.start(), match.end())
                             _propagate(entity, start, end, match.group(), taken, found)
+                if len(found) == count:
+                    break
             found.sort(key=lambda occurrence: occurrence[0].start)
+
+
+def _found_by(
+    detector: Detector,
+    find: abc.Callable[[], Iterable[Span]],
+    text: str,
+    seconds: dict[str, float],
+) -> list[Span]:
+    """What `find`, a call of a detector on a text, gives, with the time it took added to
+    `seconds`; DetectionError when it fails or gives a span outside the text."""
+    started = time.perf_counter()
+    try:
+        found = list(find())
+    except Exception as exc:
+        raise DetectionError(detector.name) from exc
+    finally:
+        seconds[detector.name] += time.perf_counter() - started
+    if not all(isinstance(span, Span) and span.end <= len(text) for span in found):
+        raise DetectionError(detector.name, "returned a span outside the text")
+    return found
 
 
 class _Copies:
     """The entities of one reading of a batch in the mapping of both readings."""
 
     def __init__(
-        self, mapping: Mapping, reading: _Reading, written: Mapping, any_case: Collection[str]
+        self,
+        mapping: Mapping,
+        reading: _Reading,
+        written: Mapping,
+        any_case: Collection[str],
+        *,
+        linked: bool = False,
     ) -> None:
         self._mapping = mapping
         self._reading = reading
@@ -596,6 +713,11 @@ class _Copies:
         self._any_case = any_case  # the keys that a reading searches in lower case too
         self._families: dict[_Family, Entity] = {}
         self._by_key: dict[str, Entity] = {}
+        # With `linked`, the entities of each family in the reading: one that the mapping already
+        # has gives its number to the others.
+        self._members: dict[_Family, list[Entity]] = {}
+        for entity in reading.mapping.entities() if linked else ():
+            self._members.setdefault(_family(entity), []).append(entity)
 
     def _spellings(self, index: int, text: str, form: Decoded | None) -> list[tuple[Entity, str]]:
         """The entity of each value detected in a form of a text, and how the text writes it,
@@ -640,7 +762,7 @@ class _Copies:
                     self._mapping.assign(LITERAL, entity.surface, key=entity.key)
                 continue
             family = _family(entity)
-            root = self._families.get(family)
+            root = self._families.get(family) or self._known_member(family)
             if root is not None and root.entity_type != entity.entity_type:
                 root = None  # its key is an entity of another type in the other reading
             surface = first.get(entity.key, entity.surface)
@@ -651,6 +773,15 @@ class _Copies:
             self._assign(entity, entity.surface, None)
         for entity, spelling in spellings:
             self._assign(entity, spelling, None)
+
+    def _comes_later(self, entity: Entity) -> bool:
+        """Whether an entity of the reading has not been added yet: a union builds some values with
+        a text after the one where they stand."""
+        return entity.entity_type != LITERAL and entity.key not in self._by_key
+
+    def _known_member(self, family: _Family) -> Entity | None:
+        known = (self._mapping.get(member.key) for member in self._members.get(family, ()))
+        return next((entity for entity in known if entity is not None), None)
 
     def _assign(self, entity: Entity, surface: str, variant_of: Entity | None) -> Entity:
         key = normalize_key(surface)
@@ -679,7 +810,7 @@ class _Copies:
         found = []
         for occurrence, entity in self._reading.occurrences[index]:
             propagated = occurrence.source == _PROPAGATION_SOURCE
-            if detected and propagated:
+            if detected and (propagated or self._comes_later(entity)):
                 continue
             span = occurrence if form is None else _moved(occurrence, form)
             copy: Entity | None = None
@@ -694,41 +825,188 @@ class _Copies:
 
 
 def _unite(
-    texts: tuple[str, ...], forms: Sequence[Decoded | None], written: _Reading, plain: _Reading
-) -> tuple[Mapping, list[list[_Occurrence]]]:
-    """One result for a batch read as it is, `written`, and without the backslashes before its
-    punctuation and spaces, `plain`: every value of either is an entity of the mapping, and every
-    range that either replaces is replaced (architecture §4.7). Entities are numbered text by text,
-    those of `written` first, so that a text added at the end changes no number."""
+    texts: tuple[str, ...],
+    forms: Sequence[Decoded | None],
+    written: Sequence[_Reading],
+    plain: Sequence[_Reading],
+    *,
+    linked: bool = False,
+) -> _Reading:
+    """One reading for several of a batch: `written`, of the batch as it is, and `plain`, without
+    the backslashes before its punctuation and spaces. Every value of any is an entity of the
+    mapping, and every range that any replaces is replaced (architecture §4.7, §4.8). Entities are
+    numbered text by text, those of the first reading first, so that a text added at the end
+    changes no number; the values built after that come last. With `linked`, a name that a reading
+    after the first links to one that the mapping has gets the number of that one."""
     mapping = Mapping()
     any_case = {
         entity.key
-        for reading in (written, plain)
+        for reading in (*written, *plain)
         for entity in reading.mapping.entities()
         if not entity.capitalised
     }
-    first = _Copies(mapping, written, written.mapping, any_case)
-    second = _Copies(mapping, plain, written.mapping, any_case)
 
-    def joined(index: int, *, detected: bool) -> list[_Occurrence]:
+    copies = [
+        _Copies(mapping, reading, written[0].mapping, any_case, linked=linked and order > 0)
+        for order, reading in enumerate((*written, *plain))
+    ]
+    as_written, unescaped = copies[: len(written)], copies[len(written) :]
+
+    def every(index: int, *, detected: bool) -> list[_Occurrence]:
         text = texts[index]
-        found = first.occurrences(index, text, None, detected=detected)
-        taken = _Bounds([span for span, _ in found])
-        # A placeholder that only the reading without backslashes gives never takes a value.
-        found += [
+        found: list[_Occurrence] = []
+        taken = []
+        for copy in as_written:
+            occurrences = copy.occurrences(index, text, None, detected=detected)
+            taken.append(_Bounds([span for span, _ in occurrences]))
+            found += occurrences
+        # A placeholder that only a reading without backslashes gives never takes a value.
+        return found + [
             (span, entity)
-            for span, entity in second.occurrences(index, text, forms[index], detected=detected)
-            if span.entity_type != LITERAL or not taken.overlaps(span.start, span.end)
+            for copy in unescaped
+            for span, entity in copy.occurrences(index, text, forms[index], detected=detected)
+            if span.entity_type != LITERAL
+            or not any(bounds.overlaps(span.start, span.end) for bounds in taken)
         ]
-        return _joined(mapping, text, found)
 
-    values: set[str] = set()  # of the reading without backslashes, up to each text
+    created: list[tuple[Entity, ...]] = []
+    values: set[str] = set()  # of the readings without backslashes, up to each text
     for index, (text, form) in enumerate(zip(texts, forms, strict=True)):
-        values |= second.values(index, text, form)
-        first.add(index, text, None, values)
-        second.add(index, text, form, values)
-        joined(index, detected=True)  # numbers the values that the union builds with their text
-    return mapping, [joined(index, detected=False) for index in range(len(texts))]
+        known = len(mapping)
+        for copy in unescaped:
+            values |= copy.values(index, text, form)
+        for copy in as_written:
+            copy.add(index, text, None, values)
+        for copy in unescaped:
+            copy.add(index, text, form, values)
+        # Numbers the values that the union builds with their text.
+        _joined(mapping, text, every(index, detected=True))
+        created.append(mapping.entities()[known:])
+    union = _Reading(mapping, created, [])
+    _join_all(union, texts, [every(index, detected=False) for index in range(len(texts))])
+    return union
+
+
+def _join_all(
+    reading: _Reading, texts: tuple[str, ...], every: Sequence[list[_Occurrence]]
+) -> None:
+    """Make the occurrences of each text those given for it, joined where they overlap. A value
+    that this builds comes from the last text that gives one of its parts, or its own; over all
+    the texts where it stands, from the first such."""
+    births = {entity.key: at for at, given in enumerate(reading.created) for entity in given}
+    known = len(reading.mapping)
+    built: dict[str, int] = {}
+    reading.occurrences[:] = [
+        _joined(reading.mapping, text, found) for text, found in zip(texts, every, strict=True)
+    ]
+    new = {entity.key: entity for entity in reading.mapping.entities()[known:]}
+    for index, found in enumerate(reading.occurrences):
+        for span, entity in found:
+            if entity.key in new:
+                parts = (births.get(e.key, 0) for part, e in every[index] if _overlap(part, span))
+                birth = max(index, *parts)
+                built[entity.key] = min(birth, built.get(entity.key, birth))
+    for key, birth in built.items():
+        reading.created[birth] += (new[key],)
+
+
+def _in_order(reading: _Reading) -> _Reading:
+    """The reading with its entities numbered in the order of the texts that give them, so that a
+    value built after the walk changes no number when a text is added at the end."""
+    mapping = Mapping()
+    families: dict[_Family, Entity] = {}
+    copies: dict[str, Entity] = {}
+    for entity in itertools.chain.from_iterable(reading.created):
+        family = _family(entity)
+        copies[entity.key] = mapping.assign(
+            entity.entity_type,
+            entity.surface,
+            key=entity.key,
+            variant_of=families.get(family),
+            capitalised=entity.capitalised,
+        )
+        families.setdefault(family, copies[entity.key])
+    occurrences = [
+        [(span, copies[entity.key]) for span, entity in found] for found in reading.occurrences
+    ]
+    return _Reading(mapping, reading.created, occurrences)
+
+
+def _join_known(reading: _Reading, texts: tuple[str, ...], min_length: int) -> bool:
+    """Join each match of a known value that would be sent in part with the occurrences that cut
+    it, into one value over them all (architecture §4.8). Returns whether there was any."""
+    known = [
+        (entity, _words(folded(visible(entity.surface))))
+        for entity in reading.mapping.entities()
+        if entity.entity_type != LITERAL and len(entity.key) >= min_length
+    ]
+    by_word: dict[str, list[int]] = {}
+    for order, (_, words) in enumerate(known):
+        for word in words:
+            by_word.setdefault(word, []).append(order)
+    patterns: dict[str, re.Pattern[str]] = {}
+    every = []
+    for text, found in zip(texts, reading.occurrences, strict=True):
+        views = (Decoded(text), *(form for form in decodings(text) if form.changed))
+        # A value is sent in part only where the text holds all its words, and one of them is not
+        # replaced whole.
+        present, left = _words_of(views, [span for span, _ in found]) if found else (set(), set())
+        orders = {order for word in left for order in by_word.get(word, ())}
+        held = [known[order][0] for order in sorted(orders) if known[order][1] <= present]
+        for entity in held:
+            if entity.key not in patterns:
+                patterns[entity.key] = build_term_pattern(entity.surface)
+        searched = [(entity, patterns[entity.key]) for entity in held]
+        every.append([*found, *_cut_matches(searched, text, views, found)])
+    if every == reading.occurrences:
+        return False
+    _join_all(reading, texts, every)
+    return True
+
+
+def _words(text: str) -> set[str]:
+    """The runs of letters and digits of a text, as a search that ignores case compares them."""
+    return {run.translate(_DOTTED_I).casefold() for run in _WORD.findall(text)}
+
+
+def _words_of(views: Sequence[Decoded], replaced: Sequence[Span]) -> tuple[set[str], set[str]]:
+    """The words of the forms of a text, and those that no replaced span covers whole."""
+    taken = _Occupied((span.start, span.end) for span in replaced)
+    runs = [(view, run) for view in views for run in _WORD.finditer(view.text)]
+    left = [
+        run.group() for view, run in runs if not taken.holds(*view.original(run.start(), run.end()))
+    ]
+    return _words(" ".join(run.group() for _, run in runs)), _words(" ".join(left))
+
+
+def _cut_matches(
+    patterns: Sequence[tuple[Entity, re.Pattern[str]]],
+    text: str,
+    views: Sequence[Decoded],
+    found: Sequence[_Occurrence],
+) -> list[_Occurrence]:
+    """The matches of the entities in the forms of a text that would be sent in part when only the
+    occurrences found are replaced. One that cuts an escape read it as characters: it is none."""
+    if not patterns:
+        return []
+    decoded = _decoded_or_none(text)
+    sends = _sends(text, decoded, [span for span, _ in found])
+    cut = []
+    for entity, pattern in patterns:
+        matches = {
+            (*view.original(match.start(), match.end()), match.group())
+            for view in views
+            for match in pattern.finditer(view.text)
+        }
+        for start, end, surface in sorted(matches):
+            occurrence = _propagated(entity, start, end)
+            if (
+                (starts_upper(surface) or not entity.capitalised)
+                and not (decoded and any(map(decoded.inside_escape, (start, end))))
+                and sends(occurrence[0])
+            ):
+                cut.append(occurrence)
+    return cut
 
 
 def _joined(mapping: Mapping, text: str, every: Iterable[_Occurrence]) -> list[_Occurrence]:
@@ -788,8 +1066,15 @@ def _propagate(
     if entity.capitalised and not starts_upper(surface):
         return
     if taken.claim(start, end):
-        span = Span(start, end, entity.entity_type, 1.0, _PROPAGATION_SOURCE, PRIORITY_PROPAGATION)
-        found.append((span, entity))
+        found.append(_propagated(entity, start, end))
+
+
+def _propagated(entity: Entity, start: int, end: int) -> _Occurrence:
+    """An occurrence of an entity that propagation found."""
+    return (
+        Span(start, end, entity.entity_type, 1.0, _PROPAGATION_SOURCE, PRIORITY_PROPAGATION),
+        entity,
+    )
 
 
 def _rule_number(span: Span) -> bool:
@@ -879,6 +1164,50 @@ def _inside_secrets(
     others = [span for span in covered if not _rule_secret(span)]
     accepted = parts + resolve_overlaps(merge_overlaps(others, _rule_number))
     return [span for span in accepted if span not in kept]
+
+
+def _sends(
+    text: str, decoded: Decoded | None, replaced: Sequence[Span]
+) -> abc.Callable[[Span], bool]:
+    """Tells whether a span would be sent in part when only the `replaced` ones are: whether one
+    of the letters and digits that a reader of the text sees in it is outside them. `decoded` is
+    the decoded form of the text, or None. For a person or an organisation, whole words that name
+    nobody do not count."""
+    blanked = _blanked(text, replaced)
+
+    def rest(span: Span) -> str:
+        if decoded is None:
+            return blanked[span.start : span.end]
+        # The characters of the decoded form that come whole from the span: a part of an escape
+        # (`32;` of `&#32;`) is no letter.
+        seen = []
+        index = bisect_left(
+            range(len(decoded.text)), span.start, key=lambda at: decoded.original(at, at + 1)[0]
+        )
+        for at in range(index, len(decoded.text)):
+            start, end = decoded.original(at, at + 1)
+            if end > span.end:
+                break
+            seen.append(decoded.text[at] if blanked[start:end].strip("\x00") else "\x00")
+        return "".join(seen)
+
+    def sends(span: Span) -> bool:
+        return any(
+            any(char.isalnum() for char in word) and not _names_nobody(word, span.entity_type)
+            for word in rest(span).split()
+        )
+
+    return sends
+
+
+def _names_nobody(word: str, entity_type: str) -> bool:
+    """Whether a word is a title or a particle of a person, or a legal form or a connector of an
+    organisation, by the lists that name linking uses (architecture §4.3)."""
+    start, end = unpunctuated(word)
+    key = normalize_key(word[start:end])
+    if entity_type == PERSON:
+        return key.removesuffix(".") in TITLES or key in PARTICLES
+    return entity_type == ORG and (key.replace(".", "") in LEGAL_FORMS or key in CONNECTORS)
 
 
 def _overlap(a: Span, b: Span) -> bool:
@@ -1176,7 +1505,10 @@ class _NameLinker:
     def _record(self, entity: Entity) -> None:
         """Note a new entity's family and, for a person or an organisation, its forms and
         candidates. The allow list removes forms; it never decides whether an entity is a
-        person."""
+        person. A name around a text shaped like a placeholder gives none: its words would be found
+        in the placeholders of the request."""
+        if TOLERANT.search(entity.surface):
+            return
         family = _family(entity)
         self._first.setdefault(family, entity)
         if entity.entity_type == PERSON and self._persons:

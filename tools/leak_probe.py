@@ -4,7 +4,7 @@ Usage: uv run python tools/leak_probe.py [CANDIDATE ...] [--ml] [--list] [--json
 
 Each candidate is a set of synthetic values written in the forms a backlog item covers. The
 probe builds the gateway in process from real settings (the default rules and a dictionary of
-three synthetic terms), mocks both upstreams with respx, sends every form in every place the
+five synthetic terms), mocks both upstreams with respx, sends every form in every place the
 candidate names (pasted text, a tool result, OpenAI tool-call arguments and metadata, an
 Anthropic tool input and input examples, tool schema values, the grammar of a custom tool,
 Anthropic metadata, the citations and the audio transcript of an earlier answer, the query string
@@ -56,6 +56,9 @@ TERMS = (
     ("Logística Norte Sur S.L.", "ORG"),
     # One word, so that it can stand inside an email address or the base64 of a key.
     ("Quintanova", "ORG"),
+    # Terms that cross another value: a card, and the end of the first term.
+    ("Lote 4111", "PROJECT"),
+    ("López Vidal Asesores", "ORG"),
 )
 
 type Json = Any
@@ -1248,6 +1251,46 @@ def _candidates() -> tuple[Candidate, ...]:
             ),
         ),
         Candidate(
+            "value-cut-by-another",
+            "a value that another one cuts: a card or a dictionary term that a term crosses, an IP "
+            "address a card runs into, a phone number after a placeholder, a password known from "
+            "another line that an address crosses",
+            (
+                *_both(
+                    "term-card", "Lote 7: 4111 1111 1111 1111", "Lote 4111 1111 1111 1111", _CARD
+                ),
+                *_both(
+                    "term-term",
+                    "Ana María López y López Vidal Asesores",
+                    "Ana María López Vidal Asesores",
+                    ("anamaría", "vidalasesores"),
+                ),
+                *_both(
+                    "card-ip",
+                    "4111 1111 1111 1111, 192.0.2.44",
+                    "4111 1111 1111 1111 192.0.2.44",
+                    ("0.2.44", *_CARD),
+                ),
+                *_both(
+                    "placeholder-phone",
+                    "[EMAIL_1], (415) 555-2671",
+                    "[EMAIL_1] (415) 555-2671",
+                    ("5552671",),
+                ),
+                *_both(
+                    "password-address",
+                    f'password: "{_CROSSED}"\nref {_CROSSED} x@example.org',
+                    f'password: "{_CROSSED}"\nref {_CROSSED}.x@example.org',
+                    _CROSSED_READ,
+                ),
+                Form(
+                    "address-password",
+                    f'password: "{_CROSSED}"\nref x@example.org.{_CROSSED}',
+                    _CROSSED_READ,
+                ),
+            ),
+        ),
+        Candidate(
             "secret-in-a-markdown-table",
             "a password in a Markdown table, in the cell after its name or under a column it names",
             (
@@ -1278,6 +1321,9 @@ def _token(middle: str) -> str:
     return "sk-" + middle + "Ab1x" * 6
 
 
+_CARD = ("111111111111",)
+_CROSSED = "Zq7v:" + "Px3L"
+_CROSSED_READ = ("zq7v", "px3l")
 _MAIL = "ana.vidal@example.org"
 _MAIL_READ = ("ana.vidal",)
 _UNDERSCORED = ("vidal_ortiz",)

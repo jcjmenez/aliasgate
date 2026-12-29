@@ -1,10 +1,11 @@
+import itertools
 import random
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from aliasgate.resolve import absorb_overlaps, merge_overlaps, resolve_overlaps
+from aliasgate.resolve import absorb_overlaps, join_cut, merge_overlaps, resolve_overlaps
 from aliasgate.types import Span
 
 
@@ -608,3 +609,89 @@ def test_merged_members_are_disjoint_and_cover_every_position_of_the_input_membe
             anchor.source,
             anchor.priority,
         )
+
+
+# A value that another one cuts (slice 50) -------------------------------------------------------
+
+
+def _name(start: int, end: int, *, score: float = 0.9) -> Span:
+    return Span(start, end, "PERSON", score, "gliner", 40, None)
+
+
+def _joined(
+    spans: list[Span], *, whole: frozenset[Span] = frozenset()
+) -> tuple[list[Span], list[Span]]:
+    """The spans joined over their own resolution; those in `whole` would not be sent in part."""
+    resolved = resolve_overlaps(spans)
+    covered = {position for span in resolved for position in range(span.start, span.end)}
+
+    def sent(span: Span) -> bool:
+        return span not in whole and not covered.issuperset(range(span.start, span.end))
+
+    return join_cut(spans, resolved, sent)
+
+
+def test_a_cut_span_that_covers_the_one_that_cuts_it_takes_its_place() -> None:
+    term, name = _term(0, 10), _name(0, 15)
+    assert _joined([term, name]) == ([name], [term])
+
+
+def test_the_first_in_resolution_order_of_the_spans_that_cover_the_group_is_the_joined_one() -> (
+    None
+):
+    term, unsure, sure = _term(5, 10), _name(0, 15, score=0.5), _name(0, 15, score=0.8)
+    assert _joined([unsure, term, sure]) == ([sure], [term])
+
+
+def test_a_joined_span_that_no_span_covers_is_the_first_of_the_group_without_its_link() -> None:
+    term, card = Span(0, 9, "PROJECT", 1.0, "dictionary", 80, "dictionary:3"), _card(5, 24)
+    joined, parts = _joined([card, term])
+    assert joined == [Span(0, 24, "PROJECT", 1.0, "dictionary", 80, None)]
+    assert parts == [term, card]
+
+
+def test_a_literal_never_gives_its_type_to_a_joined_span() -> None:
+    literal, phone = Span(0, 9, "LITERAL", 1.0, "literal", 100, None), _span(7, 24, priority=60)
+    joined, parts = _joined([literal, phone])
+    assert joined == [_span(0, 24, priority=60)]
+    assert parts == [literal, phone]
+    covering = _name(0, 24)
+    assert _joined([literal, covering]) == ([covering], [literal])
+
+
+def test_a_span_that_is_not_sent_in_part_joins_nothing() -> None:
+    term, name, email = _term(4, 14), _name(0, 14), _email(20, 40)
+    assert _joined([email, name, term], whole=frozenset({name})) == ([term, email], [])
+    assert join_cut([email, term], [email, term], lambda span: True) == ([term, email], [])
+    assert _joined([]) == ([], [])
+
+
+def test_a_chain_of_cut_spans_is_joined_whole_and_its_neighbours_stay() -> None:
+    spans = [_term(0, 5), _name(4, 12), _term(10, 16), _name(15, 20), _email(20, 30)]
+    joined, parts = _joined(spans)
+    assert joined == [_term(0, 20), _email(20, 30)]
+    assert parts == spans[:4]
+
+
+def _covered(spans: list[Span]) -> set[int]:
+    return {position for span in spans for position in range(span.start, span.end)}
+
+
+@given(_MIXED_SPANS, st.randoms(use_true_random=False))
+def test_joining_cut_spans_covers_every_span_and_keeps_the_rest_as_resolved(
+    spans: list[Span], rng: random.Random
+) -> None:
+    resolved = resolve_overlaps(spans)
+    joined, parts = _joined(spans)
+    assert _covered(joined) == _covered(spans)
+    assert all(a.end <= b.start for a, b in itertools.pairwise(joined))
+    # A replaced span is still one, or lies inside a joined one and is returned as a part of it.
+    for span in resolved:
+        assert (span in joined) != (span in parts) or any(
+            (span.start, span.end) == (other.start, other.end) for other in joined
+        )
+    for span in joined:
+        assert span in resolved or any(_overlap(span, part) for part in parts)
+    shuffled = list(spans)
+    rng.shuffle(shuffled)
+    assert _joined(shuffled) == (joined, parts)

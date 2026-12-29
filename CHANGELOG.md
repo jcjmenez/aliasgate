@@ -35,6 +35,13 @@ change the configuration or the command line.
 - A password written between marks (`Password: **…**`) was replaced with its stars, so the same
   password alone elsewhere was sent, and a tool call that used it got the stars. The marks now stay in
   the text (slice 49).
+- A value that another one cuts was sent in part, and is now replaced whole with it (slice 50): a name
+  or an address that the ML layer finds around a dictionary term or a secret (`Quintanova Ruiz` with the
+  term `Quintanova`, `master_key: 4B Calle Mayor, Madrid`), a card or a phone number that starts inside a
+  term (`Lote 4111 1111 1111 1111`), the second of two terms that share a word (`Ana María López`), an IP
+  address after a card number, a phone number after a text shaped like a placeholder, and a value known
+  from another text where a detected one starts or ends inside it (`Zq7v:Px3L.x@example.org` with the
+  password `Zq7v:Px3L`). Each of them is still replaced wherever else it is written alone.
 
 ### Changed
 
@@ -59,6 +66,10 @@ change the configuration or the command line.
   (`token: user\_id`) comes back as written (slice 48).
 - A request with such backslashes is read twice, by the ML layer too, and its placeholders may skip
   numbers (`[EMAIL_1]`, then `[EMAIL_4]`) (slice 48).
+- A dictionary term inside a longer name or address of the ML layer no longer keeps its own
+  placeholder there: `Quintanova Ruiz` is sent as `[PERSON_1]` instead of `[ORG_1] Ruiz`, unless the rest
+  is a title, a particle, a legal form or a connector (`Don [PERSON_1]`, `[ORG_1] S.L.`). Where the model
+  takes a word too many, that word goes with the value (slice 50).
 
 ## [0.21.0] - 2026-12-16
 

@@ -77,6 +77,19 @@ class KeyedDetector(Detector, Protocol):
 `detect_keyed` returns the spans of `detect` and those the key makes certain. Only the rules
 implement it (§3.2); the dictionary, literal and ML detectors and the detection cache do not.
 
+Another optional protocol gives the values that `detect` leaves out because they overlap one it
+gives (slice 50). Only the dictionary implements it:
+
+```python
+@runtime_checkable
+class CrossingDetector(Detector, Protocol):
+    def detect_crossing(self, text: str) -> list[Span]: ...
+```
+
+`detect` finds the longest term at each position and goes on after it. `detect_crossing` returns the
+terms that start inside one of those and end after it (`María López` in `Ana María López`, after
+`Ana María`), at each position the longest. A term inside another is in neither.
+
 Detectors are synchronous, pure and stateless with respect to the text (the same input gives the
 same output). They may be slow (the ML one is), so the proxy runs detection in a worker thread.
 A detector that fails raises; it never returns a partial result silently.
@@ -399,6 +412,22 @@ groups a value of the rules of another type cuts, and overlapping rule spans of 
 secrets, there is no merging and no trimming. A lower-priority span that
 partially overlaps a higher-priority one is discarded entirely.
 
+**Joined values** (`join_cut`, slice 50). What such a span has outside the accepted ones would be
+sent: `[ORG_1] Ruiz` for the person `Quintanova Ruiz` with the term `Quintanova`,
+`[PROJECT_1] 1111 1111 1111` for a card after the term `Lote 4111`. A span that was not accepted, or that
+crosses a value of its own detector (§3.1), is **cut** when a letter or a digit of its decoded text lies
+outside the accepted spans. For a `PERSON` or an `ORG`, whole words that name nobody do not count:
+`names.TITLES` and `names.PARTICLES` for a person, `orgs.LEGAL_FORMS` and `orgs.CONNECTORS` for an
+organisation, so `Don Ruiz` with the term `Ruiz`, and `Quintanova S.L.`, keep the placeholder of the
+term. Each group of cut spans and the accepted spans they overlap, directly or through one another,
+becomes one span over the group: the first in the order of step 2 of those that cover it, or else
+the first of the group, without its link, over the whole of it. A `LITERAL` comes last: a placeholder
+in the text is part of the value that crosses it. The members of the group become entities without
+an occurrence (§4.3 step 2), unless they overlap a literal (slice 44).
+
+This gives a second result of step 1 for the text, next to the one above, which it does not change.
+A batch with a cut value is read with each of the two (§4.8).
+
 ## 4. Pseudonymisation engine (`engine.py`)
 
 ### 4.1 Batch contract
@@ -566,7 +595,8 @@ Given `texts[0..n)`:
    that a higher layer cuts and the secret and email groups that a value of the rules of another
    type cuts, keeping the spans those absorbed of a higher layer, or of the rules and of another
    type, and those the resolution would have replaced without the second, for step 2, and resolve
-   overlaps (section 3.3).
+   overlaps (section 3.3). A value that this cuts gives the text a second result, for the reading of
+   §4.8.
 2. **Collect entities and assign placeholders.** Walk the texts in order and the resolved spans
    by `start`. For each span compute the key; the first time a key is seen, record the entity
    `(key, entity_type, surface)` and assign it `[TYPE_N]`, where `N` is the next unused number
@@ -717,7 +747,8 @@ Given `texts[0..n)`:
    overlaps a propagation span accepted earlier. An entity with `capitalised`
    keeps only the matches that start with an upper-case or title-case letter, so `la mesa`
    stays next to `Pedro Mesa`. A lower-case eligible name word has `capitalised=False` and is
-   propagated in every case, like any other entity.
+   propagated in every case, like any other entity. A match that is skipped and would be sent in part
+   is joined with what cuts it once every reading is done (§4.8).
 4. **Replace.** For each text, replace spans from the last to the first so offsets stay valid.
 
 Determinism requirements, each covered by a property test:
@@ -729,7 +760,8 @@ Determinism requirements, each covered by a property test:
   the pseudonymised texts of `A` are also identical. (With propagation enabled, a text of `A`
   can change only by having more values replaced, when `B` reveals an entity that `A` contained
   undetected, or a person whose name tokens it held on their own.) This keeps provider prompt
-  caches valid across the turns of a conversation.
+  caches valid across the turns of a conversation. §4.7 and §4.8 say when a text of `B` can change
+  a number of `A`.
 
 ### 4.4 Placeholder literals
 
@@ -906,7 +938,7 @@ Removing a backslash can join a value to what follows it, or make a placeholder,
 a dictionary term that covers part of another value: in `\nQuintanova\_x` the word stands alone only
 once the line break is decoded and while the backslash is there. So this form never takes part in
 the reading of §4.6. A batch in which no text has such a form is processed as if it did not exist.
-Otherwise `_analyze` reads the batch twice (`_read`, steps 1 to 3 of §4.3) and unites the results
+Otherwise `_analyze` reads the batch twice (steps 1 to 3 of §4.3) and unites the results
 (`_unite`):
 
 - **As it is.** Each text in the two forms of §4.6, with a mapping of its own: exactly the result of a
@@ -942,6 +974,42 @@ So by construction every range replaced and every request refused without this s
 The property `test_reading_without_backslashes_loses_nothing_the_other_forms_replace_or_refuse`
 checks it. The cost is that of a second batch, the ML layer included for the texts that have the
 form (cached under their own key); the grammar of a custom tool keeps its own reading (§6).
+
+### 4.8 Values that another one cuts
+
+A detected value that loses part of itself to another (§3.3, "Joined values"), or a known value whose
+match overlaps a replaced range, was sent in part. Joining the two inside the algorithm of §4.3 loses
+other values: a joined range, a name linked to it or its placeholder number changes what name linking
+and propagation find after it. So, as in §4.7, nothing in §4.3 changes, and what this section adds is
+united with its result (slice 50):
+
+1. **A second reading.** When step 1 cuts a value in some text, the batch is read again (`_read`, steps 2
+   and 3), with the joined values in the texts that have them, and nothing is detected again. The words
+   of a joined person or organisation are linked like those of any other when a detector gave the
+   whole of it (`Quintanova Ruiz`); a value built from two that cross names nobody (`Ana Vidal 4, Madrid`),
+   nor does one around a text shaped like a placeholder. The result of §4.3, or of §4.7 for a batch with
+   backslashes, is finished first, its last search included. Then `_unite` puts it together with the new
+   readings (two for a batch with backslashes), as one more reading that comes first. A joined name
+   that a new reading links to one the mapping already has shares its number (`linked`).
+2. **Known values** (`_join_known`). In each text, every match of an entity, as written and in each form,
+   that would be sent in part next to the final occurrences is joined with those it overlaps, by the
+   rule of the union: with the password `Zq7v:Px3L` known from another text, `Zq7v:Px3L.x@example.org` is one
+   value, and an address known from another text wins over the dictionary term inside it. A match that
+   starts or ends inside an escape is left alone (§4.6). An entity is searched for only in a text that
+   holds all its words and does not replace one of them whole, so most texts cost no search.
+3. **A last search** (`_search_again`), when the first two joined anything: every entity in every text that
+   has a form, as in §4.7, and in those where a `_` stands beside an occurrence, in up to eight passes.
+4. **Numbers** (`_in_order`), when anything was joined. An entity belongs to the text whose walk creates
+   it, and a value joined later to the last text that gives one of its parts. Entities are numbered in
+   the order of those texts, so a text added at the end changes no number, unless a value of it crosses
+   one of an earlier text, or is the joined value itself, which then belongs to the added text. In a
+   batch with backslashes, the values that §4.7 numbers after all the others move to their own texts
+   as soon as something is joined, so an added text that joins its own values can change them too.
+
+By construction every range replaced and every request refused without this section is with it; the
+property `test_joining_values_loses_nothing_that_is_replaced_or_refused_without_it` checks it. A batch in
+which nothing is cut is processed as if this section did not exist. One with a cut value costs a second
+pass of name linking and propagation, never of the detectors.
 
 ## 5. Placeholders and restoration
 
@@ -1413,4 +1481,5 @@ base URLs may carry a base path (§7).
 | The query string of a pseudonymised route holds listed parameters only, and any other is refused with 400; a detected value in a custom tool's grammar is refused with 400; Anthropic `metadata` and the keys of the objects inside a schema value are read as data (slice 47) | A setting that adds parameters; leaving unknown parameters out, as headers are; auditing the decoded query; replacing a value in a grammar, or leaving it to the audit; removing every `metadata` key but `user_id`; reading the schema property's name as the key of its values | A value only in one of these four was sent with HTTP 200: 59 of 59 requests of slice 47's probe, none after it. The values of an added parameter would be sent unread. A header is added by a proxy the client does not see, so it is left out; a query parameter is written by the client, which can act on the error. A placeholder in a regular expression is a set of characters, so the grammar would silently accept something else. 489 third-party JSON schemas gain no detection from their keys; 1 of 7 third-party Lark grammars is refused, for a terminal `TOKEN: /…/` read as a secret. A `default` under a property named `token` is often a word (`none`, `auto`), so reading the property's name needs its own measure. |
 | A batch with a backslash before ASCII punctuation or a space is read twice, as it is and without those backslashes, and the two results are united: every range either replaces is replaced and every entity of either is searched for; a value restores without its backslashes (slice 48) | Removing them in the one decoded form; a third form whose spans join those of the other two before or after the overlaps are resolved; patterns of propagation and the audit that accept backslashes; punctuation only; the surface as written | The probe forwarded 112 of 120 requests, none after it. Every other design sent values that were replaced before. In one decoded form, `\nQuintanova\_x` has no whole word. With a third form resolved together or joined after resolving, a term, a placeholder, a longer address or a model's shorter span of the third form cut a value that detection or propagation had replaced, or took its entity away: two security reviews found such cases by reading, where a fuzz of 140,000 texts had not. Patterns that accept backslashes took exponential time on a run of them. Two whole readings lose nothing by construction. A shell's `Ana\ María` is the same mechanism. A surface with its backslashes would make a tool write to `vidal\_ortiz@example.org`. |
 | A run of one to three `_` bounds a word unless a letter or a digit stands beyond it, and a longer one always does; a `_` ends an email address; the fields of a text are read again without Markdown's marks, which only adds values; a text where a `_` touches a detected value is searched with the detected values masked (slice 49) | `_` never a character of a word; marks asked for on both sides; removing the marks in the decoded form of §4.6, or a second reading of the batch as §4.7; an unquoted value with its marks | The probe forwarded 104 of 104 requests with emphasis and 104 of 104 with a marked password, none after it. A placeholder inside an identifier breaks code, and a tool named so could not be sent. `_Ana María López and Juan_` has a mark on one side of each name. Marks are in most texts a model writes, so a second reading of the batch, the ML layer included, would cost most requests twice. A secret `**x**` was not found where `x` is written alone, and gave a tool call the stars. In `12345678Z_Quintanova` the name is a word on its own once the number is replaced, and the audit would refuse the request. |
+| A detected or known value that another one cuts is joined with it into one value over both, typed as the one that covers the whole or else as the first in the order of the layers; every member stays an entity; a rest of titles, particles, legal forms or connectors is no cut; the algorithm of §4.3 does not change, and a second reading with the joined values is united with its result (slice 50) | The rest as an entity of its own; always the type of the highest layer; one more absorbing pass per pair of types; joining inside detection, name linking and propagation; numbering the joined values after the whole batch | The probe forwarded 48 of 48 requests, none after it. Slices 32, 37, 38 and 43 each closed a pair of types, and every new layer or term brought another. A rest as an entity makes entities of pieces (`Server`, `1111 1111 1111`) that propagation replaces all over the request and the audit refuses requests for. The first version joined inside the algorithm: its security review found four kinds of value that were replaced or refused before and were then sent, and that of the second, one more, joined before the result of §4.7 was finished. With the ML layer 16 of 2,040 corpus examples change: two names that were sent, and 14 where the model takes a word before the value with it. |
 | A base path in `base_url`, followed by the request path unchanged | Rewriting paths per route, or one upstream URL per endpoint | One prefix covers the known case (Azure OpenAI's `/openai`), and `{base_url}{path}` can be checked at start-up. Per-route rewriting would be a second routing table to get wrong. |

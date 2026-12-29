@@ -1,10 +1,10 @@
 """Overlap resolution between the spans that detectors report for one text."""
 
 from bisect import bisect_left
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import replace
 
-from aliasgate.types import Span
+from aliasgate.types import LITERAL, Span
 
 
 def _resolution_order(span: Span) -> tuple[int, float, int, int, str, str, str]:
@@ -131,6 +131,49 @@ def merge_overlaps(spans: Iterable[Span], member: Callable[[Span], bool]) -> lis
             group, group_end = [span], span.end
     merged.extend(group[:1] if len(group) < 2 else [_over(group, group)])
     return sorted(merged, key=_position_order)
+
+
+def join_cut(
+    spans: Iterable[Span], resolved: Sequence[Span], sent: Callable[[Span], bool]
+) -> tuple[list[Span], list[Span]]:
+    """Make whole every one of `spans` that `resolved`, disjoint spans, would send in part, as
+    `sent` tells.
+
+    Such spans, the resolved spans they overlap and one another become one span over them all:
+    the first in resolution order that covers the group, or else the first of the group, without
+    its link; a placeholder last. Returns the resolved spans and those over a group, sorted by
+    start and disjoint, and the members of the groups with another range than the group's. The
+    result does not depend on input order.
+    """
+    cut = [span for span in set(spans).difference(resolved) if sent(span)]
+    if not cut:
+        return sorted(resolved, key=_position_order), []
+    groups: list[list[Span]] = []
+    end = 0
+    for span in sorted((*resolved, *cut), key=_position_order):
+        if groups and span.start < end:
+            groups[-1].append(span)
+        else:
+            groups.append([span])
+        end = max(end, span.end)
+    joined = [_whole(group) for group in groups]
+    parts = [
+        span
+        for group, whole in zip(groups, joined, strict=True)
+        for span in group
+        if (span.start, span.end) != (whole.start, whole.end)
+    ]
+    return joined, parts
+
+
+def _whole(group: list[Span]) -> Span:
+    """The one span over a group sorted by start."""
+    start, end = group[0].start, max(span.end for span in group)
+    covering = [span for span in group if (span.start, span.end) == (start, end)]
+    first = min(
+        covering or group, key=lambda span: (span.entity_type == LITERAL, _resolution_order(span))
+    )
+    return first if covering else replace(first, start=start, end=end, link=None)
 
 
 def _position_order(span: Span) -> tuple[int, int, tuple[int, float, int, int, str, str, str]]:

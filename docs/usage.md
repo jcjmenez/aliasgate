@@ -309,7 +309,12 @@ characters are read as ASCII. A term also matches between the `_` of Markdown's 
 hyphens, dashes, invisible characters or such forms is an error, since the term already matches
 it. Where
 several terms match at one position, the longest wins; a dictionary match also beats a rule or
-the ML model on the same text. A term inside an email address, a secret or an IBAN does not cut
+the ML model on the same text. Two terms that share a word (`Ana María` and `María López` in
+`Ana María López`), and a term that covers only a part of a longer value (`Quintanova` in
+`Quintanova Ruiz`, a person for the ML model, or `Lote 4111` in `Lote 4111 1111 1111 1111`), are replaced
+with it as one value, of the type of the one that covers the whole or, when none does, of the term.
+The term keeps its own placeholder where it stands alone, and also where the rest is only a title or
+a legal form (`Don [PERSON_1]`, `[ORG_1] S.L.`). A term inside an email address, a secret or an IBAN does not cut
 it: the whole value is replaced as an email, a secret or an IBAN (`juan.perez@acme.example.com`
 becomes `[EMAIL_1]` with `ACME` in the dictionary), and the term is still looked for elsewhere in
 the request; a term that is the whole address keeps its own type. In the same way an email
