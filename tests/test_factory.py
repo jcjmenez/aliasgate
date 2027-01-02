@@ -221,12 +221,15 @@ def test_ml_finds_what_rules_and_dictionary_do_not(tmp_path: Path, loaded: Loade
     assert loaded.calls == [(settings.detection.ml.model, settings.detection.ml.revision)]
 
 
-def test_dictionary_and_rules_beat_ml_on_overlapping_spans(tmp_path: Path, loaded: Loaded) -> None:
+def test_a_dictionary_term_inside_a_longer_ml_span_goes_with_it(
+    tmp_path: Path, loaded: Loaded
+) -> None:
     settings = _settings(tmp_path, ML_SECTION, orgs=_terms(("Globex S.L.", "ORG")))
     batch = build_pseudonymizer(settings).pseudonymize(
         ["Mail juan.perez@example.com at Globex S.L. Madrid"]
     )
-    assert batch.texts == ("Mail [EMAIL_1] at [ORG_1] Madrid",)
+    assert batch.texts == ("Mail [EMAIL_1] at [ADDRESS_1]",)
+    assert "[ORG_1]" in {entity.placeholder for entity in batch.mapping.entities()}
 
 
 def test_build_runs_a_full_window_warm_up_prediction(tmp_path: Path, loaded: Loaded) -> None:

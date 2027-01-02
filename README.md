@@ -135,6 +135,7 @@ regulation. Read the [threat model](https://github.com/jcjmenez/aliasgate/blob/m
 | 47 | Keys inside schema values, custom tool grammars, Anthropic metadata and the query string | done |
 | 48 | Values written with a backslash before their punctuation or their spaces | done |
 | 49 | Values and named secrets between Markdown's marks of emphasis and code | done |
+| 50 | A value that another one cuts is replaced whole | done |
 
 ## Development
 

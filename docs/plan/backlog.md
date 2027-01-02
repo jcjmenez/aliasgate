@@ -348,6 +348,17 @@ prototype forwards none. Still open after it:
     requests send `ana.vidal`. The escape decodes to a `+` in one level, and the next level reads it
     as the space of a query (slice 34), so the address is never read whole. Direction: a `+` that an
     escape gave is not a space, or the email rule also reads the level before.
+  - **Cut into [slice 50](slice-50-cut-values.md)** (2026-12-29), the next four items. The leak
+    probe's `value-cut-by-another` candidate (six forms in eight places) sent 48 of 48 requests on
+    `main`; none after the slice, which joins a detected or known value that another one cuts with it.
+    Still open after it: a known value that runs into a longer word of the value next to it,
+    `Zq7v:Px3L_x@example.org` with the password `Zq7v:Px3L` in another message, sends `Zq7v:`. The password
+    is no whole word there (slice 49), so no search matches it; the audit does not either. The
+    maintainer left it here. The same after a value that a `_` joins to it
+    (`12345678Z_Zq7v:Px3L.x@example.org`, found by the security review): the password is a word only once
+    the identifier is replaced, and then the address has taken its end. Direction: a boundary inside a
+    detected value is one, for the entities with a separator inside them, measured for its cost in
+    propagation.
   - **A US phone number in parentheses after a placeholder** (`[EMAIL_1] (415) 555-2671`): the phone
     rule reads `1] (415) 555-2671`, with the `1` as its country code, which loses to the
     placeholder. Rare: the client's history holds real values, not placeholders.

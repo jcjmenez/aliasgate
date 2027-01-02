@@ -61,6 +61,7 @@ Read [AGENTS.md](../../AGENTS.md) first. Its rules apply to every slice.
 | 47 | [slice-47-fields-still-forwarded.md](slice-47-fields-still-forwarded.md) | Keys inside schema values, custom tool grammars, Anthropic metadata and the query string | 46 | done |
 | 48 | [slice-48-backslashes.md](slice-48-backslashes.md) | Values written with a backslash before their punctuation or their spaces | 47 | done |
 | 49 | [slice-49-markdown-marks.md](slice-49-markdown-marks.md) | Values and named secrets between Markdown's marks of emphasis and code | 48 | done |
+| 50 | [slice-50-cut-values.md](slice-50-cut-values.md) | A value that another one cuts is replaced whole | 49 | done |
 
 Slices 02 and 03 can be done in either order. Slices 09 and 11 can be done any time after 04.
 The first usable end-to-end product exists after slice 06; the first one worth deploying, after

@@ -87,3 +87,11 @@ class KeyedDetector(Detector, Protocol):
     """A detector that also reads the key a text is stored under, when it has one."""
 
     def detect_keyed(self, text: str, key: str) -> list[Span]: ...
+
+
+@runtime_checkable
+class CrossingDetector(Detector, Protocol):
+    """A detector whose `detect` gives values that never overlap, and that can also give the values
+    that start inside one of those and end after it."""
+
+    def detect_crossing(self, text: str) -> list[Span]: ...

@@ -1,3 +1,4 @@
+import itertools
 import json
 import re
 import string
@@ -29,8 +30,8 @@ from aliasgate.eval.metrics import expected_restoration
 from aliasgate.forms import DIGIT_ZEROS, folded
 from aliasgate.invisible import visible
 from aliasgate.mapping import normalize_key
-from aliasgate.names import is_person, name_parts, name_words
-from aliasgate.orgs import OrgWordKind, org_words
+from aliasgate.names import PARTICLES, TITLES, is_person, name_parts, name_words
+from aliasgate.orgs import CONNECTORS, LEGAL_FORMS, OrgWordKind, org_words
 from aliasgate.resolve import absorb_overlaps
 from aliasgate.terms import build_term_pattern
 from aliasgate.types import (
@@ -2931,11 +2932,11 @@ def test_values_next_to_another_number_get_their_own_placeholders(text: str, exp
     assert _restored(batch) == [text]
 
 
-def test_a_dictionary_term_overlapping_a_phone_number_is_resolved_as_before() -> None:
-    # Only rule spans are merged, even with a term of a number type: the term wins the overlap
-    # and the phone number loses, as the layers resolve today.
+def test_a_dictionary_term_overlapping_a_phone_number_is_joined_with_it() -> None:
     engine = _numbers_engine([Term("Centralita 612", "PHONE")])
-    assert engine.pseudonymize(["Centralita 612 345 678"]).texts == ("[PHONE_1] 345 678",)
+    batch = engine.pseudonymize(["Centralita 612 345 678"])
+    assert batch.texts == ("[PHONE_2]",)
+    assert _restored(batch) == ["Centralita 612 345 678"]
 
 
 _SENSITIVE_NUMBERS = ["4111 1111 1111 1111", "12345678Z", "078-05-1120"]
@@ -3455,15 +3456,15 @@ def test_an_address_listed_as_a_person_or_as_an_alias_keeps_its_type_and_variant
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        ("Lote 4111 1111 1111 1111", "[PROJECT_1] 1111 1111 1111"),
-        ("Lote 612 345 678", "[PROJECT_2] 345 678"),
+        ("Lote 4111 1111 1111 1111", "[PROJECT_2]"),
+        ("Lote 612 345 678", "[PROJECT_3]"),
     ],
     ids=["card", "phone"],
 )
-def test_a_term_with_digits_that_cuts_a_card_or_a_phone_number_still_wins(
+def test_a_term_with_digits_that_cuts_a_card_or_a_phone_number_is_joined_with_it(
     text: str, expected: str
 ) -> None:
-    # Out of scope (decision 2): these values hold no word, only a term with digits cuts them.
+    # Slice 37 left these to the term, which sent the rest of the number (slice 50).
     engine = _inside_engine(Term("Lote 612", "PROJECT"))
     batch = engine.pseudonymize(["Lote 4111", text])
     assert batch.texts[1] == expected
@@ -3623,10 +3624,10 @@ def test_a_name_whose_first_word_passes_the_check_after_an_iban_is_not_cut() -> 
     assert batch.texts == ("Titular: [IBAN_1] [PERSON_1]",)
 
 
-def test_an_email_that_only_a_lower_layer_cuts_gives_what_it_gave_before() -> None:
+def test_an_email_and_a_name_of_the_ml_layer_that_cross_are_one_value() -> None:
     engine = Pseudonymizer([RuleDetector(), WordListDetector({"Vidal ana": "PERSON"})])
     batch = engine.pseudonymize(["From Vidal ana@example.org today"])
-    assert batch.texts == ("From Vidal [EMAIL_1] today",)
+    assert batch.texts == ("From [EMAIL_2] today",)
 
 
 def test_a_merged_number_the_resolution_replaced_stays_an_entity_and_is_propagated() -> None:
@@ -3842,11 +3843,11 @@ def test_a_secret_next_to_a_placeholder_written_with_a_backslash_is_still_replac
 @pytest.mark.parametrize("placeholder", ["[EMAIL_1]", f"[EMAIL{_BS}_1{_BS}]"])
 def test_a_phone_number_after_a_placeholder_is_still_replaced(placeholder: str) -> None:
     # Read without its backslashes, `1] (415) 555-2671` is a number with its country code, which
-    # loses to the placeholder.
+    # crosses the placeholder: both are one value (slice 50).
     text = f"{placeholder}{_BS}-{_BS}(415) 555-2671"
     batch = _backslash_engine().pseudonymize([text])
-    assert "555" not in batch.texts[0]
-    assert batch.texts[0].startswith("[LITERAL_1]")
+    assert _renumbered(*batch.texts) == ("[PHONE_1]",)
+    assert _restored(batch) == [text.replace(_BS, "")]
 
 
 def test_a_placeholder_read_only_without_its_backslashes_is_a_literal_restored_as_written() -> None:
@@ -4039,10 +4040,13 @@ def test_a_term_read_without_a_backslash_does_not_cut_a_card_found_before() -> N
     assert "1111" not in batch.texts[0]
 
 
-def test_a_number_read_without_a_backslash_does_not_take_a_phone_number_into_a_term() -> None:
+def test_a_number_read_without_a_backslash_is_joined_with_the_term_it_crosses() -> None:
+    # Without the backslash the number reads `1-(415) 555-2671`, with its country code.
     engine = _with_terms(("Lote 1", "PROJECT"))
     batch = engine.pseudonymize([f"Lote 1{_BS}-(415) 555-2671"])
-    assert batch.texts == (f"[PROJECT_1]{_BS}-[PHONE_1]",)
+    assert _renumbered(*batch.texts) == ("[PROJECT_1]",)
+    for value in ("Lote 1", "(415) 555-2671"):
+        assert audit_outbound([value], batch.mapping, min_length=3).leaked_entities
 
 
 def test_two_terms_that_overlap_between_the_forms_are_both_covered() -> None:
@@ -4473,6 +4477,12 @@ class _Names:
         ]
 
 
+def _join_nothing(patch: pytest.MonkeyPatch) -> None:
+    """Make the engine what it was before slice 50: no value is joined with what cuts it."""
+    patch.setattr(engine_module, "join_cut", lambda spans, resolved, sent: (resolved, []))
+    patch.setattr(engine_module, "_join_known", lambda *arguments: False)
+
+
 def _batch_engine() -> Pseudonymizer:
     return Pseudonymizer(
         [
@@ -4493,6 +4503,12 @@ def test_reading_without_backslashes_loses_nothing_the_other_forms_replace_or_re
     def positions(spans: list[Span]) -> set[int]:
         return {i for span in spans for i in range(span.start, span.end)}
 
+    def letters(text: str) -> set[int]:
+        # Those that a reader sees: the digits of `&#92;`, a backslash, are none.
+        form = decode(text)
+        seen = (form.original(i, i + 1) for i, char in enumerate(form.text) if char.isalnum())
+        return {i for start, end in seen for i in range(start, end)}
+
     def refused() -> bool:
         # A value in a field that no slot reads, next to the texts.
         mapping = _batch_engine().pseudonymize(texts).mapping
@@ -4502,10 +4518,17 @@ def test_reading_without_backslashes_loses_nothing_the_other_forms_replace_or_re
     with pytest.MonkeyPatch.context() as patch:
         # The batch read once, as before slice 48.
         patch.setattr(engine_module, "decodings", lambda text: (decode(text),))
+        joined, refused_joined = _batch_engine().analyze(texts), refused()
+        # And with no value joined to another, as before slice 50.
+        _join_nothing(patch)
         before, refused_before = _batch_engine().analyze(texts), refused()
     for text, old, new in zip(texts, before, after, strict=True):
         assert not [text[i] for i in positions(old) - positions(new) if text[i].isalnum()]
     assert refused_after or not refused_before
+    # Read once, two values may be joined over a backslash that parts them when it is read twice.
+    for text, old, new in zip(texts, joined, after, strict=True):
+        assert not [text[i] for i in (positions(old) - positions(new)) & letters(text)]
+    assert refused_after or not refused_joined
 
 
 # Markdown's marks of emphasis and code (slice 49) ---------------------------------------------
@@ -4615,3 +4638,919 @@ def test_a_long_chain_of_values_glued_in_a_text_with_an_escape_is_replaced_whole
     chain = "&amp; " + "Zq7v!" * 12
     batch = Pseudonymizer([RuleDetector()]).pseudonymize(['password: "Zq7v!"', chain])
     assert batch.texts[1] == "&amp; " + "[SECRET_1]" * 12
+
+
+# A value that another one cuts (slice 50) -------------------------------------------------------
+
+_CROSSED = "Zq7v:" + "Px3L"
+_CUT_TERMS = [
+    Term("Quintanova", "ORG"),
+    Term("Lote 4111", "PROJECT"),
+    Term("Ana María", "PERSON"),
+    Term("María López", "PERSON"),
+]
+_CUT_NAMES = {
+    "Quintanova Ruiz": "PERSON",
+    "Marta Quintanova Ruiz": "PERSON",
+    "4B Calle Mayor, Madrid": "ADDRESS",
+    "Calle Quintanova 4, Madrid": "ADDRESS",
+    "Ortiz (Q0323395D": "ORG",
+}
+
+
+def _cut_engine(names: dict[str, str] | None = None, **kwargs: object) -> Pseudonymizer:
+    contextual = [WordListDetector(_CUT_NAMES if names is None else names)]
+    detectors = [DictionaryDetector(_CUT_TERMS), RuleDetector()]
+    return Pseudonymizer(detectors, contextual=contextual, **kwargs)  # type: ignore[arg-type]
+
+
+def _leaked(value: str, batch: PseudonymizedBatch) -> tuple[str, ...]:
+    """The types the audit reports for a value alone in a field sent as it is."""
+    return audit_outbound([value], batch.mapping, min_length=3).leaked_types
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Quintanova Ruiz llamó", "[PERSON_1] llamó"),
+        ("**Quintanova Ruiz** llamó", "**[PERSON_1]** llamó"),
+        ("Firma Marta Quintanova Ruiz.", "Firma [PERSON_1]."),
+        ("Lote 4111 1111 1111 1111", "[PROJECT_2]"),
+        ("Hola Ana María López.", "Hola [PERSON_2]."),
+        ("master_key: 4B Calle Mayor, Madrid", "master_key: [ADDRESS_1]"),
+        ("**Master key:** 4B Calle Mayor, Madrid", "**Master key:** [ADDRESS_1]"),
+        ("Pago de Ortiz (Q0323395D) hoy", "Pago de [ORG_1]) hoy"),
+        ("4111 1111 1111 1111 192.0.2.44", "[CREDIT_CARD_2]"),
+        ("[EMAIL_1] (415) 555-2671", "[PHONE_1]"),
+    ],
+)
+def test_a_value_that_another_cuts_is_replaced_whole_and_restored(text: str, expected: str) -> None:
+    batch = _cut_engine().pseudonymize([text])
+    assert batch.texts == (expected,)
+    assert _restored(batch) == [text]
+    without = _cut_engine(propagate=False).pseudonymize([text])
+    assert without.texts == (expected,)
+
+
+@pytest.mark.parametrize(
+    ("text", "values"),
+    [
+        ("Quintanova Ruiz llamó", {"Quintanova": "ORG", "Quintanova Ruiz": "PERSON"}),
+        (
+            "Lote 4111 1111 1111 1111",
+            {"Lote 4111": "PROJECT", "4111 1111 1111 1111": "CREDIT_CARD"},
+        ),
+        ("Hola Ana María López.", {"Ana María": "PERSON", "María López": "PERSON"}),
+        ("master_key: 4B Calle Mayor, Madrid", {"4B Calle Mayor, Madrid": "ADDRESS"}),
+        ("4111 1111 1111 1111 192.0.2.44", {"192.0.2.44": "IP_ADDRESS"}),
+    ],
+)
+def test_the_values_joined_into_one_stay_entities(text: str, values: dict[str, str]) -> None:
+    batch = _cut_engine().pseudonymize([text, *values])
+    assert all(re.fullmatch(r"\[[A-Z_]+_\d+\]", output) for output in batch.texts[1:])
+    alone = _cut_engine().pseudonymize([text])
+    for value, entity_type in values.items():
+        assert entity_type in _leaked(value, alone)
+
+
+def test_a_part_that_overlaps_a_placeholder_is_no_entity() -> None:
+    # The part `1] (415) 555-2671` would be found next to every `[EMAIL_1]` the gateway writes.
+    batch = _cut_engine().pseudonymize(["[EMAIL_1] (415) 555-2671"])
+    assert [entity.surface for entity in batch.mapping.entities()] == [
+        "[EMAIL_1]",
+        "[EMAIL_1] (415) 555-2671",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("name", "entity_type", "text"),
+    [
+        ("Don Quintanova", "PERSON", "Llamó Don [ORG_1] hoy"),
+        ("Sra. de Quintanova", "PERSON", "Llamó Sra. de [ORG_1] hoy"),
+        ("Quintanova S.L.", "ORG", "Llamó [ORG_1] S.L. hoy"),
+        ("The Quintanova Ltd", "ORG", "Llamó The [ORG_1] Ltd hoy"),
+        ("(Quintanova)", "ADDRESS", "Llamó ([ORG_1]) hoy"),
+        ("Do&ntilde;a Quintanova", "PERSON", "Llamó Do&ntilde;a [ORG_1] hoy"),
+        ("(Don Quintanova", "PERSON", "Llamó (Don [ORG_1] hoy"),
+    ],
+)
+def test_a_rest_that_names_nobody_is_no_cut(name: str, entity_type: str, text: str) -> None:
+    engine = Pseudonymizer([DictionaryDetector(_CUT_TERMS), WordListDetector({name: entity_type})])
+    batch = engine.pseudonymize([f"Llamó {name} hoy"])
+    assert batch.texts == (text,)
+
+
+@pytest.mark.parametrize(
+    ("name", "entity_type"),
+    [
+        ("M. Quintanova", "PERSON"),
+        ("Quintanova S.L.", "PERSON"),
+        ("Don Quintanova", "ORG"),
+        ("Don Quintanova", "ADDRESS"),
+        ("Quintanova 7", "ORG"),
+        ("Donato Quintanova", "PERSON"),
+    ],
+)
+def test_a_rest_that_may_name_somebody_is_a_cut(name: str, entity_type: str) -> None:
+    engine = Pseudonymizer([DictionaryDetector(_CUT_TERMS), WordListDetector({name: entity_type})])
+    batch = engine.pseudonymize([f"Llamó {name} hoy"])
+    assert re.fullmatch(rf"Llamó \[{entity_type}_\d\] hoy", batch.texts[0])
+
+
+@pytest.mark.parametrize("space", ["&#32;", "%20", f"{_BS}n", f"{_BS}u0020"])
+def test_the_characters_of_an_escape_are_no_letters_of_a_value(space: str) -> None:
+    # Found by the stress: two spans that cross inside an escape hold nothing a reader sees.
+    text = f"Lote{space}Gil"
+    end = len(f"Lote{space}")
+    halves = [_person(4, end - 1), Span(end - 2, end, "ORG", 1.0, "s", 60)]
+    batch = Pseudonymizer([_SpansOf({text: halves})]).pseudonymize([text])
+    assert re.fullmatch(r"Lote\W.*Gil", batch.texts[0])
+    engine = Pseudonymizer(
+        [DictionaryDetector([Term("Gil", "ORG")]), WordListDetector({f"Don{space}Gil": "PERSON"})]
+    )
+    assert engine.pseudonymize([f"Don{space}Gil"]).texts == (f"Don{space}[ORG_1]",)
+
+
+def test_a_title_that_a_value_cuts_inside_a_word_is_a_cut() -> None:
+    detectors = [_ScriptedDetector([_person(0, 10), Span(3, 10, "ORG", 1.0, "s", 80)])]
+    assert Pseudonymizer(detectors).pseudonymize(["Donato Gil"]).texts == ("[PERSON_1]",)
+
+
+def test_the_words_of_a_cut_name_are_linked_to_it() -> None:
+    engine = _cut_engine(person_tokens=True)
+    batch = engine.pseudonymize(["Quintanova Ruiz llamó. Quintanova paga. Ruiz espera."])
+    assert batch.texts == ("[PERSON_1] llamó. [ORG_1] paga. [PERSON_1_B] espera.",)
+
+
+@pytest.mark.parametrize("name", ["EMAIL_1] Ruiz", "[EMAIL_1] Ruiz"], ids=["crossing", "covering"])
+def test_a_name_joined_with_a_placeholder_gives_no_name_words(name: str) -> None:
+    # As a word of the name, `EMAIL_1` would be found in every `[EMAIL_1]` the gateway writes.
+    engine = Pseudonymizer(
+        [_OnlyIn("Hola [EMAIL_1] Ruiz", {name: "PERSON"}), RuleDetector()], person_tokens=True
+    )
+    batch = engine.pseudonymize(["Hola [EMAIL_1] Ruiz", "ana@example.org", "email_1"])
+    assert batch.texts == ("Hola [PERSON_1]", "[EMAIL_1]", "email_1")
+    assert audit_outbound(list(batch.texts), batch.mapping, min_length=3).leaked_types == ()
+
+
+def test_a_cut_name_shares_its_number_with_the_name_inside_it() -> None:
+    engine = Pseudonymizer(
+        [
+            DictionaryDetector([Term("Quintanova", "ORG")]),
+            WordListDetector({"Quintanova Tramontana Ltd": "ORG"}),
+        ],
+        org_tokens=True,
+    )
+    texts = ["Quintanova Tramontana Ltd cobra.", "Tramontana firma.", "Quintanova paga."]
+    batch = engine.pseudonymize(texts)
+    assert batch.texts == ("[ORG_1_B] cobra.", "[ORG_1_C] firma.", "[ORG_1] paga.")
+    assert _restored(batch) == texts
+
+
+def test_two_values_that_cover_a_longer_one_keep_their_placeholders() -> None:
+    engine = Pseudonymizer(
+        [
+            DictionaryDetector([Term("Ana María", "PERSON"), Term("López", "PERSON")]),
+            WordListDetector({"Ana María López": "PERSON"}),
+        ]
+    )
+    assert engine.pseudonymize(["Ana María López"]).texts == ("[PERSON_1] [PERSON_2]",)
+
+
+@pytest.mark.parametrize(
+    "crossing",
+    [
+        f"ref {_CROSSED}.x@example.org ok",
+        f"ref x@example.org.{_CROSSED} ok",
+        f"ref {_CROSSED.replace(':', '%3A')}.x@example.org ok",
+        f"ref {_CROSSED.replace('7', '&#55;')}.x@example.org ok",
+    ],
+    ids=["end", "start", "percent", "reference"],
+)
+@pytest.mark.parametrize("first", [True, False], ids=["named-first", "named-last"])
+def test_a_known_value_that_another_cuts_is_replaced_whole(crossing: str, first: bool) -> None:
+    named = f'"password": "{_CROSSED}"'
+    batch = Pseudonymizer([RuleDetector()]).pseudonymize(
+        [named, crossing] if first else [crossing, named]
+    )
+    texts = batch.texts if first else batch.texts[::-1]
+    assert texts[0] == '"password": "[SECRET_1]"'
+    assert re.fullmatch(r"ref \[EMAIL_\d\] ok", texts[1])
+    assert _restored(batch)[1 if first else 0] == decode(crossing).text
+
+
+def test_two_known_values_that_cross_are_one() -> None:
+    # Only the first two texts let the rules find the values.
+    texts = ['password: "k1:k2"', 'password: "k2:k3"', "see k1:k2:k3 there"]
+    batch = Pseudonymizer([RuleDetector()]).pseudonymize(texts)
+    assert batch.texts == (
+        'password: "[SECRET_1]"',
+        'password: "[SECRET_2]"',
+        "see [SECRET_3] there",
+    )
+    assert _restored(batch) == texts
+
+
+def test_a_known_value_that_holds_a_detected_one_is_replaced_whole() -> None:
+    # The model does not read a label: only propagation finds the address there.
+    address = "Calle Quintanova 4, Madrid"
+    batch = _cut_engine().pseudonymize([f"Vive en {address}", address], labels={1})
+    assert batch.texts == ("Vive en [ADDRESS_1]", "[ADDRESS_1]")
+
+
+def test_a_known_value_that_detected_ones_cover_keeps_their_placeholders() -> None:
+    engine = Pseudonymizer(
+        [
+            _OnlyIn("Ana María López llamó", {"Ana María López": "PERSON"}),
+            _OnlyIn("Ana María López", {"Ana María": "PERSON", "López": "PERSON"}),
+        ]
+    )
+    batch = engine.pseudonymize(["Ana María López llamó", "Ana María López"])
+    assert batch.texts[1] == "[PERSON_2] [PERSON_3]"
+    # Two addresses take each end of the password and leave its colon.
+    texts = [f'"password": "{_CROSSED}"', f"ref x@example.org.{_CROSSED}.y@example.org ok"]
+    batch = Pseudonymizer([RuleDetector()]).pseudonymize(texts)
+    assert batch.texts[1] == "ref [EMAIL_1]:[EMAIL_2] ok"
+
+
+def test_a_match_that_cuts_an_escape_joins_nothing() -> None:
+    # As written, the text holds `nPx:3L7`; read decoded, a line break and `Px:3L7`.
+    secret = "nPx:" + "3L7"
+    text = f"x{_BS}{secret}.y@example.org"
+    batch = Pseudonymizer([RuleDetector()]).pseudonymize([f'"password": "{secret}"', text])
+    assert batch.texts[1] == f"x{_BS}nPx:[EMAIL_1]"
+
+
+def _chain(length: int) -> tuple[str, list[str]]:
+    """A run of values, and texts that each name a pair of neighbours of it as a password."""
+    parts = [f"k{number:04d}" for number in range(length + 1)]
+    pairs = itertools.pairwise(parts)
+    return ":".join(parts), [f'password: "{first}:{second}"' for first, second in pairs]
+
+
+def test_a_joined_value_keeps_its_number_when_a_text_is_added() -> None:
+    # The third text gives the password that the address of the first one crosses.
+    texts = [
+        f"ref {_CROSSED}.x@example.org ok",
+        "Write to ana@example.org",
+        f'"password": "{_CROSSED}"',
+        "Write to bob@example.org",
+        "Write to eva@example.org",
+    ]
+    engine = Pseudonymizer([RuleDetector()])
+    whole = engine.pseudonymize(texts)
+    assert whole.texts == (
+        "ref [EMAIL_3] ok",
+        "Write to [EMAIL_2]",
+        '"password": "[SECRET_1]"',
+        "Write to [EMAIL_4]",
+        "Write to [EMAIL_5]",
+    )
+    for count in range(3, len(texts)):
+        assert engine.pseudonymize(texts[:count]).texts == whole.texts[:count]
+
+
+def test_a_joined_value_is_numbered_with_the_last_text_it_needs() -> None:
+    # Few entities and many texts, and the same joined value in two of them.
+    crossing = f"ref {_CROSSED}.x@example.org ok"
+    texts = ["a", "b", crossing, "c", f'"password": "{_CROSSED}"', f"{crossing} eva@example.org"]
+    batch = Pseudonymizer([RuleDetector()]).pseudonymize(texts)
+    assert batch.texts[2] == "ref [EMAIL_2] ok"
+    assert batch.texts[5] == "ref [EMAIL_2] ok [EMAIL_3]"
+
+
+def test_the_families_of_names_keep_their_letters_when_a_joined_value_is_numbered() -> None:
+    texts = [
+        f"ref {_CROSSED}.x@example.org ok",
+        f'Ana Ruiz: "password": "{_CROSSED}"',
+        "Ruiz wrote to eva@example.org",
+        "[PERSON_1] and Ana",
+    ]
+    engine = Pseudonymizer(
+        [WordListDetector({"Ana Ruiz": "PERSON"}), RuleDetector()], person_tokens=True
+    )
+    batch = engine.pseudonymize(texts)
+    assert batch.texts == (
+        "ref [EMAIL_2] ok",
+        '[PERSON_1]: "password": "[SECRET_1]"',
+        "[PERSON_1_B] wrote to [EMAIL_3]",
+        "[LITERAL_1] and [PERSON_1_C]",
+    )
+    assert _restored(batch) == texts
+
+
+def test_a_chain_of_values_that_cross_is_replaced_whole_in_little_room() -> None:
+    chain, named = _chain(201)
+    batch = Pseudonymizer([RuleDetector()]).pseudonymize([f"see {chain} there", *named])
+    assert re.fullmatch(r"see [\[\]A-Z_\d:]+ there", batch.texts[0])
+    assert _restored(batch)[0] == f"see {chain} there"
+    joined = [e.surface for e in batch.mapping.entities() if e.surface.count(":") > 1]
+    assert sum(map(len, joined)) <= len(chain)
+
+
+def test_a_value_joined_by_a_later_text_is_replaced_in_a_batch_with_backslashes() -> None:
+    # Found by the fuzz: the joined value belongs to the walk of the second text, not of the first.
+    texts = [f"x@example.org.{_CROSSED} ok", f'"password": "{_CROSSED}"', f"foo{_BS}_bar"]
+    batch = Pseudonymizer([RuleDetector()]).pseudonymize(texts)
+    assert _renumbered(batch.texts[0]) == ("[EMAIL_1] ok",)
+    assert _restored(batch) == texts
+
+
+def test_a_value_that_an_underscore_joins_to_a_joined_one_is_replaced() -> None:
+    # `Zq7v!` is a word there only once the longer name is one value.
+    names = _Phrases("names", PRIORITY_ML, [("María López", "PERSON", 0.9)])
+    engine = Pseudonymizer(
+        [DictionaryDetector([Term("Ana María", "PERSON")]), names, RuleDetector()]
+    )
+    texts = ['password: "Zq7v!"', "Ana María López_Zq7v!", "Ana María López" + "_Zq7v!" * 20]
+    batch = engine.pseudonymize(texts)
+    assert batch.texts[1] == "[PERSON_2]_[SECRET_1]"
+    # Each pass finds the last one of a chain, in a bounded number of passes: the audit refuses
+    # what they leave.
+    assert batch.texts[2].startswith("[PERSON_2]_Zq7v!")
+    assert batch.texts[2].endswith("_[SECRET_1]" * 8)
+    assert audit_outbound(list(batch.texts), batch.mapping, min_length=3).leaked_types
+
+
+class _FailingCrossing:
+    name = "crossing"
+
+    def __init__(self, spans: list[Span] | None = None) -> None:
+        self._spans = spans
+
+    def detect(self, text: str) -> list[Span]:
+        return []
+
+    def detect_crossing(self, text: str) -> list[Span]:
+        if self._spans is None:
+            raise RuntimeError(f"cannot process {text!r}")
+        return self._spans
+
+
+@pytest.mark.parametrize("spans", [None, [_person(0, 99)]], ids=["raises", "out-of-range"])
+def test_a_detector_that_fails_on_the_values_that_cross_fails_the_batch(
+    spans: list[Span] | None,
+) -> None:
+    with pytest.raises(DetectionError, match="crossing") as excinfo:
+        Pseudonymizer([_FailingCrossing(spans)]).pseudonymize(["Alice"])
+    assert "Alice" not in str(excinfo.value)
+
+
+def test_a_common_word_in_lower_case_stays_in_a_text_with_an_escape() -> None:
+    engine = Pseudonymizer([WordListDetector({"Pedro Mesa": "PERSON"})], person_tokens=True)
+    batch = engine.pseudonymize(["Pedro Mesa llamó", "Mesa firmó &amp; la mesa sigue"])
+    assert batch.texts[1] == "[PERSON_1_B] firmó &amp; la mesa sigue"
+
+
+def test_a_common_word_in_lower_case_joins_nothing() -> None:
+    # `mesa` crosses the address: capitalised, it would be a part of the name.
+    engine = Pseudonymizer(
+        [WordListDetector({"Pedro Mesa-Gil": "PERSON"}), RuleDetector()], person_tokens=True
+    )
+    texts = ["Pedro Mesa-Gil llamó. Mesa-Gil firmó.", "la mesa-gil.x@example.org"]
+    assert engine.pseudonymize(texts).texts[1] == "la [EMAIL_1]"
+
+
+@pytest.mark.parametrize(
+    ("known", "written"),
+    [("Istanbul-Quo", "\u0130stanbul-Quo"), ("Stra\u00dfe-Quo", "stra\u00dfe-quo")],
+)
+def test_a_known_value_is_joined_whatever_case_its_words_have(known: str, written: str) -> None:
+    text = f"see {written}.x there"
+    cutting = _Phrases("cutting", PRIORITY_RULE, [(f"{written[-3:]}.x", "ORG", 1.0)])
+    engine = Pseudonymizer([_OnlyIn(known, {known: "ORG"}), cutting])
+    assert engine.pseudonymize([known, text]).texts[1] == "see [ORG_3] there"
+
+
+# Found by the security review of the first version, which joined values before names were linked
+# and values propagated: each was replaced or refused before and was then sent.
+
+
+def _review_engine(*terms: tuple[str, str], **kwargs: object) -> Pseudonymizer:
+    detectors = [DictionaryDetector([Term(*term) for term in terms]), RuleDetector()]
+    return Pseudonymizer(detectors, person_tokens=True, org_tokens=True, **kwargs)  # type: ignore[arg-type]
+
+
+def test_an_allow_listed_term_that_crosses_another_hides_no_term_inside_it() -> None:
+    engine = _review_engine(
+        ("Hotel Quintanova", "ORG"),
+        ("Quintanova Vidal", "ORG"),
+        ("Vidal", "PERSON"),
+        allow_list=["Quintanova Vidal"],
+    )
+    assert engine.pseudonymize(["Hotel Quintanova Vidal"]).texts == ("[ORG_1] [PERSON_1]",)
+
+
+def test_a_joined_value_hides_no_value_that_an_underscore_joins_to_another() -> None:
+    texts = [f'password: "{value}"' for value in ("k1:k2", "k2:k3", "k3:k4!", "k9z")]
+    batch = _review_engine().pseudonymize([*texts, "see k1:k2:k3:k4!_k9z there"])
+    assert re.search(r"k\d", batch.texts[-1]) is None
+    engine = _review_engine(
+        ("Ana María López", "PERSON"),
+        ("López Vidal Asesores", "ORG"),
+        ("Vidal Asesores Tramontana", "PROJECT"),
+    )
+    text = "Ana María López Vidal Asesores Tramontana_12345678Z"
+    batch = engine.pseudonymize(["Vidal Asesores Tramontana", text])
+    assert batch.texts[1] == "[PERSON_2]_[NATIONAL_ID_1]"
+    assert _restored(batch)[1] == text
+
+
+def test_a_joined_value_hides_no_value_of_the_last_search_of_a_batch_with_backslashes() -> None:
+    # Found by the second review. Only the reading without backslashes has the password, and only
+    # the text as written `user\_id`, which bounds it once it is replaced.
+    engine = _review_engine(("Ana María López", "PERSON"), ("López Vidal Asesores", "ORG"))
+    texts = [
+        f'password: "Asesores:k4{_BS}!"',
+        f"token: user{_BS}_id",
+        f"Ana María López Vidal Asesores:k4!_user{_BS}_id there",
+    ]
+    batch = engine.pseudonymize(texts)
+    assert re.fullmatch(r"\[PERSON_\d\]_\[SECRET_\d\] there", batch.texts[2])
+
+
+def test_the_words_of_a_value_that_no_detector_gave_name_nobody() -> None:
+    # Found by the second review: the whole has the type of the term, and Madrid is no person.
+    text = "Ana Vidal 4, Madrid. Viaja a Madrid."
+    address = WordListDetector({"Vidal 4, Madrid": "ADDRESS"})
+    engine = Pseudonymizer(
+        [DictionaryDetector([Term("Ana Vidal", "PERSON")]), address], person_tokens=True
+    )
+    batch = engine.pseudonymize([text])
+    assert batch.texts == ("[PERSON_2]. Viaja a Madrid.",)
+    assert _leaked("madrid", batch) == ()
+
+
+def test_values_that_share_words_with_a_text_are_compiled_once() -> None:
+    # Found by the second and third reviews: every password was compiled again for every text that
+    # holds one of its words, or all of them.
+    words = [f"k{number:02d}" for number in range(12)]
+    named = [":".join(chosen) for chosen in itertools.permutations(words, 3)][:1_000]
+    for texts in (
+        [f'ref password: "ref:k{number:04d}"' for number in range(1_000)],
+        [f'{" ".join(words)} password: "{value}"' for value in named],
+    ):
+        started = time.perf_counter()
+        batch = Pseudonymizer([RuleDetector()]).pseudonymize(texts)
+        assert time.perf_counter() - started < 15.0
+        assert len(batch.mapping) == 1_000
+
+
+def test_a_value_built_with_a_later_text_is_replaced_when_another_text_has_a_cut_value() -> None:
+    # Found by the third review and the stress: the password and the address of the first text make
+    # one value in the union of slice 48, which belongs to the second text, and the third one makes
+    # that union a reading of another.
+    texts = [
+        f"{_CROSSED}{_BS}_ana@example.org",
+        f'password: "{_CROSSED}"',
+        "4111 1111 1111 1111 192.0.2.44",
+    ]
+    batch = Pseudonymizer([RuleDetector()]).pseudonymize(texts)
+    assert re.fullmatch(r"\[EMAIL_\d\]", batch.texts[0])
+    assert re.fullmatch(r"\[CREDIT_CARD_\d\]", batch.texts[2])
+    assert _restored(batch) == [texts[0].replace(_BS, ""), *texts[1:]]
+
+
+def test_a_cut_name_gives_its_number_to_no_other_person() -> None:
+    # Found by the third review: both people have the word Alice.
+    engine = Pseudonymizer(
+        [
+            DictionaryDetector([Term("Quintanova", "ORG")]),
+            WordListDetector({"Alice Quintanova": "PERSON", "Alice Johnson": "PERSON"}),
+        ],
+        person_tokens=True,
+    )
+    batch = engine.pseudonymize(["Alice Quintanova llamó.", "Alice firmó.", "Alice Johnson llegó."])
+    assert batch.texts == ("[PERSON_1] llamó.", "[PERSON_1_B] firmó.", "[PERSON_2] llegó.")
+
+
+def test_a_name_that_was_first_a_joined_value_is_still_linked() -> None:
+    texts = [
+        "Marta Vidal llamó",
+        "Vive en Vidal Ruiz",
+        "Marta Vidal Ruiz",
+        "Firma Marta Vidal Ruiz",
+        "Ruiz firmó",
+    ]
+    names = [
+        _OnlyIn(texts[0], {"Marta Vidal": "PERSON"}),
+        _OnlyIn(texts[1], {"Vidal Ruiz": "ADDRESS"}),
+        _OnlyIn(texts[3], {"Marta Vidal Ruiz": "PERSON"}),
+    ]
+    batch = Pseudonymizer(names, person_tokens=True).pseudonymize(texts)
+    assert "Ruiz" not in " ".join(batch.texts)
+
+
+@pytest.mark.parametrize(
+    ("terms", "text", "value"),
+    [
+        (
+            [("Ana María", "PERSON"), ("María López Vidal", "PERSON"), ("López Vidal", "PERSON")],
+            "Ana María López Vidal",
+            "López Vidal",
+        ),
+        (
+            [("Don Quintanova", "PERSON"), ("Quintanova Vidal Asesores", "ORG")],
+            "Don Quintanova Vidal Asesores",
+            "Don Quintanova",
+        ),
+        (
+            [("Hotel Quintanova", "ORG"), ("Quintanova Madrid", "ORG")],
+            "Hotel Quintanova madrid@example.org",
+            "madrid@example.org",
+        ),
+    ],
+    ids=["term-inside", "title", "address"],
+)
+def test_a_value_that_a_crossing_term_covers_stays_an_entity(
+    terms: list[tuple[str, str]], text: str, value: str
+) -> None:
+    batch = _review_engine(*terms).pseudonymize([text])
+    assert _leaked(value, batch)
+    assert not any(char.isalnum() for char in re.sub(r"\[[A-Z_]+_\d+\]", "", batch.texts[0]))
+
+
+class _Phrases:
+    """Reports phrases wherever they are, crossing ones too, as a model or a dictionary would."""
+
+    def __init__(self, name: str, priority: int, phrases: list[tuple[str, str, float]]) -> None:
+        self.name = name
+        self._priority = priority
+        self._phrases = phrases
+
+    def detect(self, text: str) -> list[Span]:
+        return [
+            Span(start, start + len(phrase), kind, score, self.name, self._priority)
+            for phrase, kind, score in self._phrases
+            for start in range(len(text))
+            if text.startswith(phrase, start)
+        ]
+
+
+# Each pins what one mutant of the mutation check of slice 50 changed.
+
+
+def _reports(name: str, priority: int, only: str, *phrases: tuple[str, str]) -> "_OnlyThere":
+    return _OnlyThere(only, _Phrases(name, priority, [(p, kind, 0.9) for p, kind in phrases]))
+
+
+class _OnlyThere:
+    """A detector that finds what another finds, in one text only."""
+
+    def __init__(self, text: str, finds: _Phrases) -> None:
+        self.name = finds.name
+        self._text = text
+        self._finds = finds
+
+    def detect(self, text: str) -> list[Span]:
+        return self._finds.detect(text) if text == self._text else []
+
+
+def _full_names(**kwargs: object) -> Pseudonymizer:
+    terms = [Term("Ana María", "PERSON"), Term("María López", "PERSON")]
+    return Pseudonymizer([DictionaryDetector(terms)], **kwargs)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("allowed", "expected"),
+    [("Ana María", "Ana [PERSON_1]"), ("María López", "[PERSON_1] López")],
+)
+def test_of_two_terms_that_cross_the_allow_listed_one_is_none(allowed: str, expected: str) -> None:
+    batch = _full_names(allow_list=[allowed]).pseudonymize(["Ana María López"])
+    assert batch.texts == (expected,)
+
+
+def test_terms_that_cross_only_in_the_decoded_text_are_joined() -> None:
+    batch = _full_names().pseudonymize(["Ana María%20López"])
+    assert batch.texts == ("[PERSON_2]",)
+
+
+def test_three_terms_that_cross_in_a_row_are_one_value() -> None:
+    terms = ["Ana Bel Cruz", "Bel Cruz Diaz", "Bel Cruz", "Cruz Diaz Eva"]
+    engine = Pseudonymizer([DictionaryDetector([Term(term, "PERSON") for term in terms])])
+    batch = engine.pseudonymize(["Ana Bel Cruz Diaz Eva"])
+    assert re.fullmatch(r"\[PERSON_\d\]", batch.texts[0])
+
+
+def test_a_crossing_term_that_cuts_an_escape_joins_nothing() -> None:
+    # As written the second term starts inside `&#32;`, where a reader sees a space.
+    engine = Pseudonymizer(
+        [DictionaryDetector([Term("%20%&#32", "PROJECT"), Term("32;%41", "PROJECT")])]
+    )
+    assert engine.pseudonymize(["%20%&#32;%41"]).texts == ("[PROJECT_1];%41",)
+
+
+def test_a_known_value_that_misses_one_letter_is_joined() -> None:
+    first = "alpha bravo:7"
+    engine = Pseudonymizer(
+        [
+            _reports("cutting", PRIORITY_ML, first, ("alpha bravo:", "PERSON")),
+            _reports("known", PRIORITY_RULE, "bravo:7", ("bravo:7", "SECRET")),
+        ]
+    )
+    assert engine.pseudonymize([first, "bravo:7"]).texts == ("[PERSON_2]", "[SECRET_1]")
+
+
+def test_the_last_search_goes_on_with_a_long_chain_of_values() -> None:
+    # Eight passes find eight more of them, and the last search, after the joined name, the others.
+    engine = _cut_engine()
+    texts = ["Quintanova Ruiz", 'password: "Zq7v!"', "see " + "_".join(["Zq7v!"] * 12)]
+    assert engine.pseudonymize(texts).texts[2] == "see " + "_".join(["[SECRET_1]"] * 12)
+
+
+def test_the_last_search_finds_a_value_glued_to_a_joined_one() -> None:
+    crossing = f'pwd:{_CROSSED}"_María&#65;'
+    engine = Pseudonymizer(
+        [
+            _reports("url", PRIORITY_RULE, "&#65;", ("&#65;", "URL")),
+            _reports("name", PRIORITY_ML, crossing, (f'{_CROSSED}"_María', "PERSON")),
+            RuleDetector(),
+        ]
+    )
+    batch = engine.pseudonymize(["&#65;", crossing])
+    assert re.fullmatch(r"pwd:\[PERSON_\d\]\[URL_1\]", batch.texts[1])
+
+
+def test_a_short_value_joins_nothing_where_it_is_only_written_again() -> None:
+    # `k2` is shorter than the minimum: it is replaced where it is found, and searched nowhere.
+    engine = Pseudonymizer(
+        [
+            _reports("short", PRIORITY_RULE, "k2", ("k2", "PERSON")),
+            _reports("cutting", PRIORITY_ML, "k2 Gil", ("2 Gil", "ORG")),
+        ]
+    )
+    assert engine.pseudonymize(["k2 Gil", "k2"]).texts == ("k[ORG_1]", "[PERSON_1]")
+
+
+def test_a_known_value_whose_letters_are_all_replaced_joins_nothing() -> None:
+    text = "see Gil & Ruiz at x_Ruiz"
+    engine = Pseudonymizer(
+        [
+            _reports("whole", PRIORITY_ML, "Gil & Ruiz", ("Gil & Ruiz", "ORG")),
+            _reports("parts", PRIORITY_ML, text, ("Gil &", "ORG"), ("Ruiz at", "PERSON")),
+        ]
+    )
+    batch = engine.pseudonymize(["Gil & Ruiz", text])
+    assert batch.texts == ("[ORG_1]", "see [ORG_2] [PERSON_1] x_Ruiz")
+
+
+def test_a_letter_of_an_escape_that_a_value_does_not_hold_whole_is_none_of_its_own() -> None:
+    engine = Pseudonymizer(
+        [
+            _Phrases("higher", PRIORITY_RULE, [("#", "PERSON", 0.9)]),
+            _Phrases("lower", PRIORITY_ML, [("&#", "PHONE", 0.9)]),
+        ]
+    )
+    assert engine.pseudonymize(["&#65"]).texts == ("&[PERSON_1]65",)
+
+
+def test_the_numbers_merged_into_one_give_no_entity_when_it_is_joined() -> None:
+    first = "k2\nk3 [PERSON_1]"
+    engine = Pseudonymizer(
+        [
+            _Phrases("phone", PRIORITY_RULE, [("Don", "PHONE", 0.9)]),
+            _reports("merged", PRIORITY_RULE, first, ("k2", "PHONE"), ("k2\nk3 [PERSON", "PHONE")),
+        ]
+    )
+    assert engine.pseudonymize([first, "Don"]).texts == ("[PHONE_1]", "[PHONE_2]")
+
+
+def test_a_common_word_of_a_name_stays_capitalised_when_the_entities_are_numbered_again() -> None:
+    engine = Pseudonymizer(
+        [
+            DictionaryDetector([Term("Quintanova", "ORG")]),
+            WordListDetector({"Quintanova Ruiz": "PERSON", "Pedro Mesa": "PERSON"}),
+        ],
+        person_tokens=True,
+    )
+    batch = engine.pseudonymize(["Quintanova Ruiz", "Pedro Mesa llamó", "Mesa firmó"])
+    assert _leaked("Mesa", batch) == ("PERSON",)
+    assert _leaked("la mesa", batch) == ()
+
+
+def test_a_batch_in_which_nothing_is_cut_keeps_its_numbers() -> None:
+    # The union of slice 48 builds the value of the first text late, and numbers it last.
+    texts = [f"{_CROSSED}{_BS}_ana@example.org", f'password: "{_CROSSED}"', "bob@example.org"]
+    batch = Pseudonymizer([RuleDetector()]).pseudonymize(texts)
+    assert batch.texts == ("[EMAIL_4]", 'password: "[SECRET_1]"', "[EMAIL_3]")
+
+
+def test_a_value_that_a_union_builds_is_numbered_with_its_text() -> None:
+    engine = Pseudonymizer(
+        [
+            DictionaryDetector([Term("Ana", "PERSON")]),
+            _Phrases("phone", PRIORITY_ML, [("org:d", "PHONE", 0.9)]),
+            RuleDetector(),
+        ]
+    )
+    batch = engine.pseudonymize([f"2{_BS}_ana@example.org:d@example.com", "eva@example.org"])
+    first, second = (int(text.removeprefix("[EMAIL_").removesuffix("]")) for text in batch.texts)
+    assert first < second
+
+
+def test_a_joined_value_does_not_wait_for_values_beside_it() -> None:
+    # `Zed` is known only from the last text, and stands next to the joined value in the first.
+    texts = [
+        f"ref {_CROSSED}.x@example.org Zed",
+        f'"password": "{_CROSSED}"',
+        "bob@example.org",
+        "Zed",
+    ]
+    engine = Pseudonymizer([_reports("org", PRIORITY_RULE, "Zed", ("Zed", "ORG")), RuleDetector()])
+    batch = engine.pseudonymize(texts)
+    assert batch.texts[0] == "ref [EMAIL_2] [ORG_1]"
+    assert batch.texts[2] == "[EMAIL_3]"
+
+
+_CROSSING_PIECE = st.sampled_from(
+    [
+        "Ana", "María", "López", "Quintanova", "Lote", "4111", "1111", "S.L.", "Don", "4B",
+        "ana@example.org", "192.0.2.44", "[EMAIL_1]", _CROSSED, "[", "x",
+    ]
+)  # fmt: skip
+_CROSSING_JOINER = st.sampled_from(
+    [" ", " ", ".", ", ", "-", ":", "_", "\n", "\\n", "%20", "\u00ad", "&#32;"]
+)
+_CROSSING_TEXT = st.one_of(
+    st.lists(st.tuples(_CROSSING_PIECE, _CROSSING_JOINER), min_size=1, max_size=7).map(
+        lambda pairs: "".join(piece + joiner for piece, joiner in pairs)
+    ),
+    st.text(st.characters(codec="utf-8"), max_size=20),
+)
+_CROSSING_BATCH = st.lists(_CROSSING_TEXT, min_size=1, max_size=3)
+# With what the rules find by its name and, in one reading only, by its backslashes.
+_CROSSING_BACKSLASH_BATCH = st.lists(
+    st.lists(
+        st.tuples(
+            st.one_of(
+                _CROSSING_PIECE,
+                st.sampled_from(
+                    [
+                        f'password: "{_CROSSED}"',
+                        f'password: "López:k4{_BS}!"',
+                        "López:k4!",
+                        f"token: user{_BS}_id",
+                        f"user{_BS}_id",
+                    ]
+                ),
+            ),
+            st.one_of(_CROSSING_JOINER, st.sampled_from(["_", f"{_BS}_", f"{_BS} ", f"{_BS}-"])),
+        ),
+        min_size=1,
+        max_size=6,
+    ).map(lambda pairs: "".join(piece + joiner for piece, joiner in pairs)),
+    min_size=1,
+    max_size=3,
+)
+
+
+def _cuts_a_sequence(text: str, start: int, end: int) -> bool:
+    """Whether a range of the text as written starts or ends where its decoded form has no place."""
+    form = decode(text)
+    return any(form.inside_escape(at) or form.touches_removed(at) for at in (start, end))
+
+
+@st.composite
+def _phrases_of(draw: st.DrawFn, texts: list[str], most: int) -> list[tuple[str, str, float]]:
+    written = [text for text in texts if text] or ["x"]
+    phrases = []
+    for text in draw(st.lists(st.sampled_from(written), max_size=most)):
+        start = draw(st.integers(0, len(text) - 1))
+        end = draw(st.integers(start + 1, len(text)))
+        # The rules read no half of an escape as an address, a secret or a number.
+        kinds = ["PERSON", "ORG", "ADDRESS"]
+        if not _cuts_a_sequence(text, start, end):
+            kinds += ["SECRET", "EMAIL", "PHONE"]
+        score = draw(st.sampled_from([0.5, 0.8]))
+        phrases.append((text[start:end], draw(st.sampled_from(kinds)), score))
+    return phrases
+
+
+@st.composite
+def _crossing(
+    draw: st.DrawFn, batches: st.SearchStrategy[list[str]] = _CROSSING_BATCH
+) -> tuple[list[str], list[_Phrases]]:
+    texts = draw(batches)
+    return texts, [
+        _Phrases("terms", PRIORITY_DICTIONARY, draw(_phrases_of(texts, 2))),
+        _Phrases("values", PRIORITY_RULE, draw(_phrases_of(texts, 2))),
+        _Phrases("names", PRIORITY_ML, draw(_phrases_of(texts, 3))),
+    ]
+
+
+def _positions(spans: list[Span]) -> set[int]:
+    return {position for span in spans for position in range(span.start, span.end)}
+
+
+def _words_left(text: str, start: int, end: int, kind: str, replaced: set[int]) -> list[str]:
+    """The words of a value of a type in a text with a letter or a digit that is not replaced, but
+    those that name nobody."""
+    nobody = {"PERSON": TITLES | PARTICLES, "ORG": LEGAL_FORMS | CONNECTORS}.get(kind, frozenset())
+    return [
+        word.group()
+        for word in re.compile(r"\S+").finditer(text, start, end)
+        if any(text[at].isalnum() and at not in replaced for at in range(*word.span()))
+        and normalize_key(word.group().strip(string.punctuation)).replace(".", "") not in nobody
+    ]
+
+
+@settings(max_examples=300, deadline=None)
+@given(_crossing(), st.booleans())
+def test_no_part_of_a_detected_value_is_sent(
+    drawn: tuple[list[str], list[_Phrases]], propagate: bool
+) -> None:
+    texts, detectors = drawn
+    engine = Pseudonymizer([*detectors, RuleDetector()], propagate=propagate)
+    for text, spans in zip(texts, engine.analyze(texts), strict=True):
+        for detector in engine.detectors if not decode(text).changed else ():
+            for span in detector.detect(text):
+                left = _words_left(text, span.start, span.end, span.entity_type, _positions(spans))
+                assert left == []
+
+
+@settings(max_examples=300, deadline=None)
+@given(_crossing())
+def test_no_part_of_a_known_value_is_sent(drawn: tuple[list[str], list[_Phrases]]) -> None:
+    texts, detectors = drawn
+    engine = Pseudonymizer([*detectors, RuleDetector()])
+    known = [
+        (entity.entity_type, build_term_pattern(entity.surface))
+        for entity in engine.pseudonymize(texts).mapping.entities()
+        if entity.entity_type != "LITERAL" and len(entity.key) >= 3
+    ]
+    for text, spans in zip(texts, engine.analyze(texts), strict=True):
+        for kind, pattern in known if not decode(text).changed else ():
+            for match in pattern.finditer(text):
+                assert _words_left(text, *match.span(), kind, _positions(spans)) == []
+
+
+_CROSSING_TERMS = [
+    Term("Ana María", "PERSON", aliases=("Ana",)),
+    Term("María López", "PERSON"),
+    Term("López", "ORG"),
+    Term("Lote 4111", "PROJECT"),
+    Term("Quintanova Lote", "ORG"),
+    Term("Don Quintanova", "PERSON"),
+]
+
+
+@settings(max_examples=300, deadline=None)
+@given(
+    st.one_of(_crossing(), _crossing(_CROSSING_BACKSLASH_BATCH)),
+    _CROSSING_TEXT,
+    st.sampled_from([[], ["María López"], ["Quintanova Lote", "Ana"]]),
+    st.sets(st.integers(0, 2)),
+)
+def test_joining_values_loses_nothing_that_is_replaced_or_refused_without_it(
+    drawn: tuple[list[str], list[_Phrases]], unread: str, allow_list: list[str], labels: set[int]
+) -> None:
+    texts, (terms, values, names) = drawn
+    engine = Pseudonymizer(
+        [DictionaryDetector(_CROSSING_TERMS), terms, values, RuleDetector()],
+        contextual=[names],
+        allow_list=allow_list,
+        person_tokens=True,
+        org_tokens=True,
+    )
+    read = {index for index in labels if index < len(texts)}
+
+    def outcome() -> tuple[list[list[Span]], set[str], bool]:
+        mapping = engine.pseudonymize(texts, labels=read).mapping
+        refused = audit_outbound([unread], mapping, min_length=3).leaked_entities > 0
+        keys = {entity.key for entity in mapping.entities()}
+        return engine.analyze(texts, labels=read), keys, refused
+
+    after, keys_after, refused_after = outcome()
+    with pytest.MonkeyPatch.context() as patch:
+        _join_nothing(patch)
+        before, keys_before, refused_before = outcome()
+    for old, new in zip(before, after, strict=True):
+        assert _positions(old) <= _positions(new)
+    assert keys_before <= keys_after
+    assert refused_after or not refused_before
+
+
+@settings(max_examples=300, deadline=None)
+@given(_crossing(), _CROSSING_BATCH)
+def test_appending_texts_keeps_every_entity_with_values_that_cross(
+    drawn: tuple[list[str], list[_Phrases]], appended: list[str]
+) -> None:
+    texts, detectors = drawn
+    # A batch with a backslash before punctuation is numbered as architecture §4.7 says.
+    if any(form.unescaped for text in (*texts, *appended) for form in decodings(text)):
+        return
+    # A detector finds a value wherever it is: one found by its context only in the added texts can
+    # change the numbers of those before them (architecture §4.8).
+    engine = Pseudonymizer([*detectors, RuleDetector()], person_tokens=True, org_tokens=True)
+    longer = engine.pseudonymize([*texts, *appended]).mapping
+    for entity in engine.pseudonymize(texts).mapping.entities():
+        assert longer.get(entity.key) == entity
+
+
+def test_values_that_cross_take_little_time() -> None:
+    # Each text adds a value that crosses the ones before it in the first text.
+    chain, named = _chain(1_000)
+    started = time.perf_counter()
+    batch = Pseudonymizer([RuleDetector()]).pseudonymize([chain, *named])
+    assert time.perf_counter() - started < 10.0
+    assert re.search(r"k\d", batch.texts[0]) is None

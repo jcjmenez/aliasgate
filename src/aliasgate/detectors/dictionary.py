@@ -121,21 +121,33 @@ class DictionaryDetector:
         """One span per match, with its entry's type and link, priority 80 and score 1.0."""
         if self._pattern is None:
             return []
+        return [self._span(match) for match in self._pattern.finditer(text)]
+
+    def detect_crossing(self, text: str) -> list[Span]:
+        """The terms that start inside a span of `detect` and end after it (`María López` in
+        `Ana María López`, after `Ana María`), at each position the longest."""
+        if self._pattern is None:
+            return []
         spans = []
-        for match in self._pattern.finditer(text):
-            surface = self._surface_of(match.group())
-            spans.append(
-                Span(
-                    match.start(),
-                    match.end(),
-                    surface.entity_type,
-                    1.0,
-                    _SOURCE,
-                    PRIORITY_DICTIONARY,
-                    surface.link,
-                )
-            )
+        for first in self._pattern.finditer(text):
+            match = self._pattern.search(text, first.start() + 1)
+            while match is not None and match.start() < first.end():
+                if match.end() > first.end():
+                    spans.append(self._span(match))
+                match = self._pattern.search(text, match.start() + 1)
         return spans
+
+    def _span(self, match: re.Match[str]) -> Span:
+        surface = self._surface_of(match.group())
+        return Span(
+            match.start(),
+            match.end(),
+            surface.entity_type,
+            1.0,
+            _SOURCE,
+            PRIORITY_DICTIONARY,
+            surface.link,
+        )
 
     def _surface_of(self, matched: str) -> _Surface:
         surface = self._by_key.get(normalize_key(matched))
